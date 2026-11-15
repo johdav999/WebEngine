@@ -93,6 +93,7 @@ void WebGpuRenderer::reportState(const char* state) {
         ",\"maxDimension\":"+std::to_string(q.resolution.maxDimension)+",\"maxPixels\":"+std::to_string(q.resolution.maxPixels)+
         ",\"shadowResolution\":"+std::to_string(shadowResolution_)+",\"shadowFilterTaps\":"+std::to_string(shadowFilterTaps_)+
         ",\"msaaSamples\":"+std::to_string(q.msaaSamples)+",\"effectiveMsaaSamples\":"+std::to_string(effectiveMsaaSamples())+",\"msaa4x\":"+(c.msaa4x?"true":"false")+
+        ",\"materialAnisotropy\":"+std::to_string(q.materialAnisotropy())+
         ",\"detailScale\":"+std::to_string(q.detailScale)+",\"maxShadowMaps\":"+std::to_string(q.maxShadowMaps)+",\"lod\":"+(lodEnabled_?"true":"false")+
         ",\"shadowLod\":"+(shadowLodEnabled_?"true":"false")+",\"compressedTextures\":"+(q.compressedTextures?"true":"false")+
         ",\"diffuseGiProbeCount\":"+std::to_string(diffuseGiSource_?diffuseGiSource_->probes.size():0)+
@@ -140,6 +141,7 @@ void WebGpuRenderer::setQuality(const RenderQuality& quality) {
     const bool cloudPolicyChanged=(quality.volumetricCloudSteps>0)!=(quality_.volumetricCloudSteps>0) || quality.volumetricCloudDepth!=quality_.volumetricCloudDepth || quality.volumetricCloudShadows!=quality_.volumetricCloudShadows;
     if(quality.maxShadowMaps!=quality_.maxShadowMaps || quality.volumetricCloudShadows!=quality_.volumetricCloudShadows || (quality.volumetricCloudSteps>0)!=(quality_.volumetricCloudSteps>0)) shadowResourcesDirty_=true;
     if(quality.compressedTextures!=quality_.compressedTextures) { materials_.clear();textures_.clear(); }
+    if(quality.anisotropicMaterialFiltering!=quality_.anisotropicMaterialFiltering) materials_.clear();
     if(quality.gpuClusterHierarchy!=quality_.gpuClusterHierarchy||quality.gpuClusterCulling!=quality_.gpuClusterCulling) {
         ++hierarchyFeedbackEpoch_;hierarchyFeedbackPending_=0;
         hierarchyVisited_=hierarchySelected_=hierarchyRequested_=hierarchySample_=0;
@@ -225,6 +227,7 @@ void WebGpuRenderer::releaseGpu() {
     meshShader_=nullptr;surfaceMeshShader_=nullptr;meshPipelineLayout_=nullptr;skinPipelineLayout_=nullptr;
     shadowPipelineLayout_=nullptr;shadowSkinPipelineLayout_=nullptr;shadowLayout_=nullptr;
     shadowTexture_=nullptr;shadowView_=nullptr;shadowLayerViews_={};shadowSampler_=nullptr;
+    anisotropicMaterialSamplers_={};
     particleLayout_=nullptr;fogLightingLayout_=nullptr;fogGridLayout_=nullptr;fogLightCacheLayout_=nullptr;bindLayout_=nullptr;textureLayout_=nullptr;materialLayout_=nullptr;skinLayout_=nullptr;
     fogLightCachePipeline_=nullptr;
     fogLightCachePipelinePending_.reset();fogLightCacheUnavailable_=false;fogLightCacheSupported_=false;
@@ -1264,6 +1267,21 @@ WebGpuRenderer::GpuMaterial& WebGpuRenderer::uploadMaterial(const Material& m,co
     }
     for(std::uint32_t i=surface?1u:0u;i<9;++i) {
         auto& t=uploadTexture(sources[i],semantics[i]);entries[1+i*2].binding=1+i*2;entries[1+i*2].sampler=t.sampler;
+        if(quality_.anisotropicMaterialFiltering && sources[i]) {
+            const auto& source=*sources[i];
+            const auto wrap=(source.wrapU==TextureWrap::Clamp?1u:0u)|(source.wrapV==TextureWrap::Clamp?2u:0u);
+            auto& sampler=anisotropicMaterialSamplers_[wrap];
+            if(!sampler){
+                wgpu::SamplerDescriptor descriptor{};
+                descriptor.addressModeU=wrap&1?wgpu::AddressMode::ClampToEdge:wgpu::AddressMode::Repeat;
+                descriptor.addressModeV=wrap&2?wgpu::AddressMode::ClampToEdge:wgpu::AddressMode::Repeat;
+                descriptor.magFilter=descriptor.minFilter=wgpu::FilterMode::Linear;
+                descriptor.mipmapFilter=wgpu::MipmapFilterMode::Linear;
+                descriptor.maxAnisotropy=RenderQuality::anisotropicMaterialSamples;
+                sampler=device_.CreateSampler(&descriptor);
+            }
+            entries[1+i*2].sampler=sampler;
+        }
         entries[2+i*2].binding=2+i*2;entries[2+i*2].textureView=t.view;
     }
     wgpu::BindGroupDescriptor group{};group.layout=materialLayout_;group.entryCount=entries.size();group.entries=entries.data();gpu.binding=device_.CreateBindGroup(&group);

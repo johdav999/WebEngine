@@ -245,6 +245,7 @@ private:
     bool fogGridActive_=false;
     wgpu::BindGroupLayout bindLayout_;
     wgpu::BindGroupLayout textureLayout_;
+    std::array<wgpu::Sampler,4> anisotropicMaterialSamplers_;
     wgpu::BindGroupLayout materialLayout_;
     wgpu::BindGroupLayout skinLayout_;
     wgpu::BindGroupLayout windLayout_;

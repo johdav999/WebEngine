@@ -62,14 +62,14 @@ D3D12_GPU_DESCRIPTOR_HANDLE texture(Frame& frame,std::shared_ptr<const Texture> 
 }
 std::array<std::shared_ptr<const Texture>,9> drawTextures(const MeshDraw& draw) const {
     auto sources=materialTextures(draw.material);
-    if(!draw.material.layers.enabled&&!draw.material.baseColorTexture&&draw.texture)sources[0]=draw.texture;
+    if(!draw.material.layers.enabled&&!draw.material.baseColorTexture&&draw.texture&&!(draw.material.shader==MaterialShader::Water&&draw.material.water.spectralSurface))sources[0]=draw.texture;
     return sources;
 }
 D3D12_GPU_DESCRIPTOR_HANDLE materialBinding(Frame& frame,const MeshDraw& draw,const std::shared_ptr<SurfaceTarget>& surface) {
     const auto sources=drawTextures(draw);
     std::array<const Texture*,9> identities{};
     for(UINT i=0;i<9;++i)identities[i]=sources[i].get();
-    const MaterialKey key{identities,draw.material.layers.enabled,surface.get()};
+    const MaterialKey key{identities,draw.material.layers.enabled,draw.material.shader==MaterialShader::Water&&draw.material.water.spectralSurface,surface.get()};
     if(auto it=frame.materialSlots.find(key);it!=frame.materialSlots.end())return srvGpu(frame,it->second);
     const auto first=reserveDescriptors(frame,9);
     const auto semantics=materialTextureSemantics(draw.material);

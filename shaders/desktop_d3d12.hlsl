@@ -50,9 +50,19 @@ SamplerState repeatClamp : register(s2);
 SamplerState clampClamp : register(s3);
 SamplerState environmentSampler : register(s4);
 SamplerComparisonState shadowSampler : register(s5);
+SamplerState materialRepeatRepeat : register(s6);
+SamplerState materialClampRepeat : register(s7);
+SamplerState materialRepeatClamp : register(s8);
+SamplerState materialClampClamp : register(s9);
 float3 safeNormal(float3 v,float3 fallback) {return dot(v,v)>1e-12?v*rsqrt(max(dot(v,v),1e-12)):fallback;}
 float4 sampleMap(Texture2D image,uint slot,float2 uv) {
     const uint wrap=(uint(maps.y)>>(slot*2))&3;
+    if(outputOptions.z>.5){
+        if(wrap==1)return image.Sample(materialClampRepeat,uv);
+        if(wrap==2)return image.Sample(materialRepeatClamp,uv);
+        if(wrap==3)return image.Sample(materialClampClamp,uv);
+        return image.Sample(materialRepeatRepeat,uv);
+    }
     if(wrap==1)return image.Sample(clampRepeat,uv);
     if(wrap==2)return image.Sample(repeatClamp,uv);
     if(wrap==3)return image.Sample(clampClamp,uv);
@@ -139,7 +149,7 @@ MeshOutput skinShadowVS(SkinInput input) {
     MeshOutput output=skinVS(input);output.position=mul(shadowMatrix,float4(output.world,1));return output;
 }
 void shadowPS(MeshOutput input) {
-    const float alpha=(maps.w>.5?layerSurface(input).color.a:sampleMap(baseImage,0,input.uv).a)*input.instanceColor.a;
+    const float alpha=(options.x>1.5&&waterZenith.w>.5?1:maps.w>.5?layerSurface(input).color.a:sampleMap(baseImage,0,input.uv).a)*input.instanceColor.a;
     if(options.y==1&&alpha<emissionCutoff.w)discard;
 }
 float sampleShadow(uint index,MeshOutput input,float3 n,float3 l) {
@@ -281,7 +291,10 @@ float4 unlitPS(MeshOutput input):SV_Target {
 float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
     loadAdvanced(input.uv);
     const bool layered=maps.w>.5;LayerSurface layer=(LayerSurface)0;if(layered)layer=layerSurface(input);
-    const float4 texel=layered?layer.color:sampleMap(baseImage,0,input.uv);
+    float4 texel=layered?layer.color:sampleMap(baseImage,0,input.uv);
+    const bool spectral=options.x>1.5&&waterZenith.w>.5;
+    const float spectralFoam=spectral?saturate(texel.r*(waterZenith.w-1)):0;
+    if(spectral)texel=1;
     const float4 packedSurface=layered?float4(1,layer.roughness,1,1):sampleMap(surfaceImage,1,input.uv);
     const float3 normalSample=layered?float3(0,0,1):sampleMap(normalImage,2,input.uv).xyz*2-1;
     const float aoSample=layered?1:sampleMap(occlusionImage,3,input.uv).r;
@@ -400,6 +413,7 @@ float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
             display=lerp(display,linearDisplay(reflected.rgb),weight);
         }
         display=waterComposite(input,n,base,display,waterClock.x*wave.z,nv)+fogVolumeApply(cloudApply(min(abs(interaction.w)*.18,.25).xxx,input.world,true),input.world,true);
+        if(spectral)display=lerp(display,surfaceFog(foamColor.rgb,input),spectralFoam);
     }
     if(!water&&surfaceAdvanced[0].z>0)display=glassComposite(input,n,display,v,nv);
     return float4(outputOptions.x>.5?display:srgb(display),options.y<2?1:alpha);

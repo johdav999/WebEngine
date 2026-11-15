@@ -56,6 +56,10 @@ struct WaterSettings {
     Vec3 underwaterColor{0.015f,0.12f,0.16f}; // Linear display-light scattering color.
     // Submerged receiver lighting: strength, cells/metre, clock multiplier, world-depth fade.
     float causticsStrength=0,causticsScale=2,causticsSpeed=1,causticsDepth=8;
+    // Pre-displaced ocean mesh: retain its normals/tangents; base texture red is
+    // linear foam coverage, not albedo. Texture alpha does not change opacity.
+    bool spectralSurface=false;
+    float spectralFoamStrength=1;
     bool usesSceneInputs() const { return refractionStrength>0||foamStrength>0; }
     bool usesUnderwater() const { return underwaterStrength>0&&(causticsStrength>0||underwaterFogDensity>0||absorption.x>0||absorption.y>0||absorption.z>0); }
     void validate() const;

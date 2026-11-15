@@ -12,6 +12,25 @@ profile or supply a validated custom budget. Optional
 adjusts resolution, shadows and available LOD from sustained frame intervals.
 Profiles themselves remain explicit settings, without device classification.
 
+`RenderQuality::anisotropicMaterialFiltering` defaults to `false`. Enable it in
+`DesktopSettings::quality` or pass it to `Renderer::setQuality` or
+`DesktopHost::setQuality`. The opt-in requests 8× for repeating and clamped
+material textures, including masked foliage and layered terrain. Direct D3D12
+uses dedicated material samplers. WebGPU and Dawn use filtering samplers with
+linear minification, magnification and mip filtering. WebGL 2 uses generated
+material mipmaps and caps the setting to the adapter's
+`EXT_texture_filter_anisotropic` limit. Its effective level is 1 when the
+extension is unavailable. `materialAnisotropy` in renderer diagnostics shows
+the configured level with WebGL 2's extension cap applied.
+
+Verification used the three Sprucewood Trail capture cameras on Windows Direct
+D3D12 and Dawn. The browser foliage fixture toggled 1× to 8× and back on forced
+WebGPU and WebGL 2 in Edge. A separate WebGL 2 run hid the anisotropy extension
+and rendered at level 1.
+
+[WebGPU sampler contract](https://www.w3.org/TR/webgpu/#samplers) ·
+[WebGL extension contract](https://registry.khronos.org/webgl/extensions/EXT_texture_filter_anisotropic/)
+
 Optional native Windows startup selection also exposes `RenderBackend::Direct3D12`.
 Its conventional mesh rendering uses the same resolution budget, camera/caster
 LOD and shadow planner, with PBR/IBL, point/spot lighting, cascaded/spot shadows

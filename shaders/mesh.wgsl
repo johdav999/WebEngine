@@ -100,7 +100,7 @@ fn safeNormal(v: vec3f, fallback: vec3f) -> vec3f { return select(fallback,v*inv
 fn outputVertex(p: vec3f,n: vec3f,t: vec3f,b: vec3f,uv: vec2f,o: Object) -> VertexOutput {
     var out: VertexOutput;
     var position=p;var surfaceNormal=n;var surfaceTangent=t;var surfaceBitangent=b;
-    if(f32(materialShader)>1.5) {
+    if(f32(materialShader)>1.5 && material.zenith.w<0.5) {
         var dx=vec3f(1,0,0);var dz=vec3f(0,0,1);
         for(var i=0;i<3;i++) {
             let angle=f32(i)*1.17;let c=cos(angle);let s=sin(angle);
@@ -223,6 +223,7 @@ fn layerSurface(uv: vec2f,input:VertexOutput) -> LayerSurface {
 @fragment fn shadowFragment(input: VertexOutput) {
     let uv=input.uv*material.uv.xy+material.uv.zw;
     var alpha=textureSample(baseTexture,baseSampler,uv).a*input.color.a;
+    if(materialShader==2u && material.zenith.w>0.5) {alpha=input.color.a;}
     if(materialLayered) {alpha=layerSurface(uv,input).color.a*input.color.a;}
     if(f32(materialAlpha)==1 && alpha<material.emissiveCutoff.w) { discard; }
 }
@@ -479,6 +480,9 @@ fn shade(input: VertexOutput,front: bool) -> vec4f {
     loadAdvanced(uv);
     // Sample before discard or divergent branches to preserve derivative validity.
     var texel=textureSample(baseTexture,baseSampler,uv);
+    let spectral=materialShader==2u && material.zenith.w>0.5;
+    let spectralFoam=select(0.0,clamp(texel.r*(material.zenith.w-1),0,1),spectral);
+    if(spectral) {texel=vec4f(1);}
     var surface=vec4f(1);
     if(materialSurfaceMap) {surface=textureSample(surfaceTexture,surfaceSampler,uv);}
     var layerNormal=input.normal;
@@ -623,6 +627,7 @@ fn shade(input: VertexOutput,front: bool) -> vec4f {
         display=mix(display,linearDisplay(reflected.rgb),weight);
     }
     if(f32(materialShader)>1.5) {display=waterComposite(input,normal,base,display,uv,waterTime,nv)+fogVolumeApply(vec3f(min(abs(interaction.w)*.18,.25)),input.world,true);}
+    if(spectral) {display=mix(display,surfaceFog(material.foamColor.rgb,input),spectralFoam);}
     if(materialShader==0u && surfaceAdvanced[0].z>0) {display=glassComposite(input,normal,display,v,nv);}
     return vec4f(srgb(display),select(alpha,1.0,f32(materialAlpha)<2));
 }

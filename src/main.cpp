@@ -1117,10 +1117,10 @@ EMSCRIPTEN_KEEPALIVE int engine_terrain_probe(float x,float z,int mark) {
 }
 EMSCRIPTEN_KEEPALIVE int engine_water_interactions(int mode) {
     if(mode>3&&!EM_ASM_INT({return new URLSearchParams(location.search).get('waterTest')==='1';})) return 0;
-    try {waterDemo.interactions(mode);waterDemo.update(scene,*renderer,renderer->waterTime());return 1;} catch(const std::exception&) {return 0;}
+    try {waterDemo.interactions(mode);waterDemo.update(scene,*renderer,renderer->waterTime(),true);return 1;} catch(const std::exception&) {return 0;}
 }
 EMSCRIPTEN_KEEPALIVE int engine_water_preset(int preset) {
-    try {waterDemo.appearance(scene,preset);return 1;} catch(const std::exception&) {return 0;}
+    try {waterDemo.appearance(scene,preset);waterDemo.update(scene,*renderer,renderer->waterTime(),true);return 1;} catch(const std::exception&) {return 0;}
 }
 EMSCRIPTEN_KEEPALIVE int engine_water_view(int mode) {
     if(mode>2&&!EM_ASM_INT({return new URLSearchParams(location.search).get('waterTest')==='1';})) return 0;
@@ -1133,8 +1133,11 @@ EMSCRIPTEN_KEEPALIVE int engine_water_depth_fixture(int mode) {
 }
 EMSCRIPTEN_KEEPALIVE int engine_water_time_set(double seconds) {
     if(!EM_ASM_INT({return new URLSearchParams(location.search).get('waterTest')==='1';})) return 0;
-    try {renderer->setWaterTime(seconds);waterSeconds=seconds;return 1;} catch(const std::exception&) {return 0;}
+    try {renderer->setWaterTime(seconds);waterSeconds=seconds;waterDemo.update(scene,*renderer,seconds,true);return 1;} catch(const std::exception&) {return 0;}
 }
+EMSCRIPTEN_KEEPALIVE double engine_ocean_revision() {return waterDemo.oceanRevision();}
+EMSCRIPTEN_KEEPALIVE double engine_ocean_max_foam() {return waterDemo.oceanMaxFoam();}
+EMSCRIPTEN_KEEPALIVE double engine_ocean_height(double x,double z) {return waterDemo.oceanHeight(float(x),float(z));}
 EMSCRIPTEN_KEEPALIVE int engine_material_scene(int showcase) {
     try {
         crowdDemo.stop(scene,*orbit);aiDemo.stop(scene,*orbit);

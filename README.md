@@ -710,6 +710,15 @@ interactions selector. Both backends perturb water normals and crest highlights
 without changing geometry, collision or picking.
 See [water APIs, defaults, limitations and validation](docs/water.md).
 
+Optional [spectral ocean](docs/ocean.md) adds Wicked-derived FFT waves and
+Dagor-inspired wavelength cascades, persistent foam and local propagating wakes.
+The portable CPU implementation supports browser WebGPU/WebGL2 and Windows
+Dawn/direct D3D12 with the same fields. Select a **Spectral ocean** water preset,
+or run `webengine_water_windows --backend dawn|d3d12 --ocean`.
+See the [milestone plan](docs/ocean-upgrade-plan.md),
+[donor provenance](docs/ocean-donor-provenance.md) and
+[actual validation](docs/ocean-validation.md).
+
 ## Materials and image-based lighting
 
 Use **Open material graph** in the Materials inspector, or open

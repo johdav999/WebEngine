@@ -1,5 +1,6 @@
 // Existing water presentation math; no simulation or clock ownership.
 void waterVertex(inout float3 p,inout float3 n,inout float3 t,inout float3 b){
+    if(waterZenith.w>.5)return; // Portable ocean already supplies displaced geometry and derivatives.
     float3 dx=float3(1,0,0),dz=float3(0,0,1),position=p;
     [unroll]for(uint i=0;i<3;i++){
         const float angle=float(i)*1.17,c=cos(angle),s=sin(angle);

@@ -1,7 +1,7 @@
 # Reflective animated water
 
 `MaterialShader::Water` renders an optional presentation surface on ordinary mesh
-components on browser WebGPU/WebGL 2 and native Dawn/direct D3D12. It combines three bounded Gerstner waves,
+components on browser WebGPU/WebGL 2 and native Dawn/direct D3D12. Its default path combines three bounded Gerstner waves,
 analytic geometric normals, two moving normal-map samples and procedural fine
 ripples, dielectric Fresnel reflections and directional/point highlights.
 Existing alpha modes, winding, double-sided state, layers, masks and material
@@ -9,6 +9,10 @@ instances apply. Opt-in refraction and shoreline foam capture opaque World color
 and depth before drawing water on either backend. Optional planar reflections
 capture nearby opaque objects with a mirrored camera. With all scene effects
 disabled, water retains the original rendering path.
+
+For optional FFT waves, cascades, persistent foam and geometric wakes, see
+[spectral ocean](ocean.md). That path preserves generated mesh derivatives and
+uses a linear foam map while sharing the surface effects below.
 
 Native direct D3D12 milestone 6 implements the same surface, depth/refraction/foam,
 planar reflection, underwater and contact/wake contracts. Use the shared material
@@ -390,7 +394,8 @@ Water settings and optional instance overrides are preserved in scene/asset/
 application archives. Version 9 adds planar strength; version 8 retains depth-aware
 water with planar capture off, and version 7 retains animated reflective water
 with refraction/foam off. Formats 1-6 retain original PBR/unlit behavior. The current
-writer uses version 14, which also includes terrain/material-layer records. Version
+writer uses version 42, which includes spectral-water flags. Version 14 added
+terrain/material-layer records. Version
 11 adds underwater settings; formats 1-10 keep underwater rendering disabled. Renderer clock policy/time
 is not part of a scene archive; saved games should store their chosen time in
 application state if required. Backend handles never enter archives.
@@ -437,10 +442,17 @@ absorption, capped paths, plane/footprint exits, optional captures, above/below-
 ordered cameras, Overlay, 1x/4x, orthographic projection, resize/recovery and actual
 scene archive restoration on both backends.
 
-Limits: physically traced caustics, FFT oceans and fluid simulation are not implemented. Screen-space
+Optional [spectral oceans](ocean.md) now provide CPU FFT waves, wavelength cascades,
+persistent foam and finite propagating wakes through `engine/ocean.hpp`. Set
+`spectralSurface=true` to preserve generated positions/normals and interpret the
+base-colour texture's red channel as linear foam coverage; `spectralFoamStrength`
+controls its visibility. Scene archive v42 retains both settings, defaulting older
+archives to ordinary water. The ocean runtime and history remain caller-owned.
+
+Limits: physically traced caustics and general fluid simulation are not implemented. Screen-space
 refraction cannot reconstruct hidden/offscreen or transparent geometry, and
 multiple water surfaces do not refract each other. Transparent water retains the existing mesh-origin sorting
-limitations. GPU displacement does not alter collision, buoyancy or CPU triangle
+limitations. Gerstner GPU displacement does not alter collision, buoyancy or CPU triangle
 picking; applications own those independent simulation policies. Desktop Chrome
 verification does not establish physical Android/iOS acceptance or sustained
 mobile performance.

@@ -31,12 +31,17 @@ void pipelines() {
     params[20].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;params[20].DescriptorTable={1,&cloudNoiseRange};params[20].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
     params[21].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;params[21].Descriptor.ShaderRegister=24;params[21].ShaderVisibility=D3D12_SHADER_VISIBILITY_VERTEX;
     params[22].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;params[22].Descriptor.ShaderRegister=8;params[22].ShaderVisibility=D3D12_SHADER_VISIBILITY_VERTEX;
-    std::array<D3D12_STATIC_SAMPLER_DESC,6> samplers{};
+    std::array<D3D12_STATIC_SAMPLER_DESC,10> samplers{};
     for(UINT i=0;i<6;++i){auto& s=samplers[i];s.Filter=D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         s.AddressU=(i>=4||(i&1))?D3D12_TEXTURE_ADDRESS_MODE_CLAMP:D3D12_TEXTURE_ADDRESS_MODE_WRAP;
         s.AddressV=(i>=4||(i&2))?D3D12_TEXTURE_ADDRESS_MODE_CLAMP:D3D12_TEXTURE_ADDRESS_MODE_WRAP;s.AddressW=D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
         s.MaxLOD=D3D12_FLOAT32_MAX;s.ComparisonFunc=D3D12_COMPARISON_FUNC_ALWAYS;s.ShaderRegister=i;s.ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;}
     samplers[5].Filter=D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;samplers[5].ComparisonFunc=D3D12_COMPARISON_FUNC_LESS_EQUAL;
+    for(UINT i=0;i<4;++i){
+        auto& sampler=samplers[6+i];sampler=samplers[i];
+        sampler.ShaderRegister=6+i;sampler.Filter=D3D12_FILTER_ANISOTROPIC;
+        sampler.MaxAnisotropy=RenderQuality::anisotropicMaterialSamples;
+    }
     D3D12_ROOT_SIGNATURE_DESC desc{UINT(params.size()),params.data(),UINT(samplers.size()),samplers.data(),D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
     ComPtr<ID3DBlob> blob,errors;checked(D3D12SerializeRootSignature(&desc,D3D_ROOT_SIGNATURE_VERSION_1,&blob,&errors),"Serialize root signature");
     checked(device_->CreateRootSignature(0,blob->GetBufferPointer(),blob->GetBufferSize(),IID_PPV_ARGS(&root_)),"Create root signature");

@@ -67,6 +67,9 @@ struct RenderQuality {
     std::uint32_t volumetricFogMaxLights=1;
     bool rankedLights=false; // Opt in to view-dependent selection with authored light priorities.
     std::uint32_t localShadowReserve=0; // Maximum maps to reserve for selected shadowed spotlights.
+    bool anisotropicMaterialFiltering=false; // 8x on material maps; capped by the backend.
+    static constexpr std::uint16_t anisotropicMaterialSamples=8;
+    std::uint16_t materialAnisotropy() const {return anisotropicMaterialFiltering?anisotropicMaterialSamples:1;}
     void validate() const {
         post.validate();
         if(volumetricFogSteps>32) throw std::invalid_argument("Invalid volumetric fog sample budget");

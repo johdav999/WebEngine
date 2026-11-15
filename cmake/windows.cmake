@@ -339,6 +339,7 @@ add_custom_command(TARGET webengine_windows POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_desktop_engine_root}/third_party/cgltf/LICENSE" "$<TARGET_FILE_DIR:webengine_windows>/cgltf-LICENSE.txt"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_desktop_engine_root}/third_party/meshoptimizer/LICENSE.md" "$<TARGET_FILE_DIR:webengine_windows>/meshoptimizer-LICENSE.txt"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_desktop_engine_root}/third_party/stb/LICENSE" "$<TARGET_FILE_DIR:webengine_windows>/stb-LICENSE.txt"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${_desktop_engine_root}/third_party/ocean" "$<TARGET_FILE_DIR:webengine_windows>/licenses/ocean"
   COMMENT "Copying SDL3 runtime beside the Windows proof")
 
 if(WEBENGINE_WINDOWS_DAWN)

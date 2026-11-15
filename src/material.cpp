@@ -37,13 +37,14 @@ std::array<std::shared_ptr<const Texture>,9> materialTextures(const Material& m)
         result[4]=m.layers.weights ? m.layers.weights : fallback;
         for(std::size_t i=0;i<4;++i) result[5+i]=m.layers.layers[i].normalHeightTexture ? m.layers.layers[i].normalHeightTexture : Texture::flatNormal();return result;
     }
-    return {m.baseColorTexture ? m.baseColorTexture : Texture::white(),m.metallicRoughnessTexture ? m.metallicRoughnessTexture : Texture::white(),
+    static const auto noFoam=[] {auto t=std::make_shared<Texture>();t->name="No spectral foam";t->width=t->height=1;t->pixels={0,0,0,255};return t;}();
+    return {m.baseColorTexture ? m.baseColorTexture : m.shader==MaterialShader::Water&&m.water.spectralSurface ? noFoam : Texture::white(),m.metallicRoughnessTexture ? m.metallicRoughnessTexture : Texture::white(),
         m.normalTexture ? m.normalTexture : Texture::flatNormal(),m.occlusionTexture ? m.occlusionTexture : Texture::white(),m.emissiveTexture ? m.emissiveTexture : Texture::white(),m.advanced.surfaceTexture?m.advanced.surfaceTexture:Texture::white(),m.advanced.coatNormalTexture?m.advanced.coatNormalTexture:Texture::flatNormal(),
         m.advanced.colorTexture?m.advanced.colorTexture:Texture::white(),m.advanced.anisotropyTexture?m.advanced.anisotropyTexture:Texture::white()};
 }
 std::array<TextureSemantic,9> materialTextureSemantics(const Material& m) {
     return m.layers.enabled ? std::array{TextureSemantic::Color,TextureSemantic::Color,TextureSemantic::Color,TextureSemantic::Color,TextureSemantic::Data,TextureSemantic::Normal,TextureSemantic::Normal,TextureSemantic::Normal,TextureSemantic::Normal} :
-        std::array{TextureSemantic::Color,TextureSemantic::Data,TextureSemantic::Normal,TextureSemantic::Data,TextureSemantic::Color,TextureSemantic::Data,TextureSemantic::Normal,TextureSemantic::Color,TextureSemantic::Data};
+        std::array{m.shader==MaterialShader::Water&&m.water.spectralSurface?TextureSemantic::Data:TextureSemantic::Color,TextureSemantic::Data,TextureSemantic::Normal,TextureSemantic::Data,TextureSemantic::Color,TextureSemantic::Data,TextureSemantic::Normal,TextureSemantic::Color,TextureSemantic::Data};
 }
 void MaterialAdvanced::validate() const {
     auto range=[](float v,float lo,float hi){return std::isfinite(v)&&v>=lo&&v<=hi;};

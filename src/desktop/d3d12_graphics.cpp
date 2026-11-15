@@ -73,7 +73,7 @@ class D3D12Graphics final:public DesktopGraphics {
         ComPtr<ID3D12DescriptorHeap> rtv,dsv;
         bool captured=false;
     };
-    using MaterialKey=std::tuple<std::array<const Texture*,9>,bool,const SurfaceTarget*>;
+    using MaterialKey=std::tuple<std::array<const Texture*,9>,bool,bool,const SurfaceTarget*>;
     struct Frame {
         ComPtr<ID3D12CommandAllocator> allocator;
         ComPtr<ID3D12Resource> upload;
@@ -536,7 +536,7 @@ public:
                 constants.cloud=prepareRenderClouds(scene_->sky(),camera,quality_,view.skyEnabled,shadowResolution_,shadowsEnabled_&&!surface);
                 if(!capabilities_.hdrPostProcessing)constants.cloud.layer[3]=0;
                 const bool grid=!surface&&quality_.volumetricFogGrid&&constants.fog.volumeLighting[0]==1&&capabilities_.hdrPostProcessing;
-                constants.fog.volumeOptions[1]=grid?1.f:0.f;constants.output={hdr_&&!surface?1.f:0.f,0,0,0};
+                constants.fog.volumeOptions[1]=grid?1.f:0.f;constants.output={hdr_&&!surface?1.f:0.f,0,quality_.anisotropicMaterialFiltering?1.f:0.f,0};
                 constants.waterClock={float(waterTime_),0,0,0};constants.inverseViewProjection=camera.inverseViewProjection(aspect);
                 constants.viewport={resolved.viewport.x,resolved.viewport.y,resolved.viewport.width,resolved.viewport.height};
                 constants.extent={float(surface?view.target->width():width_),float(surface?view.target->height():height_),0,0};
@@ -695,6 +695,7 @@ public:
              <<",\"validation\":"<<(debug_?"true":"false")<<",\"milestone\":8,\"particles\":true,\"ribbons\":true,\"meshParticles\":true,\"softParticles\":true,\"water\":true,\"waterCapture\":"<<(waterCapture_?"true":"false")<<",\"waterTargetWidth\":"<<waterWidth_<<",\"reflectionTargetWidth\":"<<reflectionWidth_<<",\"terrainLayers\":true,\"heightBlend\":true,\"triplanar\":true,\"skinning\":true,\"morphTargets\":true,\"pbr\":true,\"sky\":true,\"fog\":true,\"spotLights\":true,\"spotLightShadows\":true,\"shadows\":"<<(shadowsEnabled_?"true":"false")
              <<",\"instancing\":true,\"compressionBC\":"<<(capabilities_.compressionBC?"true":"false")<<",\"compressedTextures\":"<<(quality_.compressedTextures?"true":"false")<<",\"msaa4x\":"<<(capabilities_.msaa4x?"true":"false")<<",\"msaaSamples\":"<<quality_.msaaSamples<<",\"effectiveMsaaSamples\":"<<sampleCount_
              <<",\"hdrPostProcessing\":"<<(capabilities_.hdrPostProcessing?"true":"false")<<",\"hdrMsaa4x\":"<<(hdrMsaa_?"true":"false")
+             <<",\"materialAnisotropy\":"<<quality_.materialAnisotropy()
              <<",\"postEnabled\":"<<(quality_.post.enabled?"true":"false")<<",\"effectivePost\":"<<(hdr_?"true":"false")
              <<",\"postExposure\":"<<quality_.post.exposure<<",\"postBloom\":"<<quality_.post.bloomStrength<<",\"postThreshold\":"<<quality_.post.bloomThreshold
              <<",\"postSaturation\":"<<quality_.post.saturation<<",\"postContrast\":"<<quality_.post.contrast

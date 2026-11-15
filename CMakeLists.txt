@@ -71,6 +71,7 @@ add_library(engine_core
   src/fog.cpp
   src/sky.cpp
   src/water.cpp
+  src/ocean.cpp
   src/water_region.cpp
   src/terrain.cpp
   src/terrain_seam.cpp
@@ -230,6 +231,11 @@ if(EMSCRIPTEN)
   target_compile_options(material_delivery_wasm PRIVATE -fexceptions)
   target_link_options(material_delivery_wasm PRIVATE -fexceptions -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 -sEXIT_RUNTIME=1)
   set_target_properties(material_delivery_wasm PROPERTIES SUFFIX ".js")
+  add_executable(ocean_wasm EXCLUDE_FROM_ALL tests/ocean_tests.cpp)
+  target_link_libraries(ocean_wasm PRIVATE engine_core)
+  target_compile_options(ocean_wasm PRIVATE -fexceptions)
+  target_link_options(ocean_wasm PRIVATE -fexceptions -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 -sEXIT_RUNTIME=1)
+  set_target_properties(ocean_wasm PROPERTIES SUFFIX ".js")
   target_compile_options(engine_editor PRIVATE -fexceptions -Wall -Wextra -Wpedantic)
   target_compile_options(engine_gui PRIVATE -fexceptions -Wall -Wextra -Wpedantic)
   target_compile_options(meshoptimizer PRIVATE -fexceptions)
@@ -315,6 +321,8 @@ if(EMSCRIPTEN)
   add_custom_command(TARGET web_assets POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
       "${CMAKE_SOURCE_DIR}/third_party/meshoptimizer/LICENSE.md" "${CMAKE_SOURCE_DIR}/dist/meshoptimizer-LICENSE.txt")
+  add_custom_command(TARGET web_assets POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/third_party/ocean" "${CMAKE_SOURCE_DIR}/dist/licenses/ocean")
 else()
   add_executable(stone_arch_cook tools/stone_arch_cook.cpp)
   target_link_libraries(stone_arch_cook PRIVATE engine_core)
@@ -383,6 +391,9 @@ else()
     add_executable(water_tests tests/water_tests.cpp)
     target_link_libraries(water_tests PRIVATE engine_core)
     add_test(NAME water COMMAND water_tests)
+    add_executable(ocean_tests tests/ocean_tests.cpp)
+    target_link_libraries(ocean_tests PRIVATE engine_core)
+    add_test(NAME ocean COMMAND ocean_tests)
     add_executable(fog_tests tests/fog_tests.cpp)
     target_link_libraries(fog_tests PRIVATE engine_core)
     add_test(NAME fog COMMAND fog_tests)

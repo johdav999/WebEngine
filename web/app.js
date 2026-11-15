@@ -280,7 +280,18 @@ document.querySelector('#water-return').addEventListener('click',()=>{
 });
 document.querySelector('#water-view').addEventListener('change',event=>{if(runtimeReady) Module._engine_water_view(Number(event.target.value));});
 document.querySelector('#water-interactions').addEventListener('change',event=>{if(runtimeReady) Module._engine_water_interactions(Number(event.target.value));});
-document.querySelector('#water-preset').addEventListener('change',event=>{if(runtimeReady) Module._engine_water_preset(Number(event.target.value));});
+document.querySelector('#water-preset').addEventListener('change',event=>{
+  if(runtimeReady && Module._engine_water_preset(Number(event.target.value))) {
+    document.querySelector('#scene-description').textContent=Number(event.target.value)>=30
+      ? 'Spectral ocean · wavelength cascades, persistent foam and vessel wakes'
+      : 'Lake water · reflections, refraction, foam, underwater fog and caustics';
+  }
+});
+document.querySelector('#ocean-reset').addEventListener('click',()=>{
+  if(!runtimeReady)return;
+  const preset=Number(document.querySelector('#water-preset').value);
+  if(preset>=30) {Module._engine_water_preset(0);Module._engine_water_preset(preset);}
+});
 window.engineAiState = state => {
   window.__aiSnapshot=state;
   const names=['Patrol','Follow','Investigate','Return','Blocked','Move to destination'];

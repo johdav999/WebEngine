@@ -84,7 +84,8 @@ private:
     FxFrame fx_;
     std::vector<Vertex> deformed_;
     std::unordered_map<const Mesh*,GpuMesh> meshes_;
-    std::unordered_map<const Texture*,GpuTexture> textures_;
+    std::unordered_map<const Texture*,GpuTexture> textures_,anisotropicTextures_;
+    float maxMaterialAnisotropy_=1;
     std::unordered_map<const RenderSurface*,GpuSurface> surfaces_;
     GLuint environmentAtlas_=0;
     std::shared_ptr<const Environment> environmentSource_;
@@ -166,7 +167,8 @@ private:
     void releaseResources(bool lost=false);
     void fail(const std::string& message);
     GpuMesh& mesh(const MeshDraw& draw);
-    GLuint texture(const std::shared_ptr<const Texture>& source);
+    GLuint texture(const std::shared_ptr<const Texture>& source,bool material=false);
+    float materialAnisotropy() const {return std::min(float(quality_.materialAnisotropy()),maxMaterialAnisotropy_);}
     static void deleteSurface(const GpuSurface& surface);
     GpuSurface* prepareSurface(const RenderSurfaceHandle& target);
     GLuint surfaceTexture(const RenderSurfaceHandle& target) const;

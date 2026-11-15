@@ -32,6 +32,10 @@ int main() {try {
     std::array<WaterInteraction,maxWaterInteractions+1> overflow{};rejects([&]{interactions.set(overflow);});
     interactions.set({});check(waterInteractionParameters(interactions,11).options[0]==0,"Cleared interactions remain active");
     WaterSettings settings;settings.validate();
+    check(!settings.spectralSurface&&settings.spectralFoamStrength==1,"Spectral water must be opt-in");
+    auto spectral=settings;spectral.spectralSurface=true;spectral.spectralFoamStrength=.6f;
+    check(waterParameters(spectral)[15]==1.6f&&waterParameters(settings)[15]==0,"Spectral material packing lost mode or foam strength");
+    for(float strength:{-1.f,1.01f,std::numeric_limits<float>::quiet_NaN()}) {auto invalid=spectral;invalid.spectralFoamStrength=strength;rejects([&]{invalid.validate();});}
     check(settings.causticsStrength==0,"Caustics must default off");
     auto onlyCaustics=settings;onlyCaustics.underwaterStrength=1;onlyCaustics.underwaterFogDensity=0;onlyCaustics.absorption={};
     check(!onlyCaustics.usesUnderwater(),"Empty underwater effect requests a pass");
@@ -108,6 +112,21 @@ int main() {try {
     check(copy->resolvedMaterial(0).water.foamWidth==.25f&&copy->resolvedMaterial(0).water.refractionStrength==.85f,"Depth-aware water settings lost on load");
     AssetLibrary assets;assets.materials={material};auto loaded=SceneArchive::loadAssets(SceneArchive::saveAssets(assets));
     check(loaded.materials.size()==1&&waterParameters(loaded.materials[0]->water)==waterParameters(settings),"Shared water asset parameters lost");
+    auto spectralMaterial=std::make_shared<Material>(*material);spectralMaterial->water=spectral;
+    check(materialTextureSemantics(*spectralMaterial)[0]==TextureSemantic::Data,"Foam coverage must not receive sRGB decoding");
+    check(materialTextures(*spectralMaterial)[0]->pixels[0]==0,"Missing spectral foam map must have zero coverage");
+    check(!sameMaterialBinding(*material,*spectralMaterial),"Spectral and ordinary water bindings collided");
+    AssetLibrary spectralAssets;spectralAssets.materials={spectralMaterial};
+    auto spectralLoaded=SceneArchive::loadAssets(SceneArchive::saveAssets(spectralAssets));
+    check(spectralLoaded.materials[0]->water.spectralSurface&&spectralLoaded.materials[0]->water.spectralFoamStrength==.6f,"Spectral asset settings lost in archive");
+    auto spectralOverride=reflective;spectralOverride.water=spectral;a.setMaterial(0,spectralOverride);
+    auto spectralScene=SceneArchive::load(SceneArchive::save(scene));
+    auto* spectralCopy=dynamic_cast<MeshComponent*>(spectralScene.scene->findSavedNode(a.savedId()));
+    check(spectralCopy&&spectralCopy->resolvedMaterial(0).water.spectralSurface&&spectralCopy->resolvedMaterial(0).water.spectralFoamStrength==.6f,"Spectral instance override lost in archive");
+    auto invalidSpectral=spectralOverride;invalidSpectral.water->spectralFoamStrength=2;
+    rejects([&]{a.setMaterial(0,invalidSpectral);});
+    check(a.resolvedMaterial(0).water.spectralFoamStrength==.6f,"Invalid spectral edit replaced a valid material");
+    a.setMaterial(0,reflective);
     // Underwater selection is independent of the surface frustum and respects the local footprint.
     check(!underwaterView(scene,{0,-1,0}),"Underwater must default off");
     auto submerged=reflective;submerged.water->underwaterStrength=.75f;submerged.water->underwaterFogDensity=.2f;
@@ -146,6 +165,15 @@ int main() {try {
     };
     auto depthAsset=std::make_shared<Material>(*material);depthAsset->water.refractionStrength=.7f;depthAsset->water.foamStrength=.6f;assets.materials={depthAsset};
     auto currentMaterial=SceneArchive::saveAssets(assets);
+    // Format 42 appends a bool and float to each water settings record.
+    const std::array<float,4> oldCaustics={0,2,1,8};
+    const auto oldCausticsBytes=std::as_bytes(std::span(oldCaustics));
+    auto spectralTail=std::search(currentMaterial.begin()+24,currentMaterial.end(),oldCausticsBytes.begin(),oldCausticsBytes.end());
+    check(spectralTail!=currentMaterial.end(),"Spectral migration fixture missing");
+    spectralTail+=oldCausticsBytes.size();currentMaterial.erase(spectralTail,spectralTail+5);
+    auto version41=currentMaterial;repair(version41,41);
+    const auto restored41=SceneArchive::loadAssets(version41);
+    check(!restored41.materials[0]->water.spectralSurface&&restored41.materials[0]->water.spectralFoamStrength==1,"Version 41 must retain ordinary water defaults");
     // Format 40 appends thirty neutral advanced floats and four null texture IDs.
     // Remove that complete extension before assembling historical water layouts.
     const std::array<float,30> advancedDefaults={0,.1f,0,1.5f,0,0,0,0,1,1,1,.5f,1,1,1,0,1,1,1,0,.5f,0,0,0,1,0,0,1,1,1};

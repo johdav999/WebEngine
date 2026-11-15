@@ -1785,6 +1785,12 @@ are reconstructed by applications after archive loading. See
 
 ### Rendering and presentation
 
+`RenderQuality::anisotropicMaterialFiltering` is a host-selected material sampler
+policy. Direct D3D12 selects one of two sampler sets through view constants.
+WebGPU and Dawn rebuild material bindings on a policy switch. WebGL 2 caps the
+requested level to its extension limit and retains a separate cache of mipmapped
+material textures. The setting belongs to renderer quality state.
+
 Optional `DynamicDiffuseGi` builds bounded CPU BVHs from caller-owned world-space
 render proxies and incrementally publishes immutable probe snapshots. `Scene`
 retains the last validated snapshot as transient presentation state. Backends
@@ -1914,7 +1920,7 @@ snapshots supplied explicitly through the renderer facade, with at most 16 sourc
 Portable validation and per-camera age/mask staging reject invalid snapshots
 atomically and omit future/expired inputs. Application code owns contact detection,
 object motion and emission/history policy; renderer time never advances itself.
-World-space ring/V fields perturb World water normals and crest highlights on both
+World-space ring/V fields perturb ordinary World water normals and crest highlights on both
 backends, adding no vertices, textures or passes and changing no simulation bounds,
 physics or picking. WebGPU caches per-view numeric staging, and WebGL 2 uploads
 matching bounded fragment uniforms.
@@ -2270,7 +2276,7 @@ These are design directions. Confirm the current implementation before schedulin
 | Audio extensions | Shared sounds, simultaneous/looping voices, buses, volume/mute, fades, positional emitters/listeners, bounded physics-ray occlusion, explicit room reverb, streamed encoded tracks and browser activation are implemented. Further adapters, automatic acoustic volumes/material transmission and audio persistence remain extensions. | Music, sound assignments, room selection, timing and playback restoration. |
 | UI/input extensions | Portable action bindings/context stacks, disposable browser virtual controls, constrained/content sizing, flow/wrap/grid alignment, themes/state styling, UI scaling, vertical scrolling and browser accessibility semantics are implemented. Further text shaping, additional scroll axes and device acceptance remain extensions. | HUD, menus, prompts, semantic labels and control schemes. |
 | Resource services | Logical typed IDs, asynchronous loading, shared caches, progress, cancellation, unloading and scene preparation are implemented. Isolated background decoding, optional GPU upload admission and KTX2/fallback delivery tooling are implemented. Further extensions can add manifests, priorities, automatic cache policy or GPU prewarming. | Sources, import policy, content, loading screens and eviction policy. |
-| Water rendering | Animated reflective water, depth-aware World refraction/absorption, shoreline foam, one-plane-per-view opaque planar reflections and depth-based underwater fog/absorption with animated receiver caustics, interaction ripples and directed wakes are implemented on both backends with caller-owned time. Additional planes, transparent reflections, arbitrary water volumes and fluid simulation remain extensions. | Surface geometry, appearance, clock policy and independent buoyancy/collision. |
+| Water rendering | Animated reflective water, depth-aware World refraction/absorption, shoreline foam, one-plane-per-view opaque planar reflections, underwater fog/caustics and analytic interactions. Optional portable spectral oceans add CPU FFT cascades, persistent foam and finite propagating wake fields on browser WebGPU/WebGL2 and Windows Dawn/D3D12. GPU FFT, additional planes, transparent reflections and general fluid simulation remain extensions. | Surface geometry, appearance, clock policy and independent buoyancy/collision. |
 | Quality/platform services | Profiles, canvas/shadow budgets, optional interval-driven adaptive quality, 4x MSAA, device capabilities, bounded GPU recovery, composed browser lifecycle and optional authored compressed textures are implemented. Texture transcoders and further backends remain extensions; the WebGL 2 fallback is implemented. | Device support, visual targets, adaptive sampling eligibility and quality defaults. |
 
 A small example game should exercise these APIs end to end while keeping its rules outside the engine systems. General event/subscription or timer/tween utilities may be extracted when concrete consumers justify them. Navigation and networking are optional `engine_ai` and `engine_network` additions; other genre services should likewise remain independent of applications that do not need them.
@@ -3420,3 +3426,32 @@ Detached bounded exploration replay reports the first failed command and exports
 the successful prefix; it adds no scheduler, IO or world-query authority.
 Windows/browser hosts share buy/sell/craft controls. See [contracts](docs/rpg-economy.md)
 and [validation](docs/rpg-l8-validation.md). Game adoption remains G12.
+
+## Portable spectral oceans (2026-11-15)
+
+`engine/ocean.hpp` and `src/ocean.cpp` belong to engine_core. OceanSimulation owns
+bounded CPU spectra, disjoint wavelength cascades and retained foam/local wake
+fields. Caller-owned updates atomically publish immutable OceanFrames; they own
+all sample data independently of runtime lifetime. No scene, renderer, callback,
+worker, collision world or clock is acquired. Applications supply ocean-local
+WaterInteraction values and schedule updates independently of visibility and LOD.
+
+Wicked Engine informs the Phillips/Hermitian spectral construction; Dagor informs
+cascade separation, folding foam and local wake structure. The portable radix-2
+FFT and finite-difference wake solver require no donor engine dependency. Notices
+are distributed with browser and Windows builds. See docs/ocean-donor-provenance.md.
+
+makeOceanSurface prepares ordinary immutable Mesh and linear foam Texture assets.
+All backends consume these through existing upload/resource lifetimes. The optional
+WaterSettings spectralSurface flag preserves prepared geometry/normals/tangents;
+base texture red becomes foam coverage, independent of opacity. Existing reflection,
+transmission and underwater passes remain private to their renderers. WebGL2 needs
+neither compute nor floating-point framebuffer extensions for the ocean simulation.
+Scene archive v42 retains the material flags and baked assets, not the live runtime
+or its history. Older archives retain Gerstner defaults.
+
+The gallery publishes at up to 30 Hz and holds resources unchanged while paused.
+Rewind clears history; large gaps reset wakes and bound integration while evaluating
+spectral phase directly. No GPU FFT, automatic infinite grid, shallow-water solver,
+obstacle coupling or boat physics is introduced. CPU upload cost and finite wake
+extent are explicit limits. See docs/ocean.md and docs/ocean-validation.md.

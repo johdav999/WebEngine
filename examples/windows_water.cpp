@@ -1,5 +1,6 @@
 #include "water_gallery.hpp"
 #include "volumetric_water_fixture.hpp"
+#include "ocean_windows.hpp"
 #include "engine/desktop.hpp"
 #include <iostream>
 using namespace engine;
@@ -47,11 +48,14 @@ static int captureVolumetricWater(DesktopHost& host,const std::filesystem::path&
 }
 
 int main(int argc,char** argv){try{
-    DesktopSettings settings;settings.title="WebEngine | Water";settings.quality.post.enabled=true;std::filesystem::path capture,volumetricSmoke;
+    DesktopSettings settings;settings.title="WebEngine | Water";settings.quality.post.enabled=true;std::filesystem::path capture,volumetricSmoke,oceanSmoke;bool ocean=false;
     for(int i=1;i<argc;i++){const std::string key=argv[i];if(key=="--backend"&&i+1<argc){const std::string value=argv[++i];if(value=="d3d12")settings.backend=DesktopBackend::Direct3D12;else if(value=="dawn")settings.backend=DesktopBackend::Dawn;else throw std::invalid_argument("Backend must be dawn or d3d12");}
         else if(key=="--capture"&&i+1<argc){capture=argv[++i];settings.hidden=true;}
         else if(key=="--volumetric-smoke"&&i+1<argc){volumetricSmoke=argv[++i];settings.hidden=true;}
-        else{std::cout<<"webengine_water_windows [--backend dawn|d3d12] [--capture image.ppm] [--volumetric-smoke output-directory]\n";return key=="--help"?0:1;}}
+        else if(key=="--ocean"){ocean=true;settings.title="WebEngine | Spectral ocean";}
+        else if(key=="--ocean-smoke"&&i+1<argc){ocean=true;oceanSmoke=argv[++i];settings.hidden=true;}
+        else{std::cout<<"webengine_water_windows [--backend dawn|d3d12] [--capture image.ppm] [--volumetric-smoke output-directory] [--ocean] [--ocean-smoke output-directory]\n";return key=="--help"?0:1;}}
+    if(ocean){if(!oceanSmoke.empty()){settings.quality.post.enabled=false;settings.width=640;settings.height=480;}DesktopHost host(settings);return ocean_example::runWindows(host,oceanSmoke);}
     if(!volumetricSmoke.empty()){
         settings.quality.post.enabled=false;
         settings.width=640;settings.height=480;

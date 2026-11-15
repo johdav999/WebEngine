@@ -65,7 +65,7 @@ int main(int argc,char** argv) {try {
     rejects([&]{link.setSavedId("target");},"Disabled node identity collision rejected");
     rejects([&]{link.setSavedId("invalid id");},"Invalid identity rejected");
     auto bytes=SceneArchive::save(original,{},{},{},{},codecs);
-    check(bytes[8]==std::byte{41},"Persistence uses archive version 41");
+    check(bytes[8]==std::byte{42},"Persistence uses archive version 42");
     rejects([&]{SceneArchive::load(bytes);},"Unregistered custom type rejected");
     auto loaded=SceneArchive::load(bytes,{},codecs);
     const auto& zones=loaded.scene->lightingZones();
