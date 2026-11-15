@@ -59,6 +59,23 @@ inline int runWindows(DesktopHost& host,const std::filesystem::path& smoke) {
         reset(3);advance(0,1);foam(false);capture("foam-off");foam(true);
         reset(3,true);capture("wake-flat");advance(0,1);capture("wakes-only");wakes=false;advance(1,2);capture("wakes-after");
         wakes=true;reset(3);advance(0,1);gallery.underwater(true);capture("underwater");gallery.underwater(false);
+        const auto normalWater=gallery.water->resolvedMaterial(0);
+        auto shoreline=normalWater;
+        auto mask=std::make_shared<Texture>(*normalWater.baseColorTexture);
+        for(std::size_t y=0;y<mask->height;++y) for(std::size_t x=0;x<mask->width;++x) {
+            if(x>mask->width/3 && x<2*mask->width/3) mask->pixels[(y*mask->width+x)*4+1]=255;
+        }
+        shoreline.baseColorTexture=std::move(mask);
+        shoreline.water.foamMode=WaterFoamMode::ShorelineMask;
+        shoreline.water.foamStrength=.65f;
+        shoreline.water.refractionStrength=0;
+        shoreline.water.planarReflectionStrength=0;
+        gallery.apply(shoreline);
+        capture("shoreline-mask");
+        shoreline.water.foamStrength=0;
+        gallery.apply(shoreline);
+        capture("shoreline-mask-off");
+        gallery.apply(normalWater);
         auto quality=host.quality();quality.msaaSamples=4;host.setQuality(quality);capture("msaa-four");
         host.setWindowSize(800,520);capture("resized");report<<"]}\n";return 0;
     }

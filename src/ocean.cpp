@@ -254,7 +254,7 @@ OceanSurface makeOceanSurface(const OceanFrame& frame,float size,std::uint32_t d
         const Vec2 uv{(float(x)+.5f)/foam->width,(float(z)+.5f)/foam->height};
         const auto tangent=normalized(Vec3{1,0,0}-sample.normal*sample.normal.x);
         mesh->vertices.push_back({Vec3{p.x,0,p.y}+sample.displacement,sample.normal,uv,{tangent.x,tangent.y,tangent.z,-1}});
-        const auto value=std::uint8_t(std::lround(sample.foam*255));foam->pixels.insert(foam->pixels.end(),{value,value,value,255});
+        const auto value=std::uint8_t(std::lround(sample.foam*255));foam->pixels.insert(foam->pixels.end(),{value,0,0,255});
     }
     mesh->indices.reserve(std::size_t(divisions)*divisions*6);
     for(unsigned z=0;z<divisions;++z)for(unsigned x=0;x<divisions;++x){const auto a=z*(divisions+1)+x,b=a+1,c=a+divisions+1,d=c+1;mesh->indices.insert(mesh->indices.end(),{a,c,b,b,c,d});}

@@ -57,7 +57,8 @@ private:
 };
 struct OceanSurface {
     std::shared_ptr<const Mesh> mesh;
-    // Linear foam coverage in red; use as baseColorTexture with spectralSurface.
+    // Linear crest foam coverage in red. Green is zero for optional shoreline coverage.
+    // Use as baseColorTexture with spectralSurface.
     std::shared_ptr<const Texture> foam;
 };
 // Immutable render resources; subdivision changes never alter the simulation.

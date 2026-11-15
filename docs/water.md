@@ -88,7 +88,36 @@ camera/shadow culling without changing mesh vertices or transforms.
 
 ## Depth-aware refraction and shoreline foam
 
-Set `refractionStrength` or `foamStrength` above zero to opt into scene inputs.
+### Choosing a foam source
+
+`WaterSettings::foamMode` defaults to `WaterFoamMode::Contact`. Contact foam
+uses the opaque depth snapshot and can appear where water meets terrain, docks,
+hulls or other opaque geometry. `foamWidth` and `foamScale` shape this mode.
+
+Choose `WaterFoamMode::ShorelineMask` to use caller-supplied shoreline coverage.
+Assign an ordinary texture to `Material::baseColorTexture` and put coverage
+from 0 to 1 in its **green** channel. The water material samples it in linear
+space through the material UVs and scales coverage by `foamStrength`. The
+texture supplies coverage only. `baseColor` still sets the water tint and the
+texture alpha does not affect opacity. An absent map gives zero coverage.
+
+```cpp
+waterMaterial.shader = engine::MaterialShader::Water;
+waterMaterial.water.foamMode = engine::WaterFoamMode::ShorelineMask;
+waterMaterial.water.foamStrength = .65f;
+waterMaterial.baseColorTexture = shoreCoverageMap;
+```
+
+This mode works for ordinary and spectral water. Spectral crest coverage can
+share the map in **red** with its own `spectralFoamStrength`. Both use the same
+`foamColor`. Mask-only foam needs no opaque capture. Refraction can still request
+one independently. The game owns coverage, for example from terrain depth or an
+authored coast map. Scene archive format 43 saves the mode and existing texture
+references. Older archives retain the Contact default.
+
+### Opaque scene inputs
+
+Set `refractionStrength` or Contact-mode `foamStrength` above zero to opt into scene inputs.
 Both default to zero, preserving existing materials and format-7 water. Other
 defaults are refraction distortion 0.015 (fraction of the view extent), foam width
 0.35 world units, absorption (0.7, 0.24, 0.12) per world unit, foam scale 8 and

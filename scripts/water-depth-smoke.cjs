@@ -34,6 +34,13 @@ const red=(p,i)=>p.data[i]>180&&p.data[i+1]<30&&p.data[i+2]<30;
   assert(foamPixels>1000,'Depth-derived foam is missing with reflections/refraction disabled');
   const deepFoamPixels=changed(foamOnly,plain,{x0:.03,x1:.45,y0:.7,y1:.92});
   assert(deepFoamPixels<20,`Shoreline foam spread into deep water: ${deepFoamPixels}`);
+  await fixture(5);const shoreMask=await shot('shoreline-mask');
+  await page.waitForTimeout(350);const maskPasses=await page.evaluate(()=>EnginePerformance.snapshot().latest.current.passes);
+  await fixture(6);const maskOff=await shot('shoreline-mask-off');
+  await page.waitForTimeout(350);const maskOffPasses=await page.evaluate(()=>EnginePerformance.snapshot().latest.current.passes);
+  const maskPixels=changed(shoreMask,maskOff,{x0:.05,x1:.72,y0:.7,y1:.92});
+  assert(maskPixels>1000,'Explicit green shoreline coverage did not render on deep water');
+  assert.equal(maskPasses,maskOffPasses,'Mask-only shoreline foam must not add an opaque depth pass');
   await fixture(1);const foreground=await shot('foreground-no-warp');await fixture(2);const warped=await shot('foreground-strong-warp');
   let reds=0,leaks=0;for(let i=0;i<warped.data.length;i+=4){if(red(foreground,i))reds++;if(red(warped,i)&&!red(foreground,i))leaks++;}
   assert(reds>500,'Foreground rejection fixture is not visible');assert(leaks<30,`Foreground color leaked into refracted water: ${leaks}`);
@@ -53,7 +60,7 @@ const red=(p,i)=>p.data[i]>180&&p.data[i+1]<30&&p.data[i+2]<30;
   await preset(0);await shot('capture-enabled');await page.waitForTimeout(350);const on=await page.evaluate(()=>EnginePerformance.snapshot().latest.current);
   assert(on.passes>off.passes,'Scene capture should only add passes for enabled refraction/foam');assert(on.gpuTextureBytes>off.gpuTextureBytes,'Inactive water should release canvas-sized scratch textures');
   await preset(8);await shot('refraction-off-for-animation');await page.evaluate(()=>Module._engine_water_time_set(1.5));const foamTime=await shot('foam-time');assert(changed(foamTime,noRefraction)>1000,'Foam/waves do not follow the explicit clock');
-  result.backends[backend]={refractionPixels,foamPixels,deepFoamPixels,absorptionPixels,foregroundRedPixels:reds,foregroundLeaks:leaks,offPasses:off.passes,onPasses:on.passes,quality};
+  result.backends[backend]={refractionPixels,foamPixels,deepFoamPixels,maskPixels,maskPasses,maskOffPasses,absorptionPixels,foregroundRedPixels:reds,foregroundLeaks:leaks,offPasses:off.passes,onPasses:on.passes,quality};
   result.checks.push(`${backend}: refraction, distortion, depth absorption, isolated shoreline foam, foreground rejection, 1x/4x color/depth capture, perspective/orthographic views, resize, paused recovery, optional targets/passes`);
   await page.close();
  }assert.deepEqual(result.errors,[]);console.log(JSON.stringify(result,null,2));}

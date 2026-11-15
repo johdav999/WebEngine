@@ -45,14 +45,17 @@ void WaterSettings::validate() const {
         ||!range(underwaterStrength,0,1)||!range(underwaterFogDensity,0,100)||!range(underwaterMaxDistance,.01f,10000)
         ||!range(underwaterColor.x,0,1)||!range(underwaterColor.y,0,1)||!range(underwaterColor.z,0,1)
         ||!range(causticsStrength,0,4)||!range(causticsScale,.01f,100)||!range(causticsSpeed,0,10)||!range(causticsDepth,.01f,10000)
-        ||!range(spectralFoamStrength,0,1))
+        ||!range(spectralFoamStrength,0,1)
+        ||(foamMode!=WaterFoamMode::Contact&&foamMode!=WaterFoamMode::ShorelineMask))
         throw std::invalid_argument("Invalid water settings");
 }
 std::array<float,38> waterParameters(const WaterSettings& s) {
     s.validate();const auto length=std::sqrt(s.direction.x*s.direction.x+s.direction.y*s.direction.y);
+    // The negative range carries the shoreline mode even at zero strength.
+    const float foam=s.foamMode==WaterFoamMode::ShorelineMask ? -(1+s.foamStrength) : s.foamStrength;
     return {s.amplitude,s.wavelength,s.speed,s.steepness,s.direction.x/length,s.direction.y/length,
         s.rippleScale,s.rippleStrength,s.horizon.x,s.horizon.y,s.horizon.z,s.reflectionStrength,
-        s.zenith.x,s.zenith.y,s.zenith.z,s.spectralSurface?1+s.spectralFoamStrength:0,s.refractionStrength,s.refractionDistortion,s.foamStrength,s.foamWidth,
+        s.zenith.x,s.zenith.y,s.zenith.z,s.spectralSurface?1+s.spectralFoamStrength:0,s.refractionStrength,s.refractionDistortion,foam,s.foamWidth,
         s.absorption.x,s.absorption.y,s.absorption.z,s.foamScale,s.foamColor.x,s.foamColor.y,s.foamColor.z,s.planarReflectionStrength,
         s.underwaterStrength,s.underwaterFogDensity,s.underwaterMaxDistance,s.underwaterColor.x,s.underwaterColor.y,s.underwaterColor.z,
         s.causticsStrength,s.causticsScale,s.causticsSpeed,s.causticsDepth};

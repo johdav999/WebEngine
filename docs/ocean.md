@@ -81,7 +81,10 @@ current (0,0). Coverage is clamped to [0,1]. The foam texture contains **linear
 coverage in red**, not albedo or opacity. Spectral water samples it as Data,
 retains material tint/opacity, and blends `foamColor` after refraction. A missing
 foam map gives zero coverage. `spectralFoamStrength=0` hides foam without clearing
-the simulation. Ordinary shoreline foam remains independent.
+the simulation. Contact foam remains independent. Use
+[ShorelineMask](water.md#choosing-a-foam-source) to supply shoreline coverage in
+green alongside spectral crest coverage in red. The stock `makeOceanSurface`
+output initializes green to zero.
 
 Up to 16 existing `WaterInteraction` values force a finite local wake region.
 The runtime evolves retained height/velocity fields with a damped wave equation,
@@ -115,8 +118,8 @@ planar captures and underwater composition remain available. Shadows use the
 same generated geometry. Planar reflection and underwater membership still use
 the mean surface plane; they do not follow individual crests.
 
-Scene archive version 42 stores the two new material settings, with older
-readers' inputs defaulting to ordinary water. Generated geometry and foam textures
+Scene archive version 42 introduced the spectral material settings. Version 43
+adds the optional shoreline mask mode. Generated geometry and foam textures
 can be archived as ordinary resources. This saves a static snapshot, not the
 runtime spectrum settings, seed/clock policy, contact history or live foam/wake
 state. Applications recreate and schedule the runtime when loading a live ocean.

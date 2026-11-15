@@ -265,7 +265,7 @@ vec3 waterComposite(vec3 normal,vec3 body,vec3 display,vec2 uv,float time,float 
     vec3 result=mix(display,transmitted*attenuation+surfaceFog(clamp(body,vec3(0),vec3(1)),medium)*(vec3(1)-attenuation),transmission.x*(1.0-f*reflectionHorizon.w));
     float gap=max(dot(worldPosition-background,normalize(planeNormal)),0.0);
     float pattern=0.65+0.35*sin(uv.x*absorptionFoam.w*6.2831853+time*0.8)*sin(uv.y*absorptionFoam.w*5.1-time*0.6);
-    float foam=transmission.z*(1.0-smoothstep(0.0,transmission.w,gap))*pattern;
+    float foam=max(transmission.z,0.0)*(1.0-smoothstep(0.0,transmission.w,gap))*pattern;
     return mix(result,surfaceFog(foamColor.rgb,medium),foam);
 }
 vec4 surfaceAdvanced[9];
@@ -533,8 +533,10 @@ void main() {
     loadAdvanced(sampleUv);
     vec4 texel=texture(baseTexture,sampleUv);
     bool spectral=water && reflectionZenith.w>0.5;
+    bool shoreline=water && transmission.z<0.0;
     float spectralFoam=spectral?clamp(texel.r*(reflectionZenith.w-1.0),0.0,1.0):0.0;
-    if(spectral)texel=vec4(1);
+    float shorelineFoam=shoreline?clamp(texel.g*(-transmission.z-1.0),0.0,1.0):0.0;
+    if(spectral||shoreline)texel=vec4(1);
     vec3 baseLinear=pow(texel.rgb,vec3(2.2));
     vec3 layerNormal=normalize(worldNormal);
     float layerRoughness=1.0;
@@ -684,7 +686,8 @@ void main() {
         displayLinear=mix(displayLinear,hdrOutput?reflected.rgb:pow(reflected.rgb,vec3(2.2)),inside ? foamColor.w*reflectionHorizon.w*fWater*reflected.a : 0.0);
     }
     if(water) displayLinear=waterComposite(n,body,displayLinear,texcoord*uvTransform.xy+uvTransform.zw,wt,max(dot(n,viewDirection),0.0),surfaceMedium)+vec3(min(abs(interaction.w)*.18,.25))*medium.a;
-    if(spectral)displayLinear=mix(displayLinear,surfaceFog(foamColor.rgb,surfaceMedium),spectralFoam);
+    if(spectral||shoreline)displayLinear=mix(displayLinear,surfaceFog(foamColor.rgb,surfaceMedium),
+        spectralFoam+(1.0-spectralFoam)*shorelineFoam);
     if(!water&&!unlit&&surfaceAdvanced[0].z>0.0) displayLinear=glassComposite(n,displayLinear,max(dot(n,viewDirection),0.0));
     vec3 display=hdrOutput?displayLinear:pow(displayLinear,vec3(1.0/2.2));
     float fade=1.0;
@@ -1406,7 +1409,7 @@ void WebGlRenderer::drawMesh(const MeshDraw& draw,const Mat4& vp,const SceneFram
         glUniform1f(glGetUniformLocation(meshProgram_,"particleSoftDistance"),0);
         glActiveTexture(GL_TEXTURE0);
         if(surface) glBindTexture(GL_TEXTURE_2D,surface);
-        else texture(draw.material.shader==MaterialShader::Water&&draw.material.water.spectralSurface?materialTextures(draw.material)[0]:draw.texture,true);
+        else texture(m.shader==MaterialShader::Water&&m.water.usesFoamTexture()?materialTextures(m)[0]:draw.texture,true);
     }
     catch(const UploadDeferred&) { ++counters_.deferredAssetUploads;++counters_.deferredAssetDraws;return; }
     matrix(meshProgram_,"model",draw.model);matrix(meshProgram_,"normalMatrix",draw.normal);matrix(meshProgram_,"vp",vp);

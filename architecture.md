@@ -1884,12 +1884,17 @@ Optional [animated water](docs/water.md) uses portable `WaterSettings` on existi
 shared meshes/materials and slot instances. Both backends render bounded Gerstner
 waves, analytic normals, moving ripples, Fresnel reflection and direct highlights.
 WebGPU can use existing IBL; WebGL 2 uses authored sky radiance. Optional World
-refraction/absorption and shoreline foam capture the current camera's non-water
+refraction/absorption and contact foam capture the current camera's non-water
 opaque/masked color and depth before water/transparency. Renderer-owned scratch
 targets are shared serially across views; half-texel viewport clamps, world-depth
 and plane rejection prevent view/foreground feedback. Other layers retain surface
 shading. Active camera masks gate conservative scene-input preflight; disabling
 effects releases canvas-sized targets and preserves normal scene pass counts.
+Opt-in `WaterFoamMode::ShorelineMask` reads caller-authored green coverage in
+the existing linear water foam texture. Spectral crests use red. The renderer
+composites both without allocating opaque snapshots for mask-only water.
+Games own shoreline classification and texture publication. Archive format 43
+retains the selected mode and old archives load with Contact.
 WebGPU averages MSAA color and selects minimum depth into sampleable snapshots;
 WebGL uses complete RGB8/DEPTH_COMPONENT24 framebuffers and matched color/depth
 blits. These are intermediate captures, separate from the final canvas resolve

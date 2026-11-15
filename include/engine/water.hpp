@@ -42,6 +42,8 @@ struct WaterInteractionParameters {
 };
 WaterInteractionParameters waterInteractionParameters(const WaterInteractions&,double time,std::uint32_t mask=0xffffffffu);
 // Presentation-only waves in mesh-local XZ. Published settings are immutable.
+enum class WaterFoamMode { Contact, ShorelineMask };
+
 struct WaterSettings {
     float amplitude=0.12f,wavelength=3,speed=1,steepness=0.35f;
     Vec2 direction{1,0.3f};
@@ -60,7 +62,11 @@ struct WaterSettings {
     // linear foam coverage, not albedo. Texture alpha does not change opacity.
     bool spectralSurface=false;
     float spectralFoamStrength=1;
-    bool usesSceneInputs() const { return refractionStrength>0||foamStrength>0; }
+    // ShorelineMask reads linear coverage from baseColorTexture green, independent
+    // of opaque depth. Red remains reserved for spectral crest coverage.
+    WaterFoamMode foamMode=WaterFoamMode::Contact;
+    bool usesFoamTexture() const { return spectralSurface||foamMode==WaterFoamMode::ShorelineMask; }
+    bool usesSceneInputs() const { return refractionStrength>0||(foamMode==WaterFoamMode::Contact&&foamStrength>0); }
     bool usesUnderwater() const { return underwaterStrength>0&&(causticsStrength>0||underwaterFogDensity>0||absorption.x>0||absorption.y>0||absorption.z>0); }
     void validate() const;
 };

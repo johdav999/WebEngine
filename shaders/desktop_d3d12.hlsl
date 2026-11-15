@@ -293,8 +293,10 @@ float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
     const bool layered=maps.w>.5;LayerSurface layer=(LayerSurface)0;if(layered)layer=layerSurface(input);
     float4 texel=layered?layer.color:sampleMap(baseImage,0,input.uv);
     const bool spectral=options.x>1.5&&waterZenith.w>.5;
+    const bool shoreline=options.x>1.5&&transmission.z<0;
     const float spectralFoam=spectral?saturate(texel.r*(waterZenith.w-1)):0;
-    if(spectral)texel=1;
+    const float shorelineFoam=shoreline?saturate(texel.g*(-transmission.z-1)):0;
+    if(spectral||shoreline)texel=1;
     const float4 packedSurface=layered?float4(1,layer.roughness,1,1):sampleMap(surfaceImage,1,input.uv);
     const float3 normalSample=layered?float3(0,0,1):sampleMap(normalImage,2,input.uv).xyz*2-1;
     const float aoSample=layered?1:sampleMap(occlusionImage,3,input.uv).r;
@@ -413,7 +415,8 @@ float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
             display=lerp(display,linearDisplay(reflected.rgb),weight);
         }
         display=waterComposite(input,n,base,display,waterClock.x*wave.z,nv)+fogVolumeApply(cloudApply(min(abs(interaction.w)*.18,.25).xxx,input.world,true),input.world,true);
-        if(spectral)display=lerp(display,surfaceFog(foamColor.rgb,input),spectralFoam);
+        if(spectral||shoreline)display=lerp(display,surfaceFog(foamColor.rgb,input),
+            spectralFoam+(1-spectralFoam)*shorelineFoam);
     }
     if(!water&&surfaceAdvanced[0].z>0)display=glassComposite(input,n,display,v,nv);
     return float4(outputOptions.x>.5?display:srgb(display),options.y<2?1:alpha);

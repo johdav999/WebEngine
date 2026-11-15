@@ -47,7 +47,7 @@ float3 waterComposite(MeshOutput input,float3 normal,float3 body,float3 display,
     const float fresnel=.02+.98*pow(1-saturate(nv),5);
     float3 result=lerp(display,transmitted*attenuation+surfaceFog(cloudApply(saturate(body),input.world,false),input)*(1-attenuation),transmission.x*(1-fresnel*waterHorizon.w));
     const float gap=max(dot(input.world-background,input.planeNormal),0),pattern=.65+.35*sin(input.uv.x*absorptionFoam.w*6.2831853+time*.8)*sin(input.uv.y*absorptionFoam.w*5.1-time*.6);
-    const float foam=transmission.z*(1-smoothstep(0,transmission.w,gap))*pattern;return lerp(result,surfaceFog(cloudApply(foamColor.rgb,input.world,false),input),foam);
+    const float foam=max(transmission.z,0)*(1-smoothstep(0,transmission.w,gap))*pattern;return lerp(result,surfaceFog(cloudApply(foamColor.rgb,input.world,false),input),foam);
 }
 float interactionHeight(float3 p,float3 n){
     float height=0;

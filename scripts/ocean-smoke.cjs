@@ -67,6 +67,8 @@ async function windowsTests(executable){const result={};for(const backend of ['d
   const first=await read('spectral-t0'),later=await read('spectral-t1'),paused=await read('paused');
   const animation=changed(first,later);assert(animation>300,`${backend}: missing spectral animation (${animation})`);assert(changed(later,paused,3)<20,'Paused native ocean moved');
   const foamPixels=changed(later,await read('foam-off'),5);assert(foamPixels>30,`${backend}: foam missing (${foamPixels})`);
+  const shorelinePixels=changed(await read('shoreline-mask'),await read('shoreline-mask-off'),5);
+  assert(shorelinePixels>300,`${backend}: explicit shoreline coverage missing (${shorelinePixels})`);
   assert(changed(later,await read('one-cascade'))>100,'Native cascades missing');
   const flat=await read('wake-flat');assert(changed(flat,await read('wakes-only'),5)>50,'Native wake missing');assert(changed(flat,await read('wakes-after'),5)>30,'Native retained wake missing');
   for(const name of ['underwater','msaa-four','resized'])await read(name);
@@ -76,6 +78,6 @@ async function windowsTests(executable){const result={};for(const backend of ['d
   assert.equal(states['spectral-t1'].revision,states.paused.revision,'Native pause rebuilt ocean resources');
   assert(states['spectral-t1'].maxFoam>0);assert.equal(states['one-cascade'].cascades,1);
   assert.equal(states['msaa-four'].effectiveMsaaSamples,4);assert.equal(states.resized.width,800);assert.equal(states.resized.heightPixels,520);
-  result[backend]={animationPixels:animation,foamPixels,maxFoam:states['spectral-t1'].maxFoam,effectiveMsaaSamples:states['msaa-four'].effectiveMsaaSamples,output:stdout};
+  result[backend]={animationPixels:animation,foamPixels,shorelinePixels,maxFoam:states['spectral-t1'].maxFoam,effectiveMsaaSamples:states['msaa-four'].effectiveMsaaSamples,output:stdout};
 }return result;}
 (async()=>{await fs.mkdir(dir,{recursive:true});const [target,exe]=process.argv.slice(2);assert(target==='browser'||(target==='windows'&&exe),'Usage: ocean-smoke.cjs browser | windows <water.exe>');const result=target==='browser'?await browserTests():await windowsTests(exe);await fs.writeFile(path.join(dir,`${target}-results.json`),JSON.stringify(result,null,2));console.log(JSON.stringify(result,null,2));})().catch(e=>{console.error(e);process.exitCode=1;});

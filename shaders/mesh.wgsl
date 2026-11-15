@@ -378,7 +378,7 @@ fn waterComposite(input: VertexOutput,normal: vec3f,body: vec3f,display: vec3f,u
     result=mix(result,transmitted*attenuation+surfaceFog(clamp(body,vec3f(0),vec3f(1)),input)*(vec3f(1)-attenuation),material.transmission.x*(1-f*material.horizon.w));
     let gap=max(dot(input.world-background,input.planeNormal),0);
     let pattern=0.65+0.35*sin(uv.x*material.absorptionFoam.w*6.2831853+time*0.8)*sin(uv.y*material.absorptionFoam.w*5.1-time*0.6);
-    let foam=material.transmission.z*(1-smoothstep(0,material.transmission.w,gap))*pattern;
+    let foam=max(material.transmission.z,0)*(1-smoothstep(0,material.transmission.w,gap))*pattern;
     return mix(result,surfaceFog(material.foamColor.rgb,input),foam);
 }
 // Thin-surface screen-space glass: only the previously completed opaque scene.
@@ -481,8 +481,10 @@ fn shade(input: VertexOutput,front: bool) -> vec4f {
     // Sample before discard or divergent branches to preserve derivative validity.
     var texel=textureSample(baseTexture,baseSampler,uv);
     let spectral=materialShader==2u && material.zenith.w>0.5;
+    let shoreline=materialShader==2u && material.transmission.z<0;
     let spectralFoam=select(0.0,clamp(texel.r*(material.zenith.w-1),0,1),spectral);
-    if(spectral) {texel=vec4f(1);}
+    let shorelineFoam=select(0.0,clamp(texel.g*(-material.transmission.z-1),0,1),shoreline);
+    if(spectral||shoreline) {texel=vec4f(1);}
     var surface=vec4f(1);
     if(materialSurfaceMap) {surface=textureSample(surfaceTexture,surfaceSampler,uv);}
     var layerNormal=input.normal;
@@ -627,7 +629,8 @@ fn shade(input: VertexOutput,front: bool) -> vec4f {
         display=mix(display,linearDisplay(reflected.rgb),weight);
     }
     if(f32(materialShader)>1.5) {display=waterComposite(input,normal,base,display,uv,waterTime,nv)+fogVolumeApply(vec3f(min(abs(interaction.w)*.18,.25)),input.world,true);}
-    if(spectral) {display=mix(display,surfaceFog(material.foamColor.rgb,input),spectralFoam);}
+    if(spectral||shoreline) {display=mix(display,surfaceFog(material.foamColor.rgb,input),
+        spectralFoam+(1-spectralFoam)*shorelineFoam);}
     if(materialShader==0u && surfaceAdvanced[0].z>0) {display=glassComposite(input,normal,display,v,nv);}
     return vec4f(srgb(display),select(alpha,1.0,f32(materialAlpha)<2));
 }

@@ -161,7 +161,7 @@ void WaterDemo::appearance(Scene& scene,int preset) {
     mesh->setMaterial(0,MaterialInstance(m));
 }
 void WaterDemo::depthFixture(Scene& scene,int mode) {
-    if(mode<0||mode>4) throw std::invalid_argument("Unknown water depth fixture");
+    if(mode<0||mode>6) throw std::invalid_argument("Unknown water depth fixture");
     appearance(scene,0);
     auto* mesh=dynamic_cast<MeshComponent*>(scene.findComponent(water_));
     if(auto* foreground=scene.findComponent(foreground_)) {foreground->enabled=mode==1||mode==2;foreground->transform.position.y=1.5f;}
@@ -169,6 +169,18 @@ void WaterDemo::depthFixture(Scene& scene,int mode) {
     m->water.refractionStrength=mode==1||mode==2 ? 1 : 0;
     m->water.refractionDistortion=mode==2 ? .1f : 0;m->water.absorption={};
     m->water.foamStrength=mode==3 ? 1 : 0;m->water.foamWidth=.6f;
+    if(mode>=5) {
+        // A green-only band through the middle of the water mesh, including
+        // deep water, proves the shader follows UV coverage without opaque depth.
+        auto mask=std::make_shared<Texture>();
+        mask->name="Shoreline mask fixture";
+        mask->width=3;mask->height=1;mask->wrapU=mask->wrapV=TextureWrap::Clamp;
+        mask->pixels={0,0,0,0,0,255,0,0,0,0,0,0};
+        m->baseColorTexture=std::move(mask);
+        m->water.foamMode=WaterFoamMode::ShorelineMask;
+        m->water.foamStrength=mode==5 ? .65f : 0;
+        m->water.planarReflectionStrength=0;
+    }
     mesh->setMaterial(0,MaterialInstance(m));
 }
 
