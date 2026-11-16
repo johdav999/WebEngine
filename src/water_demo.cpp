@@ -110,6 +110,7 @@ void WaterDemo::start(Scene& scene,OrbitController& orbit) {
 }
 void WaterDemo::stop(Scene& scene,OrbitController& orbit) {
     if(!active_) return;
+    if(auto* boat=floatingBoat(scene))boat->destroy();floatingBoat_={};
     if(auto* root=scene.findActor(root_)) root->enabled=false;
     for(const auto& [id,enabled]:previousNodes_) if(auto* node=scene.findSavedNode(id)) node->enabled=enabled;
     scene.setSky(previousSky_);scene.ambient=previousAmbient_;scene.environmentIntensity=previousEnvironmentIntensity_;
@@ -130,8 +131,17 @@ void WaterDemo::appearance(Scene& scene,int preset) {
     const bool spectral=preset>=30;
     if(spectral) {
         const bool retain=ocean_&&(preset==30||preset==32)&&(preset_==30||preset_==32);
-        if(!retain) {ocean_=std::make_unique<ocean_example::Surface>();ocean_->reset(preset==31?1:3,preset==33);}
-    } else if(ocean_||m->water.spectralSurface) {ocean_.reset();mesh->mesh=surface();}
+        if(!retain) {
+            if(auto* boat=floatingBoat(scene))boat->destroy();
+            ocean_=std::make_shared<ocean_example::Surface>();ocean_->reset(preset==31?1:3,preset==33);
+            auto& boat=scene.spawn<ocean_example::FloatingBoat>(ocean_);floatingBoat_=boat.id();
+            boat.propulsion=propulsion_;
+            boat.interactionMode=interactionMode_;boat.setVisible(interactionMode_==1||interactionMode_==3);
+            scene.synchronize();
+        }
+    } else if(ocean_||m->water.spectralSurface) {
+        if(auto* boat=floatingBoat(scene))boat->destroy();floatingBoat_={};ocean_.reset();mesh->mesh=surface();
+    }
     preset_=preset;m->water.spectralSurface=spectral;m->water.spectralFoamStrength=preset==32?0.f:1.f;
     if(!spectral)m->baseColorTexture.reset();
     m->water.amplitude=preset==1||preset==5 ? 0 : .16f;m->water.rippleStrength=preset==1||preset==4 ? 0 : .18f;
@@ -202,7 +212,8 @@ void WaterDemo::update(Scene& scene,Renderer& renderer,double time,bool exact) {
     const double t=still_ ? 0 : time;
     const auto position=[](double t) {return Vec3{float(3*std::cos(t*.35)),.12f,float(2*std::sin(t*.35))};};
     const auto heading=normalized(Vec3{float(-1.05*std::sin(t*.35)),0,float(.7*std::cos(t*.35))});
-    if(auto* boat=scene.findComponent(boat_)) {boat->enabled=interactionMode_==1||interactionMode_==3;boat->transform.position=position(t);boat->transform.rotation.y=std::atan2(heading.x,heading.z);}
+    if(auto* boat=scene.findComponent(boat_)) {boat->enabled=!ocean_&&(interactionMode_==1||interactionMode_==3);boat->transform.position=position(t);boat->transform.rotation.y=std::atan2(heading.x,heading.z);}
+    if(auto* boat=floatingBoat(scene)) {boat->interactionMode=interactionMode_;boat->setVisible(interactionMode_==1||interactionMode_==3);renderer.setWaterTime(boat->seconds);}
     if(auto* impact=scene.findComponent(impact_)) {impact->enabled=interactionMode_==1||interactionMode_==2;
         impact->transform.position={-4,.2f+float(std::abs(std::sin(t*pi/4))*1.4),2};}
     std::array<WaterInteraction,5> inputs{};std::size_t count=0;

@@ -86,6 +86,29 @@ collider poses reuse a cooked Jolt shape within a world.
 
 ## Fixed steps and rendering
 
+### Fluid buoyancy and drag
+
+`RigidBodyComponent::applyBuoyancyImpulse(BuoyancySettings, stepSeconds)` wraps
+Jolt 5.3.0 `BodyInterface::ApplyBuoyancyImpulse`. Call once in a fixed tick before
+the solver, with the upcoming step's duration. It clips the body's collision
+shape against a world-space fluid plane, computes submerged volume and center
+of buoyancy, and applies lift and drag impulses including rotational torque.
+No water renderer, callback or automatic fluid volume is installed.
+
+`BuoyancySettings` contains `surfacePosition`, `surfaceNormal` (outward from the
+liquid, normalized by the adapter), `fluidVelocity`, and dimensionless `buoyancy`
+(fluid/body density ratio; default 2, 1 neutral, below 1 sinks). Default
+`linearDrag=.5` and `angularDrag=.1` act only while submerged. Jolt uses quadratic
+linear drag and angular drag; ordinary rigid-body damping remains independent.
+The world's gravity and the body's gravity factor are respected.
+
+Only registered dynamic nonsensor bodies accept the command. Dry bodies return
+false; wet bodies return true. Inputs must be finite, the normal nonzero,
+coefficients in 0..100 and stepSeconds in (0,.25]. Validation precedes impulses;
+invalid input or inactive/static/kinematic/sensor bodies throw. Bodies are woken
+when impulses apply. The plane is an application-supplied local approximation,
+not a curved-water collision shape. See [ocean example](ocean.md#floating-boat).
+
 Use an application-owned `FixedStepClock`, separate from `Scene::update()`:
 
 ```cpp

@@ -2,6 +2,39 @@
 
 ## Purpose and scope
 
+### Facial animation and speech presentation (2026-11-15)
+
+`engine_core` now owns immutable `FacialAnimationClip` assets, explicit
+`FacialRigMapping` bindings, scene-owned externally sampled
+`FacialAnimationComponent`, bounded utterance-stamped `FacialFrameBuffer`, and
+the stateless bounded `decodeFacialStreamMessage` wire decoder. These depend on
+existing mesh/component handles and animation resources, not NVIDIA, network IO,
+CUDA, platform services or a second clock. Facial bone contributions compose in
+`AnimationComponent` after body layers and before IK; root joints are excluded.
+Morph batches validate before publishing and retain the existing cached CPU
+deformation and renderer paths. Facial components own only their mapped channels;
+one active facial writer is allowed per mesh. Live buffers and bindings are
+transient and are not automatically scene-archived.
+
+The application-owned `AudioSystem` exposes playback-state/source-position
+snapshots and bounded append-only PCM voices. Browser Web Audio and Windows SDL
+implement the same cursor, activation, suspension, underrun and finish contracts.
+Source time comes from backend playback; it is not a guarantee of sample-accurate
+speaker presentation latency. The browser incremental queue uses a bounded
+ScriptProcessor ring; an AudioWorklet replacement is future work. The host samples
+facial presentation from audio source seconds after scene updates and before
+rendering, with no gameplay or root-motion clock changes.
+
+`tools/audio2face/` owns optional NVIDIA conversion, authenticated gRPC inference
+and the loopback HTTP bridge. NVIDIA model/runtime dependencies remain external.
+`examples/facial_*` owns the demonstration character, UI, utterance orchestration
+and browser/WinHTTP transport adapters. Worker/network callbacks never hold scene
+references. The shared demo exercises prerecorded and streamed PCM playback;
+bundled Windows speech/viseme assets are explicitly not NVIDIA inference output.
+See [facial contracts](docs/facial-animation.md),
+[audio contracts](docs/audio.md), [provider tooling](docs/audio2face.md) and
+[studio and validation](docs/facial-studio.md).
+
 WebEngine is a C++20 engine for games running in desktop and mobile browsers through WebAssembly with WebGPU and a WebGL 2 fallback. An optional native Windows x64 desktop host and vehicle example share the portable engine through SDL3, with selectable Dawn/WebGPU and direct D3D12 rendering. Direct D3D12 currently supports static and animated meshes, conventional and layered terrain materials, water/underwater, PBR/lighting/shadows, sky/fog/HDR post and the vehicle/native GUI; full feature parity remains future work. Its reusable systems should support multiple game types. A cat puzzle game is one application of the engine, not the model for its public API.
 
 This document describes the implementation inspected on 2026-10-10 and the architectural boundaries for future work. The current architecture sections describe existing code. The evolution table describes intended additions and extensions, not delivered functionality. Keep these sections current when implementations change; source code and focused validation establish actual capability.
@@ -3450,8 +3483,28 @@ neither compute nor floating-point framebuffer extensions for the ocean simulati
 Scene archive v42 retains the material flags and baked assets, not the live runtime
 or its history. Older archives retain Gerstner defaults.
 
-The gallery publishes at up to 30 Hz and holds resources unchanged while paused.
+The gallery simulates the ocean and boat at fixed 60 Hz, publishes at up to 30 Hz
+and holds resources unchanged while paused.
 Rewind clears history; large gaps reset wakes and bound integration while evaluating
 spectral phase directly. No GPU FFT, automatic infinite grid, shallow-water solver,
-obstacle coupling or boat physics is introduced. CPU upload cost and finite wake
+or obstacle-boundary coupling is introduced. CPU upload cost and finite wake
 extent are explicit limits. See docs/ocean.md and docs/ocean-validation.md.
+
+### Ocean buoyancy (2026-11-16)
+
+`OceanFrame::surfaceAt` is a bounded inverse horizontal-displacement query in
+engine_core; it returns an optional physical local surface sample without acquiring
+a physics world. The portable `BuoyancySettings` and rigid-body impulse command
+wrap pinned Jolt's submerged-volume/center-of-buoyancy calculation and fluid drag.
+The scene physics adapter validates dynamic nonsensor participation, normalizes
+the plane normal and uses world gravity. No Jolt types cross public headers and no
+new archive format or scheduler is introduced.
+
+`examples/ocean_boat.hpp` owns the sample vessel, hull, plane-fit sampling, fluid
+velocity estimate, propulsion and wake policy. Its root actor fixed tick advances
+the shared ocean and applies impulses before Scene's existing physics step; Jolt
+alone writes the authoritative pose. Render callbacks only publish immutable
+surface resources. Browser demo transitions resolve the boat through a scene handle
+and destroy it on exit/replacement. The actor and gallery share ocean ownership;
+no callback retains an unloaded scene. Windows and both browser renderers compose
+the same actor. See docs/ocean.md and docs/buoyancy-validation.md.

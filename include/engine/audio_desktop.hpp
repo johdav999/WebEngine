@@ -34,6 +34,10 @@ public:
     bool startStream(std::uint32_t,const AudioStreamAsset&,const AudioPlayOptions&,float) override;
     bool seekStream(std::uint32_t,double) noexcept override;
     double streamPosition(std::uint32_t) const noexcept override;
+    AudioPlaybackSnapshot playbackSnapshot(std::uint32_t) const noexcept override;
+    bool startPcmQueue(std::uint32_t,const AudioPcmQueueOptions&,const AudioPlayOptions&,float) override;
+    bool appendPcm(std::uint32_t,std::uint64_t,std::span<const float>) override;
+    bool finishPcm(std::uint32_t) noexcept override;
     bool reverb(const AudioReverbSettings&) override;
     void environment(std::uint32_t,float lowPassHz,float send) noexcept override;
     void clearEffects() noexcept override;

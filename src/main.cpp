@@ -1133,11 +1133,19 @@ EMSCRIPTEN_KEEPALIVE int engine_water_depth_fixture(int mode) {
 }
 EMSCRIPTEN_KEEPALIVE int engine_water_time_set(double seconds) {
     if(!EM_ASM_INT({return new URLSearchParams(location.search).get('waterTest')==='1';})) return 0;
-    try {renderer->setWaterTime(seconds);waterSeconds=seconds;waterDemo.update(scene,*renderer,seconds,true);return 1;} catch(const std::exception&) {return 0;}
+    try {waterDemo.seekOcean(scene,seconds);renderer->setWaterTime(seconds);waterSeconds=seconds;waterDemo.update(scene,*renderer,seconds,true);return 1;} catch(const std::exception&) {return 0;}
 }
 EMSCRIPTEN_KEEPALIVE double engine_ocean_revision() {return waterDemo.oceanRevision();}
 EMSCRIPTEN_KEEPALIVE double engine_ocean_max_foam() {return waterDemo.oceanMaxFoam();}
 EMSCRIPTEN_KEEPALIVE double engine_ocean_height(double x,double z) {return waterDemo.oceanHeight(float(x),float(z));}
+// Demo diagnostics use authoritative rigid-body state, independent of render interpolation.
+EMSCRIPTEN_KEEPALIVE void engine_ocean_propulsion(int enabled){waterDemo.propulsion(scene,enabled!=0);}
+EMSCRIPTEN_KEEPALIVE double engine_ocean_boat_state(int field) {
+    const auto* boat=waterDemo.floatingBoat(scene);if(!boat)return 0;
+    const auto p=boat->transform.position;
+    switch(field){case 0:return p.x;case 1:return p.y;case 2:return p.z;case 3:return boat->pitch();case 4:return boat->roll();
+        case 5:return boat->seconds;case 6:return double(boat->wetSteps);case 7:return boat->surfaceHeight;case 8:return double(boat->queryMisses);default:return 0;}
+}
 EMSCRIPTEN_KEEPALIVE int engine_material_scene(int showcase) {
     try {
         crowdDemo.stop(scene,*orbit);aiDemo.stop(scene,*orbit);

@@ -144,6 +144,7 @@ private:
     bool hasBody(ComponentId id) const;
     Vec3 velocity(ComponentId id,bool angular) const;
     void command(ComponentId id,Vec3 value,int command);
+    bool buoyancyImpulse(ComponentId,const BuoyancySettings&,double seconds);
     void teleport(ComponentId id,const Transform& pose,bool clearVelocity);
     void moveKinematic(ComponentId id,const Transform& pose);
     Mat4 renderMatrix(const Node& node,const Mat4& world) const;

@@ -14,6 +14,8 @@ struct AnimationOutput {
     RootMotionDelta rootMotion;
     std::vector<AnimationEvent> events;
 };
+// Transient local additive pose contribution, composed after body layers and before IK.
+struct AnimationPoseContribution { std::size_t joint=0;JointPose delta;float weight=1; };
 class AnimationComponent : public Component {
 public:
     AnimationComponent(std::string name,SkeletonComponent& target);
@@ -38,6 +40,8 @@ public:
     void restartLayer(std::string_view name); // Reset only this overlay's clock.
     double layerTime(std::string_view name) const;
     void setIkTarget(std::string_view name,const IkTarget&);
+    void setPoseContributions(std::span<const AnimationPoseContribution>);
+    void clearPoseContributions();
     void setIkTargets(std::span<const IkTarget>); // Atomic; also evaluates while paused.
     std::span<const IkTarget> ikTargets() const { return ikTargets_; }
     const IkResult& ikResult() const { return ikResult_; }
@@ -93,6 +97,9 @@ private:
     std::vector<JointPose> ikPose_;
     std::vector<IkTarget> ikTargets_;
     IkResult ikResult_;
+    std::shared_ptr<const Skeleton> contributionAsset_;
+    std::vector<AnimationPoseContribution> contributions_;
+    void applyContributions(std::vector<JointPose>&) const;
     struct Source { std::size_t clip=0;float weight=1;double rate=1; };
     struct Sources { std::array<Source,64> values{};std::size_t count=0; };
     Sources motionSources(const AnimationControllerState&) const;

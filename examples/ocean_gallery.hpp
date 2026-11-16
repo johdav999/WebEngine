@@ -12,12 +12,15 @@ inline OceanSettings settings(std::uint32_t cascades=3,bool wakesOnly=false) {
 struct Surface {
     OceanSimulation simulation{settings()};
     std::shared_ptr<const OceanFrame> frame;
+    bool physicsDriven=false;
+    std::uint64_t generation=0;
     void reset(std::uint32_t cascades=3,bool wakesOnly=false) {
-        simulation.configure(settings(cascades,wakesOnly));frame.reset();
+        simulation.configure(settings(cascades,wakesOnly));frame.reset();++generation;
     }
     bool update(MeshComponent& water,double time,std::span<const WaterInteraction> sources={},bool exact=false) {
-        if(frame&&!exact&&time>=frame->time()&&time-frame->time()<1.0/30.0)return false;
-        auto next=simulation.update(time,sources);
+        auto next=physicsDriven?simulation.frame():simulation.update(time,sources);
+        if(!next)next=simulation.update(0);
+        if(frame&&!exact&&next->time()>=frame->time()&&next->time()-frame->time()<1.0/30.0-1e-7)return false;
         if(next==frame)return false;
         auto output=makeOceanSurface(*next,18,128);
         auto material=std::make_shared<Material>(water.resolvedMaterial(0));

@@ -29,10 +29,23 @@ int main(){try{
     auto backend=std::make_unique<DesktopAudioBackend>();auto* device=backend.get();AudioSystem audio(std::move(backend));const auto caps=device->capabilities();require(caps.streaming&&caps.reverb&&caps.occlusionFilter,"Native capability flags missing");
     Scene acoustic("Native acoustic integration");auto& wall=acoustic.spawn<Actor>("Wall");wall.transform.position={0,0,-1};RigidBodySettings body;body.motion=BodyMotion::Static;wall.addComponent<RigidBodyComponent>("Wall body",body);wall.addComponent<ColliderComponent>("Wall collider",CollisionShape::box({3,3,.1f}));acoustic.synchronize();
     AudioOcclusionSettings occlusion;occlusion.enabled=true;audio.setOcclusion(occlusion);std::array<float,4800> tone{};for(std::size_t i=0;i<tone.size();++i)tone[i]=.1f*std::sin(2*pi*3000*float(i)/48000);AudioPlayOptions spatial;spatial.loop=true;spatial.spatial=true;spatial.occlusion=true;spatial.position={0,0,-2};spatial.reverbSend=.5f;const auto behindWall=audio.play(SoundAsset::create(48000,1,tone),spatial);device->activate();require(device->active(),device->diagnostics().error.c_str());for(int i=0;i<40;++i)audio.update(.05,&acoustic);require(audio.voiceOcclusion(behindWall)>.99f&&audio.lastOcclusionQueries()==1,"Native backend did not receive physical wall occlusion");audio.stopAll();
+    // Incoming speech shares the real SDL mixer and freezes its source cursor on underrun.
+    device->suspend(true);const auto incoming=audio.playPcmQueue({16000,1,3200});
+    require(audio.playbackSnapshot(incoming).state==AudioPlaybackState::Suspended,"Incoming suspension state missing");
+    const std::vector<float> speech(1600,.1f);require(audio.appendPcm(incoming,0,speech),"Incoming PCM rejected");
+    require(audio.playbackSnapshot(incoming).sourceSeconds==0,"Pending incoming clock advanced");
+    device->suspend(false);until([&]{return audio.playbackSnapshot(incoming).state==AudioPlaybackState::Buffering;},"Incoming queue did not underrun");
+    const auto gap=audio.playbackSnapshot(incoming).sourceSeconds;std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    require(std::abs(gap-.1)<.0001&&audio.playbackSnapshot(incoming).sourceSeconds==gap,"Underrun advanced source time");
+    require(audio.setVoicePlaybackRate(incoming,2)&&audio.appendPcm(incoming,1600,speech),"Incoming refill/rate failed");
+    require(audio.finishPcm(incoming),"Incoming finish failed");until([&]{return !audio.isPlaying(incoming);},"Finished incoming queue did not drain");
+    require(std::abs(audio.playbackSnapshot(incoming).sourceSeconds-.2)<.0001,"Incoming source time disagrees with PCM frames");
+    audio.update(0);require(audio.playbackSnapshot(incoming).state==AudioPlaybackState::Finished,"Cleanup lost incoming completion");
+    audio.stop(incoming);require(audio.playbackSnapshot(incoming).state==AudioPlaybackState::Invalid,"Abort did not invalidate incoming handle");
     require(audio.setReverb({.4f,2,.02f}),"Native room rejected");const auto asset=AudioStreamAsset::create(uri);AudioPlayOptions options;options.loop=true;options.reverbSend=.5f;
     const auto voice=audio.playStream(asset,options);require(bool(voice),"Native stream not accepted");require(audio.seekStream(voice,900),"Pending seek failed");
     device->activate();require(device->active(),device->diagnostics().error.c_str());until([&]{return audio.streamPosition(voice)>900.05;},"Device did not consume streamed audio");
-    require(audio.setVoicePlaybackRate(voice,1.5f),"Stream rate failed");device->suspend(true);const auto frozen=audio.streamPosition(voice);std::this_thread::sleep_for(std::chrono::milliseconds(40));require(audio.streamPosition(voice)==frozen,"Suspended stream advanced");
+    require(audio.playbackSnapshot(voice).state==AudioPlaybackState::Playing&&audio.playbackSnapshot(voice).sourceSeconds>900,"Native URI snapshot missing");require(audio.setVoicePlaybackRate(voice,1.5f),"Stream rate failed");device->suspend(true);const auto frozen=audio.streamPosition(voice);std::this_thread::sleep_for(std::chrono::milliseconds(40));require(audio.streamPosition(voice)==frozen,"Suspended stream advanced");
     device->suspend(false);until([&]{return audio.streamPosition(voice)>frozen+.02;},"Stream resume failed");
     audio.setBusMuted(audio.masterBus(),true);const auto muted=audio.streamPosition(voice);until([&]{return audio.streamPosition(voice)>muted+.02;},"Muted stream stopped its clock");audio.stopAll();require(device->diagnostics().streams==0&&!audio.isPlaying(voice),"Stopped stream retained decoder");
     for(int i=0;i<8;++i)require(bool(audio.playStream(asset,options)),"Stream budget rejected eligible voice");require(!audio.playStream(asset,options),"Stream budget exceeded");audio.stopAll();
