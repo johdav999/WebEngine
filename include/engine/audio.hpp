@@ -2,6 +2,8 @@
 #include "engine/component.hpp"
 #include <map>
 #include <span>
+#include <optional>
+#include <deque>
 
 namespace engine {
 class Scene;
@@ -31,6 +33,16 @@ struct AudioVoiceId {
     std::uint32_t value=0;
     explicit operator bool() const { return system!=0 && value!=0; }
     bool operator==(const AudioVoiceId&) const = default;
+};
+enum class AudioPlaybackState { Invalid, Pending, Playing, Suspended, Buffering, Finished };
+struct AudioPlaybackSnapshot {
+    AudioPlaybackState state=AudioPlaybackState::Invalid;
+    double sourceSeconds=0,bufferedSeconds=0;
+};
+// Bounded incoming PCM. Append offsets count source frames, never interleaved samples.
+struct AudioPcmQueueOptions {
+    std::uint32_t sampleRate=24000,channels=1,maxBufferedFrames=48000;
+    void validate() const;
 };
 struct AudioListenerPose { Vec3 position{},forward{0,0,-1},up{0,1,0}; };
 // Encoded media reference. The platform owns incremental decoding/buffering, not PCM.
@@ -102,6 +114,10 @@ public:
     virtual void clearEffects() noexcept {} // Stop-all/disposal discards tails.
     virtual bool seekStream(std::uint32_t,double) noexcept { return false; }
     virtual double streamPosition(std::uint32_t) const noexcept { return -1; }
+    virtual AudioPlaybackSnapshot playbackSnapshot(std::uint32_t) const noexcept { return {}; }
+    virtual bool startPcmQueue(std::uint32_t,const AudioPcmQueueOptions&,const AudioPlayOptions&,float) { return false; }
+    virtual bool appendPcm(std::uint32_t,std::uint64_t,std::span<const float>) { return false; }
+    virtual bool finishPcm(std::uint32_t) noexcept { return false; }
 };
 // Application-owned, single-threaded. No retained scene pointers or callbacks.
 class AudioSystem final {
@@ -120,6 +136,12 @@ public:
     bool busMuted(AudioBusId) const;
     AudioVoiceId play(std::shared_ptr<const SoundAsset>,AudioPlayOptions={});
     AudioVoiceId playStream(std::shared_ptr<const AudioStreamAsset>,AudioPlayOptions={});
+    AudioVoiceId playPcmQueue(AudioPcmQueueOptions,AudioPlayOptions={});
+    bool appendPcm(AudioVoiceId,std::uint64_t firstFrame,std::span<const float>);
+    bool finishPcm(AudioVoiceId);
+    // Finished snapshots survive natural cleanup (bounded to maxVoices recent finishes).
+    // Explicit stop invalidates the handle; positions are source time, not audible latency.
+    AudioPlaybackSnapshot playbackSnapshot(AudioVoiceId) const;
     AudioVoiceId playEmitter(const AudioEmitterComponent&,AudioPlayOptions={});
     bool stop(AudioVoiceId,double fadeSeconds=0);
     void stopAll() noexcept;
@@ -153,6 +175,8 @@ private:
         std::shared_ptr<const SoundAsset> sound;
         std::shared_ptr<const AudioStreamAsset> stream;
         AudioPlayOptions options;
+        std::optional<AudioPcmQueueOptions> queue;
+        std::uint64_t acceptedFrames=0;bool queueFinished=false;
         ComponentId emitter{};
         bool muted=false,stopAfterFade=false;
         Fade fade;
@@ -165,6 +189,8 @@ private:
     std::size_t maxVoices_;
     std::map<std::uint32_t,Bus> buses_;
     std::map<std::uint32_t,Voice> voices_;
+    std::map<std::uint32_t,AudioPlaybackSnapshot> finished_;
+    std::deque<std::uint32_t> finishedOrder_;
     ComponentId listenerBinding_{};
     AudioListenerPose listener_;
     AudioReverbSettings reverb_;
@@ -174,7 +200,7 @@ private:
     Voice* voice(AudioVoiceId);
     float effectiveGain(const Voice&) const;
     void refreshGains() noexcept;
-    AudioVoiceId startVoice(std::shared_ptr<const SoundAsset>,std::shared_ptr<const AudioStreamAsset>,AudioPlayOptions);
+    AudioVoiceId startVoice(std::shared_ptr<const SoundAsset>,std::shared_ptr<const AudioStreamAsset>,AudioPlayOptions,std::optional<AudioPcmQueueOptions> queue={});
     void updateEnvironment(const Scene*,double);
 };
 } // namespace engine

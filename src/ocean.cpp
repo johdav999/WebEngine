@@ -242,6 +242,30 @@ OceanSample OceanFrame::sample(Vec2 p) const {
     result.foam=std::clamp(1-unfoamed*(1-finiteField(d.wakeFoam,wn,extent,p)),0.f,1.f);
     return result;
 }
+std::optional<OceanSurfaceSample> OceanFrame::surfaceAt(Vec2 target) const {
+    if(!range(target.x,-1e5,1e5)||!range(target.y,-1e5,1e5))throw std::invalid_argument("Invalid ocean surface query");
+    Vec2 p=target;
+    const auto residual=[&](Vec2 q){const auto s=sample(q);return Vec2{q.x+s.displacement.x-target.x,q.y+s.displacement.z-target.y};};
+    for(int i=0;i<20;++i) {
+        const auto r=residual(p);const float error=r.x*r.x+r.y*r.y;
+        constexpr float e=.01f;
+        const auto rx=residual({p.x+e,p.y}),rz=residual({p.x,p.y+e});
+        const float a=(rx.x-r.x)/e,b=(rz.x-r.x)/e,c=(rx.y-r.y)/e,d=(rz.y-r.y)/e,det=a*d-b*c;
+        // Nonpositive Jacobian is a folded surface, not a single-valued water height.
+        if(!std::isfinite(det)||det<=1e-5f)return {};
+        if(error<1e-6f) {const auto s=sample(p);return OceanSurfaceSample{{target.x,s.displacement.y,target.y},s.normal,p,s.foam};}
+        const Vec2 delta{(d*r.x-b*r.y)/det,(-c*r.x+a*r.y)/det};
+        bool improved=false;
+        for(float scale=1;scale>=1.f/128;scale*=.5f) {
+            const Vec2 q{p.x-delta.x*scale,p.y-delta.y*scale};
+            if(!range(q.x,-2e5,2e5)||!range(q.y,-2e5,2e5))continue;
+            const auto next=residual(q);
+            if(next.x*next.x+next.y*next.y<error){p=q;improved=true;break;}
+        }
+        if(!improved)return {};
+    }
+    return {};
+}
 OceanSurface makeOceanSurface(const OceanFrame& frame,float size,std::uint32_t divisions,Vec2 origin){
     if(!range(size,.1,8192)||divisions<2||divisions>256||!range(origin.x,-1e5,1e5)||!range(origin.y,-1e5,1e5))throw std::invalid_argument("Invalid ocean surface grid");
     auto mesh=std::make_shared<Mesh>();auto foam=std::make_shared<Texture>();foam->name="Ocean foam";

@@ -1391,6 +1391,15 @@ GPU clip evaluation is not implemented.
 
 ### Morph targets
 
+Audio-driven facial animation builds on these existing morph and skinning paths.
+`FacialAnimationClip`, `FacialRigMapping`, `FacialAnimationComponent` and bounded
+live frame buffers support audio-source-time sampling, expression composition and
+authored facial bone contributions. Both Web Audio and Windows SDL expose playback
+snapshots and bounded incoming PCM queues. NVIDIA inference is an optional external
+tool/service, never a dependency of the portable engine. See
+[facial API contracts](docs/facial-animation.md), [Audio2Face tools](docs/audio2face.md)
+and [the browser/Windows facial studio](docs/facial-studio.md).
+
 `Mesh::morphTargets` stores named additive mesh-local position offsets and optional
 normal/tangent offsets. Position streams must match the vertex count; empty normal
 or tangent streams preserve the base attributes. Publish the mesh as an immutable
@@ -1802,7 +1811,8 @@ character motor with grounding, slopes, steps, jumping, wall sliding and per-ste
 movement results. Collision-free XYZ movement is also available.
 
 Jolt Physics runs inside the C++/WebAssembly engine with reusable rigid-body and
-collider components, a scene-owned physics world, fixed steps, render
+collider components, fluid buoyancy impulses (submerged volume, lift torque,
+linear/angular drag), a scene-owned physics world, fixed steps, render
 interpolation, collision events/layers, forces/impulses, filtered raycasts,
 convex-shape overlaps/sweeps, and sensor enter/exit events. Use
 the optional [physics joint APIs](docs/physics-joints.md) for hinges, sliders,

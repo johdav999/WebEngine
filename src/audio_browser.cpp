@@ -19,6 +19,18 @@ EM_JS(void, audio_device_mute_output, (unsigned device,int muted), {window.Engin
 EM_JS(void, audio_device_clear_effects, (unsigned device), {window.EngineAudioDevices.get(device).clearEffects();});
 EM_JS(int, audio_device_seek_stream, (unsigned device,unsigned voice,double seconds), {return window.EngineAudioDevices.get(device).seekStream(voice,seconds);});
 EM_JS(double, audio_device_stream_position, (unsigned device,unsigned voice), {return window.EngineAudioDevices.get(device).streamPosition(voice);});
+EM_JS(void, audio_device_snapshot, (unsigned device,unsigned voice,double* out), {
+    const value=window.EngineAudioDevices.get(device).playbackSnapshot(voice);
+    HEAPF64[out>>3]=value.state;HEAPF64[(out>>3)+1]=value.sourceSeconds;HEAPF64[(out>>3)+2]=value.bufferedSeconds;
+});
+EM_JS(int, audio_device_queue, (unsigned device,unsigned voice,unsigned rate,unsigned channels,unsigned frames,int spatial,float x,float y,float z,float ref,float max,float rolloff,float gain,float speed,int occlusion,float send), {
+    return window.EngineAudioDevices.get(device).startPcmQueue(voice,{sampleRate:rate,channels,maxBufferedFrames:frames},
+      {loop:false,offset:0,spatial:!!spatial,position:[x,y,z],referenceDistance:ref,maxDistance:max,rolloff,playbackRate:speed,occlusion:!!occlusion,reverbSend:send},gain);
+});
+EM_JS(int, audio_device_append, (unsigned device,unsigned voice,double first,const float* samples,unsigned count), {
+    return window.EngineAudioDevices.get(device).appendPcm(voice,first,new Float32Array(HEAPU8.buffer,samples,count));
+});
+EM_JS(int, audio_device_finish, (unsigned device,unsigned voice), {return window.EngineAudioDevices.get(device).finishPcm(voice);});
 EM_JS(void, audio_device_stop, (unsigned device,unsigned voice), { window.EngineAudioDevices.get(device).stop(voice); });
 EM_JS(int, audio_device_playing, (unsigned device,unsigned voice), { return window.EngineAudioDevices.get(device).voices.has(voice); });
 EM_JS(void, audio_device_gain, (unsigned device,unsigned voice,float gain), { window.EngineAudioDevices.get(device).gain(voice,gain); });
@@ -47,6 +59,17 @@ void BrowserAudioBackend::muteOutput(bool value) noexcept {audio_device_mute_out
 void BrowserAudioBackend::clearEffects() noexcept {audio_device_clear_effects(device_);}
 bool BrowserAudioBackend::seekStream(std::uint32_t id,double seconds) noexcept {return audio_device_seek_stream(device_,id,seconds)!=0;}
 double BrowserAudioBackend::streamPosition(std::uint32_t id) const noexcept {return audio_device_stream_position(device_,id);}
+AudioPlaybackSnapshot BrowserAudioBackend::playbackSnapshot(std::uint32_t id) const noexcept {
+    double data[3]{};audio_device_snapshot(device_,id,data);return {AudioPlaybackState(int(data[0])),data[1],data[2]};
+}
+bool BrowserAudioBackend::startPcmQueue(std::uint32_t id,const AudioPcmQueueOptions& q,const AudioPlayOptions& o,float g) {
+    return audio_device_queue(device_,id,q.sampleRate,q.channels,q.maxBufferedFrames,o.spatial,o.position.x,o.position.y,o.position.z,o.referenceDistance,o.maxDistance,o.rolloff,g,o.playbackRate,o.occlusion,o.reverbSend)!=0;
+}
+bool BrowserAudioBackend::appendPcm(std::uint32_t id,std::uint64_t first,std::span<const float> samples) {
+    if(first>9007199254740991ULL)return false;
+    return audio_device_append(device_,id,double(first),samples.data(),unsigned(samples.size()))!=0;
+}
+bool BrowserAudioBackend::finishPcm(std::uint32_t id) noexcept {return audio_device_finish(device_,id)!=0;}
 void BrowserAudioBackend::stop(std::uint32_t id) noexcept { audio_device_stop(device_,id); }
 bool BrowserAudioBackend::playing(std::uint32_t id) const noexcept { return audio_device_playing(device_,id)!=0; }
 void BrowserAudioBackend::gain(std::uint32_t id,float value) noexcept { audio_device_gain(device_,id,value); }

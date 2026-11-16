@@ -292,6 +292,7 @@ document.querySelector('#ocean-reset').addEventListener('click',()=>{
   const preset=Number(document.querySelector('#water-preset').value);
   if(preset>=30) {Module._engine_water_preset(0);Module._engine_water_preset(preset);}
 });
+document.querySelector('#ocean-propulsion').addEventListener('change',event=>{if(runtimeReady)Module._engine_ocean_propulsion(event.target.checked?1:0);});
 window.engineAiState = state => {
   window.__aiSnapshot=state;
   const names=['Patrol','Follow','Investigate','Return','Blocked','Move to destination'];

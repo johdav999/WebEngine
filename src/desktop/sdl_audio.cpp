@@ -48,7 +48,27 @@ std::shared_ptr<const SoundAsset> decodeDesktopWav(std::span<const std::byte> by
 }
 struct DesktopAudioBackend::Impl {
     struct Pcm {std::uint32_t rate,channels;std::vector<float> samples;};
-    struct Voice {std::shared_ptr<const Pcm> pcm;AudioPlayOptions options;double cursor=0;float gain=1;bool done=false;std::shared_ptr<desktop_audio::Stream> encoded;desktop_audio::LowPass filter;float send=0;};
+    struct Queue {
+        AudioPcmQueueOptions format;std::vector<float> samples;std::uint64_t accepted=0;double cursor=0;bool finished=false;
+        explicit Queue(AudioPcmQueueOptions f):format(f),samples(std::size_t(f.maxBufferedFrames)*f.channels) {}
+        double available() const {return std::max(0.,double(accepted)-cursor);}
+        bool append(std::uint64_t first,std::span<const float> values) {
+            if(finished||first!=accepted||values.empty()||values.size()%format.channels)return false;
+            const auto frames=values.size()/format.channels;
+            if(first>9007199254740991ULL-frames||frames>format.maxBufferedFrames||double(frames)+std::ceil(available())>format.maxBufferedFrames)return false;
+            for(float v:values)if(!std::isfinite(v)||v<-1||v>1)return false;
+            for(std::size_t f=0;f<frames;++f)for(std::uint32_t c=0;c<format.channels;++c)
+                samples[((accepted+f)%format.maxBufferedFrames)*format.channels+c]=values[f*format.channels+c];
+            accepted+=frames;return true;
+        }
+        bool sample(float& l,float& r,double step) {
+            if(cursor>=double(accepted))return false;
+            const auto a=std::uint64_t(cursor),b=std::min(a+1,accepted-1);const float t=float(cursor-double(a));
+            auto value=[&](unsigned c){return samples[(a%format.maxBufferedFrames)*format.channels+c]*(1-t)+samples[(b%format.maxBufferedFrames)*format.channels+c]*t;};
+            l=value(0);r=format.channels==1?l:value(1);cursor=std::min(double(accepted),cursor+step);return true;
+        }
+    };
+    struct Voice {std::shared_ptr<const Pcm> pcm;AudioPlayOptions options;double cursor=0;float gain=1;bool done=false;std::shared_ptr<desktop_audio::Stream> encoded;desktop_audio::LowPass filter;float send=0;std::shared_ptr<Queue> queue;};
     mutable std::mutex mutex;
     std::map<std::uint32_t,Voice> voices;
     std::map<std::uint32_t,std::weak_ptr<const Pcm>> cache;
@@ -75,7 +95,7 @@ struct DesktopAudioBackend::Impl {
                 const float pan=distance>.0001?float(std::clamp((x*rightAxis.x+y*rightAxis.y+z*rightAxis.z)/distance,-1.,1.)):0;
                 left*=attenuation*std::sqrt((1-pan)*.5f);right*=attenuation*std::sqrt((1+pan)*.5f);
             }
-            const double step=pcm?double(pcm->rate)/48000*voice.options.playbackRate:0;
+            const double step=(pcm?double(pcm->rate):voice.queue?double(voice.queue->format.sampleRate):0)/48000*voice.options.playbackRate;
             for(std::size_t i=0;i<output.size();i+=2) {
                 float l=0,r=0;
                 if(pcm){
@@ -85,11 +105,15 @@ struct DesktopAudioBackend::Impl {
                     l=sample(0);r=pcm->channels==1?l:sample(1);
                     if(voice.options.spatial||pcm->channels>2){float sum=0;for(std::uint32_t c=0;c<pcm->channels;++c)sum+=sample(c);l=r=sum/pcm->channels;}
                     voice.cursor+=step;
+                }else if(voice.queue){
+                    if(!voice.queue->sample(l,r,step)){if(voice.queue->finished)voice.done=true;break;}
+                    if(voice.options.spatial)l=r=(l+r)*.5f;
                 }else {l=decoded[i];r=decoded[i+1];if(voice.options.spatial)l=r=(l+r)*.5f;}
                 voice.filter.process(l,r);l*=left;r*=right;
                 output[i]+=l;output[i+1]+=r;wet[i]+=l*voice.send;wet[i+1]+=r*voice.send;
             }
             if(pcm&&!voice.options.loop&&voice.cursor>=count)voice.done=true;
+            if(voice.queue&&voice.queue->finished&&voice.queue->available()==0)voice.done=true;
         }
         if(room)for(std::size_t i=0;i<output.size();i+=2)room->process(wet[i],wet[i+1],output[i],output[i+1]);
         if(muted)std::fill(output.begin(),output.end(),0.f);
@@ -119,6 +143,37 @@ bool DesktopAudioBackend::start(std::uint32_t id,const SoundAsset& sound,const A
     if(options.loop)cursor=std::fmod(cursor,count);else if(cursor>=count)return false;
     p.voices.emplace(id,Impl::Voice{std::move(cached),options,cursor,gain});
     std::erase_if(p.cache,[](const auto& entry){return entry.second.expired();});return true;
+}
+bool DesktopAudioBackend::startPcmQueue(std::uint32_t id,const AudioPcmQueueOptions& format,const AudioPlayOptions& options,float gain) {
+    try{format.validate();}catch(...){return false;}
+    if(!id||options.loop||options.offsetSeconds!=0||!validRate(options.playbackRate)||!std::isfinite(gain)||gain<0||gain>1)return false;
+    Impl::Voice voice;voice.options=options;voice.gain=gain;voice.queue=std::make_shared<Impl::Queue>(format);
+    std::lock_guard lock(impl_->mutex);if(impl_->voices.contains(id)||impl_->voices.size()>=256)return false;
+    impl_->voices.emplace(id,std::move(voice));return true;
+}
+bool DesktopAudioBackend::appendPcm(std::uint32_t id,std::uint64_t first,std::span<const float> samples) {
+    std::lock_guard lock(impl_->mutex);auto it=impl_->voices.find(id);
+    return it!=impl_->voices.end()&&!it->second.done&&it->second.queue&&it->second.queue->append(first,samples);
+}
+bool DesktopAudioBackend::finishPcm(std::uint32_t id) noexcept {
+    std::lock_guard lock(impl_->mutex);auto it=impl_->voices.find(id);
+    if(it==impl_->voices.end()||!it->second.queue||it->second.queue->finished)return false;
+    it->second.queue->finished=true;if(it->second.queue->available()==0)it->second.done=true;return true;
+}
+AudioPlaybackSnapshot DesktopAudioBackend::playbackSnapshot(std::uint32_t id) const noexcept {
+    std::lock_guard lock(impl_->mutex);const auto it=impl_->voices.find(id);if(it==impl_->voices.end())return {};
+    const auto& v=it->second;AudioPlaybackSnapshot result;
+    if(v.pcm){const auto duration=double(v.pcm->samples.size()/v.pcm->channels)/v.pcm->rate;
+        result.sourceSeconds=v.options.loop?std::fmod(v.cursor/v.pcm->rate,duration):std::min(duration,v.cursor/v.pcm->rate);
+        result.bufferedSeconds=std::max(0.,duration-result.sourceSeconds);
+    }else if(v.queue){result.sourceSeconds=v.queue->cursor/v.queue->format.sampleRate;result.bufferedSeconds=v.queue->available()/v.queue->format.sampleRate;}
+    else if(v.encoded){result.sourceSeconds=v.encoded->position();result.bufferedSeconds=double(v.encoded->buffered())/48000;}
+    if(v.done||(v.encoded&&!v.encoded->playing()))result.state=AudioPlaybackState::Finished;
+    else if(impl_->suspended)result.state=AudioPlaybackState::Suspended;
+    else if(!impl_->running)result.state=AudioPlaybackState::Pending;
+    else if((v.queue||v.encoded)&&result.bufferedSeconds==0)result.state=AudioPlaybackState::Buffering;
+    else result.state=AudioPlaybackState::Playing;
+    return result;
 }
 void DesktopAudioBackend::stop(std::uint32_t id) noexcept {
     // Join a decoding worker only after releasing the device mutex.

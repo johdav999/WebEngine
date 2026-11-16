@@ -76,6 +76,12 @@ async function windowsTests(executable){const result={};for(const backend of ['d
   const states=Object.fromEntries(diagnostics.cases.map(c=>[c.name,c]));
   assert.equal(JSON.parse(states['spectral-t1'].renderState).backend,backend==='dawn'?'webgpu':'d3d12');
   assert.equal(states['spectral-t1'].revision,states.paused.revision,'Native pause rebuilt ocean resources');
+  const floats=['spectral-t1','buoyancy-t3','buoyancy-t6','buoyancy-drift'].map(n=>states[n]);
+  assert(floats.every(s=>s&&s.wetSteps>20),'Native boat has no buoyancy impulses');
+  assert(Math.max(...floats.map(s=>s.boatY))-Math.min(...floats.map(s=>s.boatY))>.2,'Native boat did not heave');
+  assert(floats.some(s=>Math.abs(s.pitch)>.03)&&floats.some(s=>Math.abs(s.roll)>.03),'Native boat did not pitch/roll');
+  assert.equal(states.paused.boatY,states['spectral-t1'].boatY,'Paused native boat moved');
+  assert(states['buoyancy-live'].wetSteps>states['buoyancy-drift'].wetSteps,'Native Application did not step buoyancy');
   assert(states['spectral-t1'].maxFoam>0);assert.equal(states['one-cascade'].cascades,1);
   assert.equal(states['msaa-four'].effectiveMsaaSamples,4);assert.equal(states.resized.width,800);assert.equal(states.resized.heightPixels,520);
   result[backend]={animationPixels:animation,foamPixels,shorelinePixels,maxFoam:states['spectral-t1'].maxFoam,effectiveMsaaSamples:states['msaa-four'].effectiveMsaaSamples,output:stdout};

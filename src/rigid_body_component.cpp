@@ -3,6 +3,14 @@
 #include "engine/scene.hpp"
 
 namespace engine {
+void BuoyancySettings::validate() const {
+    for(auto v:{surfacePosition,surfaceNormal,fluidVelocity})
+        for(float f:{v.x,v.y,v.z}) if(!std::isfinite(f)) throw std::invalid_argument("Invalid buoyancy vector");
+    const float n=dot(surfaceNormal,surfaceNormal);
+    if(!std::isfinite(n)||n<1e-8f) throw std::invalid_argument("Invalid buoyancy surface normal");
+    for(float f:{buoyancy,linearDrag,angularDrag})
+        if(!std::isfinite(f)||f<0||f>100) throw std::invalid_argument("Invalid buoyancy coefficient (0..100)");
+}
 void RigidBodySettings::validate() const {
     for(float value:{centerOfMassOffset.x,centerOfMassOffset.y,centerOfMassOffset.z}) if(!std::isfinite(value)||std::abs(value)>100) throw std::invalid_argument("Invalid COM offset");
     for(float value:{inertiaScale.x,inertiaScale.y,inertiaScale.z}) if(!std::isfinite(value)||value<.001f||value>1000) throw std::invalid_argument("Invalid inertia scale");
@@ -38,6 +46,11 @@ void RigidBodyComponent::addForceAtPosition(Vec3 value,Vec3 point) {world(*this)
 void RigidBodyComponent::addImpulseAtPosition(Vec3 value,Vec3 point) {world(*this).bodyPointCommand(id(),value,point,1);}
 Vec3 RigidBodyComponent::pointVelocity(Vec3 point) const {return world(*this).pointVelocity(id(),point);}
 void RigidBodyComponent::addImpulse(Vec3 value) { world(*this).command(id(),value,3); }
+bool RigidBodyComponent::applyBuoyancyImpulse(const BuoyancySettings& settings,double seconds) {
+    settings.validate();
+    if(!std::isfinite(seconds)||seconds<=0||seconds>.25) throw std::invalid_argument("Invalid buoyancy step");
+    return world(*this).buoyancyImpulse(id(),settings,seconds);
+}
 void RigidBodyComponent::teleport(const Transform& pose,bool clearVelocity) { world(*this).teleport(id(),pose,clearVelocity); }
 void RigidBodyComponent::moveKinematic(const Transform& pose) { world(*this).moveKinematic(id(),pose); }
 void RigidBodyComponent::onDetach() noexcept { if(scene()&&scene()->physicsIfCreated()) scene()->physicsIfCreated()->removeBody(id()); }

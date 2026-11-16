@@ -31,15 +31,21 @@ boundary. Published frames, meshes and textures are immutable and independently
 owned. `configure` stages replacement spectra and clears history only on success.
 Invalid settings, times or contact snapshots preserve the previous runtime state.
 Identical time and contact inputs return the same frame; avoid rebuilding render
-resources in that case. The gallery updates at up to 30 Hz and retains its
+resources in that case. The gallery simulates at fixed 60 Hz, publishes render meshes at up to 30 Hz and retains its
 resources while paused. This implementation creates replacement GPU resources
 through the existing asset path; it is not a streaming texture API.
 
 The runtime owns no scene, render device, callback, job, collision object or clock.
 Rendering never steps it. Samples use ocean-local XZ coordinates in metres.
 Applications transform world contact positions and directions into this space
-before calling `update`. `sample` evaluates the parametric displaced surface;
-it does not invert horizontal displacement to answer a world-space buoyancy ray.
+before calling `update`. `sample` evaluates the parametric displaced surface.
+`surfaceAt(localXZ)` inverts horizontal displacement with a bounded Newton solve
+and returns physical local position, normal, original parameter and foam. It
+returns `nullopt` on a nonpositive Jacobian or nonconvergence, rather than a guessed
+height. Queries accept finite coordinates within +/-100000 metres; convergence
+requires horizontal residual below 1 mm with at most 20 iterations and eight
+backtracking candidates per iteration. Folded/overturned surfaces are not a
+general multi-hit raycast; games must decide what to do on a miss.
 Geometry subdivision, culling and camera LOD do not change the simulation fields.
 Applications decide whether and how the samples affect their physics.
 
@@ -130,6 +136,44 @@ shoaling, breaking-wave overturning, spray, moving wake-region origin or automat
 infinite ocean mesh/LOD. GPU FFT acceleration and persistent GPU texture updates
 remain future optimisations. Mobile hardware performance is not established by
 desktop browser tests.
+
+## Floating boat
+
+Both gallery hosts use `examples/ocean_boat.hpp::FloatingBoat`, an application-owned
+root actor with a dynamic Jolt body and a box displacement hull. The yellow hull
+is 1.1 x .6 x 2.2 m, mass 120 kg, with center of mass lowered .18 m. Its white cabin
+makes pitch and roll visible. Jolt owns the actor pose; no animation writes height
+or orientation. The visual lakebed, pier and landmarks are not collision geometry.
+
+Each fixed tick advances the shared ocean, samples the physical XZ locations at
+the center and four hull-footprint points, fits an upward fluid plane and applies
+the Jolt buoyancy command. Buoyancy ratio 2 targets half-submerged equilibrium;
+fluid linear/angular drag are .7/.3, with ordinary body damping .04/.12. Fluid
+velocity uses the configured horizontal current and a bounded vertical finite
+difference of consecutive ocean frames. Failed surface queries skip buoyancy for
+that step. This small-hull plane approximation does not integrate curved water
+against hull triangles or simulate flooding, slamming or lift from a planing hull.
+
+Propulsion applies bounded horizontal force toward an oval route and yaw torque.
+It never commands heave, pitch or roll. Turn **Boat propulsion** off to drift.
+Wake sources follow actual body position and horizontal velocity, with strength
+scaled by speed; they no longer follow an independent scripted boat transform.
+Physics runs independently of renderer, mesh subdivision, visibility and render
+publication rate. Browser WebGPU/WebGL2 and Windows Dawn/D3D12 share this code.
+
+Pause holds ocean and rigid-body state. Reset recreates the ocean history and
+resets boat pose and velocities. Leaving the browser water demo destroys its
+boat; changing spectral presets recreates it except the foam visibility toggle.
+The demo-only exact-time inspection hook replays fixed steps for seeks in 0..120 s;
+rewinding clears history and momentum. Normal playback uses Application's fixed
+scheduler. Saved scenes capture ordinary body/geometry state, not this demo's
+executable controller; recreate live demo policy explicitly on load.
+
+Run native `buoyancy_tests` and Wasm `buoyancy_wasm.js` for flotation, drag,
+validation, inverse queries, wave response and teardown. `scripts/buoyancy-smoke.cjs`
+checks both browser renderers, actual scheduler advancement, pause, reset and restart.
+The native `scripts/ocean-smoke.cjs windows ...` also checks floating/drifting captures
+and actual host-scheduled buoyancy. See [buoyancy validation](buoyancy-validation.md).
 
 ## Demonstrations and verification
 

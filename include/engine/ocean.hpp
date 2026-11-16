@@ -2,6 +2,7 @@
 #include "engine/mesh.hpp"
 #include "engine/water.hpp"
 #include <memory>
+#include <optional>
 
 namespace engine {
 // Portable spectral presentation. All distances and input positions use the
@@ -16,6 +17,7 @@ struct OceanSettings {
     void validate() const;
 };
 struct OceanSample { Vec3 displacement{},normal{0,1,0};float foam=0; };
+struct OceanSurfaceSample {Vec3 position{},normal{0,1,0};Vec2 parameter{};float foam=0;};
 struct OceanDiagnostics {
     std::array<Vec2,3> wavelengthBands{}; // (exclusive minimum, inclusive maximum).
     double maxImaginaryResidual=0;
@@ -24,6 +26,9 @@ struct OceanDiagnostics {
 class OceanFrame {
 public:
     OceanSample sample(Vec2 localXZ) const;
+    // Inverts horizontal displacement at a physical ocean-local XZ location.
+    // Bounded Newton solve; nullopt on nonconvergence/folds, never a guessed height.
+    std::optional<OceanSurfaceSample> surfaceAt(Vec2 localXZ) const;
     double time() const;
     std::uint64_t revision() const;
     const OceanSettings& settings() const;

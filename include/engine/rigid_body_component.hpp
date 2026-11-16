@@ -4,6 +4,13 @@
 
 namespace engine {
 enum class BodyMotion { Static, Dynamic, Kinematic };
+// World-space fluid plane and velocity, sampled by the application before a fixed step.
+// Buoyancy is fluid/body density ratio: 1 neutral, >1 floats. Drag acts only submerged.
+struct BuoyancySettings {
+    Vec3 surfacePosition{},surfaceNormal{0,1,0},fluidVelocity{};
+    float buoyancy=2,linearDrag=.5f,angularDrag=.1f;
+    void validate() const;
+};
 struct RigidBodySettings {
     BodyMotion motion=BodyMotion::Dynamic;
     float mass=1,friction=0.5f,restitution=0,gravityFactor=1;
@@ -35,6 +42,9 @@ public:
     void addImpulseAtPosition(Vec3 impulse,Vec3 worldPoint);
     Vec3 pointVelocity(Vec3 worldPoint) const;
     void addImpulse(Vec3 impulse);
+    // Apply once before the next fixed step, using its dt. Dynamic nonsensor bodies only.
+    // Returns false if dry; invalid inputs never modify the body. Uses world gravity.
+    bool applyBuoyancyImpulse(const BuoyancySettings&,double stepSeconds);
     // World pose, unit scale. Also resets interpolation; optionally clears velocity.
     void teleport(const Transform& pose,bool clearVelocity=true);
     // Kinematic targets are reached during the next fixed step.

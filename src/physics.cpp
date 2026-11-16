@@ -755,6 +755,16 @@ void PhysicsWorld::command(ComponentId id,Vec3 value,int command) {
     }
     bodies.ActivateBody(entry.body);
 }
+bool PhysicsWorld::buoyancyImpulse(ComponentId id,const BuoyancySettings& settings,double seconds) {
+    if(impl_->stepping) throw std::logic_error("Cannot apply buoyancy during a solver step");
+    const auto& entry=impl_->require(id);
+    if(entry.settings.motion!=BodyMotion::Dynamic||entry.settings.isSensor)
+        throw std::logic_error("Buoyancy requires a dynamic nonsensor body");
+    return impl_->system.GetBodyInterface().ApplyBuoyancyImpulse(entry.body,
+        jvec(settings.surfacePosition),jvec(normalized(settings.surfaceNormal)),
+        settings.buoyancy,settings.linearDrag,settings.angularDrag,jvec(settings.fluidVelocity),
+        impl_->system.GetGravity(),float(seconds));
+}
 void PhysicsWorld::teleport(ComponentId id,const Transform& pose,bool clearVelocity) {
     checkPose(pose);auto& entry=impl_->require(id);auto& bodies=impl_->system.GetBodyInterface();const auto world=poseOf(pose.matrix());
     bodies.SetPositionAndRotation(entry.body,world.position,world.rotation,entry.settings.motion==BodyMotion::Static ? JPH::EActivation::DontActivate : JPH::EActivation::Activate);

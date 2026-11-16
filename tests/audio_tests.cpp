@@ -3,6 +3,7 @@
 #include "engine/collider_component.hpp"
 #include "engine/rigid_body_component.hpp"
 #include <iostream>
+#include <array>
 #include <limits>
 #include <stdexcept>
 
@@ -21,6 +22,18 @@ public:
     std::map<std::uint32_t,const AudioStreamAsset*> streams;
     std::map<std::uint32_t,std::pair<float,float>> environments;
     std::map<std::uint32_t,double> cursors;
+    struct Queue {AudioPcmQueueOptions format;std::uint64_t accepted=0;std::vector<float> samples;bool finished=false;};
+    std::map<std::uint32_t,Queue> queues;
+    std::map<std::uint32_t,AudioPlaybackSnapshot> snapshots;
+    bool startPcmQueue(std::uint32_t id,const AudioPcmQueueOptions& q,const AudioPlayOptions& o,float g) override {
+        if(fail)return false;queues.emplace(id,Queue{q});records.emplace(id,Record{nullptr,o,g,o.position});snapshots[id]={AudioPlaybackState::Pending,0,0};return true;
+    }
+    bool appendPcm(std::uint32_t id,std::uint64_t first,std::span<const float> pcm) override {
+        auto& q=queues.at(id);if(first!=q.accepted||q.samples.size()+pcm.size()>q.format.maxBufferedFrames*q.format.channels)return false;
+        q.samples.insert(q.samples.end(),pcm.begin(),pcm.end());q.accepted+=pcm.size()/q.format.channels;return true;
+    }
+    bool finishPcm(std::uint32_t id) noexcept override {queues.at(id).finished=true;return true;}
+    AudioPlaybackSnapshot playbackSnapshot(std::uint32_t id) const noexcept override {const auto it=snapshots.find(id);return it==snapshots.end()?AudioPlaybackSnapshot{}:it->second;}
     AudioReverbSettings room;
     bool failStream=false,failReverb=false,outputMuted=false;
     std::size_t clears=0;
@@ -32,7 +45,7 @@ public:
         if(fail) return false;
         records.emplace(id,Record{&sound,o,g,o.position});return true;
     }
-    void stop(std::uint32_t id) noexcept override { records.erase(id);streams.erase(id);environments.erase(id);cursors.erase(id);++stops; }
+    void stop(std::uint32_t id) noexcept override { records.erase(id);queues.erase(id);snapshots.erase(id);streams.erase(id);environments.erase(id);cursors.erase(id);++stops; }
     bool playing(std::uint32_t id) const noexcept override { return records.contains(id); }
     void gain(std::uint32_t id,float g) noexcept override { if(records.contains(id)) records.at(id).gain=g; }
     bool playbackRate(std::uint32_t id,float value) noexcept override {
@@ -55,6 +68,27 @@ public:
     double streamPosition(std::uint32_t id) const noexcept override { auto found=cursors.find(id);return found==cursors.end()?-1:found->second; }
 };
 std::shared_ptr<const SoundAsset> sound() { return SoundAsset::create(8000,1,std::vector<float>(8000,0.2f)); }
+void incomingPcm() {
+    auto backend=std::make_unique<Device>();auto& d=*backend;AudioSystem audio(std::move(backend),2);
+    invalid([&]{audio.playPcmQueue({7999,1,40});});invalid([&]{audio.playPcmQueue({8000,3,40});});
+    invalid([&]{audio.playPcmQueue({8000,1,0});});invalid([&]{audio.playPcmQueue({8000,1,240001});});
+    AudioPlayOptions loop;loop.loop=true;invalid([&]{audio.playPcmQueue({8000,1,8},loop);});
+    const auto v=audio.playPcmQueue({8000,1,8});check(bool(v),"PCM queue start failed");
+    check(audio.playbackSnapshot(v).state==AudioPlaybackState::Pending,"PCM pending snapshot missing");
+    std::array<float,4> samples{.1f,.2f,.3f,.4f};check(audio.appendPcm(v,0,samples),"PCM append failed");
+    invalid([&]{audio.appendPcm(v,0,samples);});invalid([&]{audio.appendPcm(v,5,samples);});
+    invalid([&]{audio.appendPcm(v,4,std::array{0.f,std::numeric_limits<float>::quiet_NaN()});});
+    check(d.queues.at(v.value).accepted==4,"Rejected PCM changed queue sequence");
+    check(audio.appendPcm(v,4,samples),"Second append failed");check(!audio.appendPcm(v,8,samples),"PCM queue exceeded budget");
+    check(d.queues.at(v.value).accepted==8,"Full queue changed accepted count");
+    check(audio.finishPcm(v)&&!audio.finishPcm(v)&&!audio.appendPcm(v,8,samples),"Finished PCM accepted more data");
+    d.snapshots[v.value]={AudioPlaybackState::Finished,.001,0};d.records.erase(v.value);audio.update(0);
+    check(audio.playbackSnapshot(v).state==AudioPlaybackState::Finished,"Natural cleanup lost finished snapshot");
+    audio.stop(v);check(audio.playbackSnapshot(v).state==AudioPlaybackState::Invalid,"Explicit stop retained finished snapshot");
+    const auto w=audio.playPcmQueue({8000,1,8});audio.stop(w);check(!audio.appendPcm(w,0,samples),"Aborted queue accepted stale audio");
+    AudioSystem other(std::make_unique<Device>());check(other.playbackSnapshot(w).state==AudioPlaybackState::Invalid,"Foreign snapshot resolved");
+    d.fail=true;check(!audio.playPcmQueue({8000,1,8})&&audio.voiceCount()==0,"Failed queue left a partial voice");
+}
 void assetsAndVoices() {
     invalid([]{SoundAsset::create(7999,1,std::vector<float>(1));});
     invalid([]{SoundAsset::create(8000,0,std::vector<float>(1));});
@@ -176,6 +210,6 @@ void environmentAndStreams() {
 }
 }
 int main() {
-    try { assetsAndVoices();busesAndFades();spatialAndLifetimes();environmentAndStreams();std::cout<<"Audio contracts passed, including environment and streams\n"; }
+    try { incomingPcm();assetsAndVoices();busesAndFades();spatialAndLifetimes();environmentAndStreams();std::cout<<"Audio contracts passed, including environment and streams\n"; }
     catch(const std::exception& error) { std::cerr<<error.what()<<'\n';return 1; }
 }

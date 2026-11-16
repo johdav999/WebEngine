@@ -194,3 +194,56 @@ adapter also has real SDL output, local encoded streams and native filtering/rev
 See [Windows audio](windows-audio-environment.md) and its separate platform evidence.
 
 See [recorded validation](audio-validation.md) for the checks actually run.
+
+## Playback snapshots and incoming speech PCM
+
+`AudioSystem::playbackSnapshot(voice)` returns `AudioPlaybackSnapshot` with
+`state`, `sourceSeconds` and `bufferedSeconds`. States are Invalid, Pending,
+Playing, Suspended, Buffering and Finished. Both the browser and Windows backends
+support PCM assets, URI streams and incoming PCM queues. Positions use source
+seconds and follow playback-rate changes; mute does not freeze the cursor.
+Pending activation, suspension and incoming-queue underruns do not consume source
+frames. Natural completion is retained after `update` in a bounded cache of the
+most recent `maxVoices` finished handles; explicit stop/stopAll invalidates it.
+Evicted, unknown and foreign handles return Invalid. Decoder failures remain
+observable through the backend error diagnostics.
+
+```cpp
+AudioPcmQueueOptions format{24000, 1, 48000}; // two seconds of buffered mono
+const auto voice = audio.playPcmQueue(format);
+audio.appendPcm(voice, 0, firstPcmChunk); // interleaved float [-1,1]
+audio.appendPcm(voice, firstPcmChunk.size(), secondPcmChunk);
+audio.finishPcm(voice); // drain accepted audio, then Finished
+// audio.stop(voice);  // interruption: abort and reject subsequent chunks
+const auto playback = audio.playbackSnapshot(voice);
+// Sample a facial animation at playback.sourceSeconds, not accumulated frame dt.
+```
+
+The format is fixed per voice: 8–192 kHz, one or two channels, 2 frames minimum,
+at most 30 seconds and 4 Mi samples of capacity. The default is mono 24 kHz with
+48,000 buffered frames. Input is ordered using `firstFrame` (source frames, not
+interleaved float count), with exact integer offsets up to 2^53−1. Malformed
+samples/sequence throw before publication through AudioSystem; budget pressure
+returns false without consuming the chunk. Retry the same offset after space is
+available. Stale handles, unsupported backends and completed/finished queues
+return false. Looping and nonzero start offsets are rejected for incoming PCM.
+Finish is distinct from cancellation and rejects subsequent appends.
+
+The native mixer uses a preallocated ring under its existing device mutex; the
+browser compatibility adapter uses a fixed Float32Array ring and a 1024-frame
+ScriptProcessorNode. No allocation or network callback enters native mixing.
+Browser ScriptProcessor is deprecated and executes on the main thread: stalls
+can create audible gaps. This is a compatibility implementation, not an
+AudioWorklet or sustained low-latency acceptance claim. Both snapshots report the
+backend source/render cursor, which can lead audible output by device buffering;
+these values are not sample-accurate presentation timestamps. URI media uses its
+platform media position. Applications requiring measured lip-sync compensation
+should apply an explicit calibrated presentation offset.
+
+Use `audio_tests`, `desktop_audio_environment_tests`, and
+`node scripts/audio-playback-smoke.cjs` for validation. The browser script uses
+real Web Audio without an app server and accepts `NODE_PATH`,
+`BROWSER_EXECUTABLE`, and `EVIDENCE_DIR`. It covers pending activation, rate
+continuity, suspension/resume, nonzero output, underrun freeze, refill, bounded
+queues and cancellation. An application-level facial demo must additionally
+verify synchronization through the C++/Wasm integration and rendered character.
