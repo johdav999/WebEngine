@@ -52,8 +52,11 @@ archive transport.
 | windFrequency / windSpeed | 1 / 1, 0..100 / -100..100 |
 | clearcoatNormalScale | 1, validated nonnegative bounded normal strength |
 
-The material shader enum remains Pbr/Unlit/Water. Manifest names clearcoat, glass,
-subsurface, foliage, cloth and hair select PBR with explicit advanced factors.
+The material shader enum is Pbr/Unlit/Water/Hair. Manifest names clearcoat, glass,
+subsurface, foliage and cloth select PBR with explicit advanced factors. The
+`hair` recipe selects the dedicated [fiber shader](hair-shading.md), using
+root-to-tip tangent XYZ and scalar longitudinal roughness. Archive version 43
+persists Hair while retaining version 1-42 compatibility.
 Water requires an explicit recognized recipe and uses the existing WaterSettings.
 Standard glTF extensions supply advanced values and maps when present; explicit
 manifest parameters override them. Optional alphaMode/cutoff/doubleSided settings
@@ -73,7 +76,10 @@ surface layers during export instead.
 Browser WebGPU, WebGL2, Windows Dawn and direct D3D12 share these surface/effect
 contracts. Clear coat uses a secondary GGX lobe; anisotropy modifies direct GGX;
 skin/foliage use wrapped/backlit subsurface; cloth uses sheen. These are explicit
-approximations, not copies of Unreal's shaders or a strand-hair renderer.
+surface approximations. The separate Hair branch supplies R/TT/TRT fiber lobes
+and bounded low-frequency fill for source strands or suitably oriented cards.
+Neither branch reproduces Unreal's renderer; the Hair branch does not supply
+deep-opacity shadows, a groom visibility buffer or analytic subpixel coverage.
 
 Transmission retains its glTF alpha mode, which may be Opaque. It renders after
 the current view's opaque scene snapshot, with IOR-dependent reflection and

@@ -4,6 +4,7 @@
 #include "engine/skeletal_mesh_component.hpp"
 #include "engine/camera_component.hpp"
 #include "engine/scene.hpp"
+#include <optional>
 
 namespace facial_demo {
 using namespace engine;
@@ -26,7 +27,8 @@ public:
     float jawGain=1,smile=0,blink=0,rate=1;
     std::string error;
     void load(std::shared_ptr<const SoundAsset>,std::shared_ptr<const FacialAnimationClip>);
-    void replaceModel(std::shared_ptr<const Mesh>);
+    void replaceModel(std::shared_ptr<const Mesh>, bool portrait = false);
+    float morphWeight(std::string_view target) const;
     void mapping(float gain);
     void mapChannel(std::string target,std::string source,float scale=1);
     void expressions(float smile,float blink);
@@ -41,8 +43,11 @@ public:
     AudioPlaybackSnapshot snapshot() const {return audio.playbackSnapshot(voice);}
 private:
     void clearSpeech();
+    void constrainMouthClosure();
+    std::span<const std::string> sourceChannels() const;
     Scene& scene_;
     std::map<std::string,std::pair<std::string,float>,std::less<>> channelOverrides_;
+    std::optional<std::pair<std::size_t,std::vector<std::size_t>>> mouthClosureTargets_;
 };
 std::shared_ptr<const Mesh> makeCharacter();
 std::shared_ptr<const SoundAsset> pcm16(std::span<const std::byte>,std::uint32_t rate=24000);

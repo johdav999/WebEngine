@@ -7,3 +7,4 @@
 *.user
 __pycache__/
 /examples/multiplayer/node_modules/
+/third_party/openriglogic/

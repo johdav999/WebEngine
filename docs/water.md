@@ -112,8 +112,9 @@ This mode works for ordinary and spectral water. Spectral crest coverage can
 share the map in **red** with its own `spectralFoamStrength`. Both use the same
 `foamColor`. Mask-only foam needs no opaque capture. Refraction can still request
 one independently. The game owns coverage, for example from terrain depth or an
-authored coast map. Scene archive format 43 saves the mode and existing texture
-references. Older archives retain the Contact default.
+authored coast map. Scene archive format 44 saves the mode and existing texture
+references. Upstream archives through format 43 retain the Contact default.
+The earlier local shoreline branch used an experimental format 43 layout.
 
 ### Opaque scene inputs
 

@@ -1,0 +1,11 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "1.0",
+  "FriendlyName": "WebEngine Groom Source Export",
+  "Description": "Read-only commandlet exporting authentic groom source curves into a bounded staging format.",
+  "Category": "Importers",
+  "CanContainContent": false,
+  "Modules": [{"Name": "WebEngineGroomExport", "Type": "Editor", "LoadingPhase": "Default"}],
+  "Plugins": [{"Name": "HairStrands", "Enabled": true}]
+}

@@ -9,6 +9,7 @@ import io
 import json
 import math
 import os
+import socket
 from pathlib import Path
 import sys
 import tempfile
@@ -204,7 +205,45 @@ def replay_events(clip, wav, utterance):
     yield {'type': 'end', 'utterance': utterance}
 
 
-def infer_events(wav, utterance, endpoint, *, tls=False, timeout=120, config=None):
+def validate_emotions(timeline, duration=MAX_SECONDS):
+    """Bounded preferred-emotion keys in source-audio seconds; no NVIDIA dependency."""
+    if timeline is None:
+        return []
+    if not isinstance(timeline, list) or len(timeline) > 4096:
+        raise ValueError('Emotion timeline must contain at most 4096 keys')
+    known = {'amazement', 'anger', 'cheekiness', 'disgust', 'fear', 'grief',
+             'joy', 'outofbreath', 'pain', 'sadness'}
+    result, previous = [], -1.0
+    for key in timeline:
+        if not isinstance(key, dict) or set(key) != {'time', 'emotions'}:
+            raise ValueError('Emotion keys require exactly time and emotions')
+        stamp = number(key['time'], 'emotion time', 0, duration)
+        if stamp <= previous:
+            raise ValueError('Emotion times must be strictly increasing')
+        weights = key['emotions']
+        if not isinstance(weights, dict) or set(weights) - known:
+            raise ValueError('Unknown emotion name')
+        copied = {name: number(weight, 'emotion weight', 0, 1) for name, weight in weights.items()}
+        result.append({'time': stamp, 'emotions': copied})
+        previous = stamp
+    return result
+
+
+def inference_audio_chunks(pcm, rate, emotions):
+    """Place each validated key in its corresponding one-second PCM chunk once."""
+    cursor = 0
+    for offset in range(0, len(pcm), rate * 2):
+        end = min(offset + rate * 2, len(pcm))
+        keys = []
+        while cursor < len(emotions) and (emotions[cursor]['time'] < end / (rate * 2)
+                or end == len(pcm)):
+            key = emotions[cursor]
+            keys.append({'time_code': key['time'], 'emotion': key['emotions']})
+            cursor += 1
+        yield pcm[offset:end], keys
+
+
+def infer_events(wav, utterance, endpoint, *, tls=False, timeout=120, config=None, emotions=None):
     """Yield engine wire events from the NVIDIA ACE v1.2.0 bidirectional API.
 
     Generator close/disconnect cancels the RPC. No thread mutates engine state.
@@ -212,6 +251,7 @@ def infer_events(wav, utterance, endpoint, *, tls=False, timeout=120, config=Non
     rate, pcm = read_wav(wav)
     utterance_valid(utterance)
     number(timeout, 'timeout', 1, 600)
+    emotions = validate_emotions(emotions, len(pcm) / (rate * 2))
     try:
         import grpc
         from google.protobuf.json_format import ParseDict
@@ -230,6 +270,8 @@ def infer_events(wav, utterance, endpoint, *, tls=False, timeout=120, config=Non
             ParseDict(config, header, ignore_unknown_fields=False)
         except Exception as error:
             raise ValueError('Invalid NVIDIA AudioStreamHeader configuration') from error
+    if emotions:
+        header.emotion_post_processing_params.enable_preferred_emotion = True
     metadata = []
     key = os.environ.get('NVIDIA_API_KEY')
     function = os.environ.get('A2F_FUNCTION_ID')
@@ -245,8 +287,8 @@ def infer_events(wav, utterance, endpoint, *, tls=False, timeout=120, config=Non
 
     def requests():
         yield AudioStream(audio_stream_header=header)
-        for offset in range(0, len(pcm), rate * 2):
-            yield AudioStream(audio_with_emotion=AudioWithEmotion(audio_buffer=pcm[offset:offset + rate * 2]))
+        for chunk, keys in inference_audio_chunks(pcm, rate, emotions):
+            yield AudioStream(audio_with_emotion=AudioWithEmotion(audio_buffer=chunk, emotions=keys))
         yield AudioStream(end_of_audio=AudioStream.EndOfAudio())
 
     call = None
@@ -378,12 +420,26 @@ def collect_events(events):
     return clip, output.getvalue()
 
 
-class BridgeServer(ThreadingHTTPServer):
+class LocalHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # Windows permits a second SO_REUSEADDR listener to steal connections.
+        # Keep managed local endpoints exclusive, including against manual servers.
+        if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+class BridgeServer(LocalHTTPServer):
     daemon_threads = True
-    def __init__(self, address, *, endpoint=None, tls=False, replay=None, origin=None, timeout=120, config=None):
+    def __init__(self, address, *, endpoint=None, tls=False, replay=None, origin=None, timeout=120, config=None,
+                 ensure_inference=None, emotions=None):
+        prepared_emotions = validate_emotions(emotions)
         super().__init__(address, BridgeHandler)
         self.endpoint, self.tls, self.replay = endpoint, tls, replay
         self.origin, self.inference_timeout, self.config = origin, timeout, config
+        self.ensure_inference = ensure_inference
+        self.emotions = prepared_emotions
         self.slots = threading.BoundedSemaphore(2)
 
 
@@ -395,19 +451,29 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def allowed(self):
         origin = self.headers.get('Origin')
+        if self.server.ensure_inference is not None:
+            hosts = {f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}'}
+            if self.headers.get('Host') not in hosts:
+                return False
         return origin is None or origin == self.server.origin
 
     def cors(self):
-        if self.headers.get('Origin') == self.server.origin and self.server.origin:
+        # Parsing failures can send an HTTP error before headers exist.
+        if getattr(self, 'headers', None) is not None and self.allowed() and self.headers.get('Origin') == self.server.origin and self.server.origin:
             self.send_header('Access-Control-Allow-Origin', self.server.origin)
             self.send_header('Vary', 'Origin')
+
+    def end_headers(self):
+        # Error responses need the same exact-origin policy as successful streams;
+        # otherwise browsers hide the service error behind "Failed to fetch".
+        self.cors()
+        super().end_headers()
 
     def do_OPTIONS(self):
         if not self.allowed():
             self.send_error(403)
             return
         self.send_response(204)
-        self.cors()
         self.send_header('Access-Control-Allow-Methods', 'POST, GET, OPTIONS')
         self.send_header('Access-Control-Allow-Headers', 'Content-Type')
         self.end_headers()
@@ -436,6 +502,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 events = replay_events(*self.server.replay, utterance)
                 paced = True
             elif post and url.path == '/infer' and self.server.endpoint:
+                if self.server.ensure_inference and self.headers.get_content_type() != 'audio/wav':
+                    self.send_error(415, 'Use Content-Type: audio/wav')
+                    return
                 if self.headers.get('Transfer-Encoding'):
                     raise ValueError('Chunked upload is unsupported; provide Content-Length')
                 length = int(self.headers.get('Content-Length', '0'))
@@ -444,16 +513,25 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 wav = self.rfile.read(length)
                 if len(wav) != length:
                     raise ValueError('Truncated HTTP body')
-                read_wav(wav)
+                rate, pcm = read_wav(wav)
+                emotions = validate_emotions(self.server.emotions, len(pcm) / (rate * 2))
+                if self.server.ensure_inference:
+                    try:
+                        self.server.ensure_inference()
+                    except RuntimeError as error:
+                        self.send_response(503, str(error))
+                        self.send_header('Cache-Control', 'no-store')
+                        self.end_headers()
+                        return
                 events = infer_events(wav, utterance, self.server.endpoint, tls=self.server.tls,
-                                      timeout=self.server.inference_timeout, config=self.server.config)
+                                      timeout=self.server.inference_timeout, config=self.server.config,
+                                      emotions=emotions)
                 paced = False
             else:
                 self.send_error(404)
                 return
             first = next(events)  # Validate input/dependencies before publishing success.
             self.send_response(200)
-            self.cors()
             self.send_header('Content-Type', 'application/x-ndjson; charset=utf-8')
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
@@ -476,7 +554,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
             else:
-                self.send_error(400, 'Invalid request or unavailable Audio2Face service')
+                invalid = isinstance(error, (ValueError, wave.Error, EOFError))
+                self.send_error(400 if invalid else 503, 'Invalid Audio2Face request' if invalid else
+                                'Audio2Face service unavailable; start the local studio helper or check its log')
             print(f'Bridge request failed: {type(error).__name__}', file=sys.stderr)
         finally:
             if events is not None:
@@ -509,6 +589,7 @@ def main(argv=None):
         p.add_argument('--tls', action='store_true')
         p.add_argument('--timeout', type=float, default=120)
         p.add_argument('--config', type=Path, help='AudioStreamHeader protobuf JSON excluding audio_header')
+        p.add_argument('--emotions', type=Path, help='Preferred-emotion timeline JSON: [{"time":0,"emotions":{"joy":0.5}}]')
     args = parser.parse_args(argv)
     try:
         if args.command == 'convert':
@@ -516,9 +597,10 @@ def main(argv=None):
             atomic_json(args.output, clip)
         else:
             config = strict_json(read_bounded(args.config)) if args.config else None
+            emotions = validate_emotions(strict_json(read_bounded(args.emotions))) if args.emotions else None
             if args.command == 'infer':
                 clip, wav = collect_events(infer_events(read_bounded(args.wav), 1, args.endpoint,
-                                          tls=args.tls, timeout=args.timeout, config=config))
+                                          tls=args.tls, timeout=args.timeout, config=config, emotions=emotions))
                 # Both fully validated before publishing files. Clip is the final publication marker.
                 audio_path = args.output.with_suffix('.wav')
                 if audio_path.resolve() in (args.wav.resolve(), args.output.resolve()):
@@ -542,7 +624,8 @@ def main(argv=None):
                 if not args.endpoint and not replay:
                     raise ValueError('Provide --endpoint and/or replay assets')
                 with BridgeServer(('127.0.0.1', args.port), endpoint=args.endpoint, tls=args.tls,
-                                  replay=replay, origin=args.origin, timeout=args.timeout, config=config) as server:
+                                  replay=replay, origin=args.origin, timeout=args.timeout, config=config,
+                                  emotions=emotions) as server:
                     print(f'Audio2Face bridge listening on http://127.0.0.1:{server.server_port}', flush=True)
                     server.serve_forever()
         return 0

@@ -3,6 +3,7 @@
 #include "facial_http.hpp"
 #include "engine/audio_desktop.hpp"
 #include "engine/desktop.hpp"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -32,7 +33,13 @@ int main(int argc,char** argv){try{
     settings.hidden=!evidence.empty();DesktopHost host(settings);DesktopFiles files;
     auto scene=std::make_unique<Scene>("Facial studio");auto& world=*scene;
     facial_demo::Demo demo(world,std::make_unique<DesktopAudioBackend>());facial_demo::StreamReceiver stream(demo);facial_demo::HttpStream http;
-    if(!model.empty())demo.replaceModel(GlbImporter::loadFile(model));
+    const bool bundledModel = model.empty();
+    if (bundledModel) {
+        auto bytes = files.readAsset("facial-demo/EdrinVale.face.glb", 32 * 1024 * 1024);
+        demo.replaceModel(GlbImporter::loadMemory(bytes), true);
+    } else {
+        demo.replaceModel(GlbImporter::loadFile(model));
+    }
     const auto assets=host.baseDirectory()/"assets"/"facial-demo";
     if(clipPath.empty())clipPath=assets/"welcome.face.json";if(wavPath.empty())wavPath=assets/"welcome.wav";
     demo.load(decodeDesktopWav(read(wavPath)),FacialAnimationClip::fromJson(string(read(clipPath))));
@@ -40,7 +47,8 @@ int main(int argc,char** argv){try{
     host.gui().setFont(GuiFont::loadTrustedTrueType(files.readAsset("fonts/NotoSans-Regular.ttf",16*1024*1024),17));
     auto& panel=host.gui().root().add<Panel>();panel.setPosition({18,18});panel.setSize({302,650});panel.setPadding(12);panel.setLayout(VerticalLayout{5});
     panel.add<TextLabel>("FACIAL STUDIO").setSize({276,28});auto& status=panel.add<TextLabel>("Ready");status.setSize({276,28});
-    std::uint64_t serial=0;std::string error;bool paused=false,requesting=false;
+    panel.add<TextLabel>(bundledModel ? "Edrin Vale" : "Custom character").setSize({276,25});
+    std::uint64_t serial=0;std::string error;bool paused=false,requesting=false,waitingForInference=false;
     auto guard=[&](auto action){try{action();error.clear();}catch(const std::exception& e){error=e.what();}};
     auto button=[&](const char* label,auto action){auto& b=panel.add<Button>(label);b.setSize({276,32});b.onClick([&,action]{guard(action);});};
     auto cancel=[&]{http.cancel();stream.cancel();demo.stop();requesting=false;paused=false;};
@@ -49,12 +57,29 @@ int main(int argc,char** argv){try{
     slider("Speech speed",.5,2,1,[&](float v){demo.rate=v;if(demo.voice)demo.audio.setVoicePlaybackRate(demo.voice,v);});
     slider("Jaw strength",0,2,1,[&](float v){demo.mapping(v);});slider("Smile",0,1,0,[&](float v){demo.expressions(v,demo.blink);});slider("Blink",0,1,0,[&](float v){demo.expressions(demo.smile,v);});
     slider("Preview position",0,float(demo.clip->duration()),0,[&](float v){cancel();demo.previewAt(v);});
-    auto startLive=[&](bool infer){cancel();stream.expect(++serial);demo.audio.backend().suspend(false);demo.audio.backend().activate();const auto url=bridge+(infer?"/infer":"/replay")+"?utterance="+std::to_string(serial);http.start(std::wstring(url.begin(),url.end()),infer?read(wavPath):std::vector<std::byte>{});requesting=true;};
+    auto startLive=[&](bool infer) {
+        cancel();
+        stream.expect(++serial);
+        demo.audio.backend().suspend(false);
+        demo.audio.backend().activate();
+        const auto url = bridge + (infer ? "/infer" : "/replay") + "?utterance=" + std::to_string(serial);
+        http.start(std::wstring(url.begin(), url.end()), infer ? read(wavPath) : std::vector<std::byte>{},
+                   infer && bridge == "http://127.0.0.1:8766");
+        waitingForInference = infer;
+        requesting = true;
+    };
     button("Stream fixture",[&]{startLive(false);});button("Run NVIDIA inference",[&]{startLive(true);});
     panel.add<TextLabel>("Fixture: Windows speech visemes").setSize({276,25});
     auto& mappingPanel=host.gui().root().add<Panel>();mappingPanel.setPosition({880,18});mappingPanel.setSize({302,240});mappingPanel.setPadding(12);mappingPanel.setLayout(VerticalLayout{5});
     mappingPanel.add<TextLabel>("FACE CHANNEL MAPPING").setSize({276,28});
-    mappingPanel.add<TextLabel>("Character morph target").setSize({276,23});auto& targetField=mappingPanel.add<TextInput>();targetField.setSize({276,32});targetField.setText("jawOpen");targetField.setAccessibleName("Character morph target");
+    mappingPanel.add<TextLabel>("Character morph target").setSize({276,23});auto& targetField=mappingPanel.add<TextInput>();targetField.setSize({276,32});
+    const auto& morphs = demo.character->mesh->morphTargets;
+    const auto exactJaw = std::find_if(morphs.begin(), morphs.end(), [](const auto& morph) { return morph.name == "jawOpen"; });
+    const auto jaw = exactJaw != morphs.end() ? exactJaw : std::find_if(morphs.begin(), morphs.end(), [](const auto& morph) {
+        return morph.name.ends_with("/jawOpen");
+    });
+    targetField.setText(jaw != morphs.end() ? jaw->name : "jawOpen");
+    targetField.setAccessibleName("Character morph target");
     mappingPanel.add<TextLabel>("Animation source channel").setSize({276,23});auto& sourceField=mappingPanel.add<TextInput>();sourceField.setSize({276,32});sourceField.setText("jawOpen");sourceField.setAccessibleName("Animation source channel");
     auto& applyMapping=mappingPanel.add<Button>("Apply mapping");applyMapping.setSize({276,32});applyMapping.onClick([&]{guard([&]{demo.mapChannel(targetField.text(),sourceField.text(),1);});});
     host.setEventHandler([&](const DesktopEvent& e){if(e.type==DesktopEventType::Control&&e.down&&e.control==DesktopControl::Escape){host.requestClose();return true;}if(e.type==DesktopEventType::FocusChanged){demo.suspend(!e.focused||paused);}return false;});
@@ -62,18 +87,37 @@ int main(int argc,char** argv){try{
         for(int n=0;n<8;++n){auto line=http.front();if(line.empty())break;try{if(!stream.receive(line))break;http.pop();}catch(const std::exception& e){error=e.what();http.cancel();stream.cancel();requesting=false;break;}}
         if(!http.error().empty()){error=http.error();http.cancel();stream.cancel();requesting=false;}
         if(requesting&&http.done()){requesting=false;if(!stream.ended()){error="Bridge closed before header or end";http.cancel();stream.cancel();}}
-        demo.update(f.presentation.delta);status.setText(error.empty()?"Speech: "+std::to_string(demo.sourceTime).substr(0,4)+" s":error);
+        if (demo.voice) waitingForInference = false;
+        demo.update(f.presentation.delta);
+        if (!error.empty()) status.setText(error);
+        else if (requesting && waitingForInference) status.setText("Waiting for Audio2Face...");
+        else status.setText("Speech: " + std::to_string(demo.sourceTime).substr(0,4) + " s");
     };
     if(evidence.empty()){const auto result=host.run(callbacks);host.setEventHandler({});http.cancel();return result;}
     std::filesystem::create_directories(evidence);const auto deadline=host.nowSeconds()+90;
     auto step=[&]{if(host.nowSeconds()>deadline)throw std::runtime_error("Facial smoke timed out");if(!host.step(callbacks))throw std::runtime_error("Host closed during smoke");if(!error.empty())throw std::runtime_error(error);if(!host.diagnostics().error.empty())throw std::runtime_error(host.diagnostics().error);};
     while(host.diagnostics().presentedFrames<5)step();
     auto capture=[&](const char* name){host.captureFrame(evidence/name);while(host.capturePending())step();if(!host.captureError().empty())throw std::runtime_error(host.captureError());};
+    const auto neutralJaw = demo.morphWeight("jawOpen");
     demo.character->animation().pause();demo.previewAt(0);step();capture("neutral.ppm");demo.previewAt(.5);demo.expressions(.8f,0);step();capture("expression.ppm");const auto expressionPixels=changedPixels(evidence/"neutral.ppm",evidence/"expression.ppm");if(expressionPixels<30)throw std::runtime_error("Facial expression did not change rendered pixels");demo.expressions(0,0);
-    if(smokeLive)startLive(smokeInference);else demo.play();double maxJaw=0;while(demo.sourceTime<1){step();maxJaw=std::max(maxJaw,double(demo.character->morphWeight(0)));}
+    if(smokeLive)startLive(smokeInference);else demo.play();
+    double maxJaw=0, maxTeethJaw=0, maxTongue=0;
+    const bool detailedMouth = std::any_of(morphs.begin(), morphs.end(), [](const auto& morph) {
+        return morph.name == "LowerTeeth/jawOpen";
+    });
+    auto sampleMouth = [&] {
+        maxJaw=std::max(maxJaw,double(demo.morphWeight("jawOpen")));
+        maxTeethJaw=std::max(maxTeethJaw,double(demo.morphWeight("LowerTeeth/jawOpen")));
+        maxTongue=std::max(maxTongue,double(demo.morphWeight("tongueDown")));
+    };
+    while(demo.sourceTime<1){step();sampleMouth();}
     capture("speaking.ppm");demo.suspend(true);const auto frozen=demo.snapshot().sourceSeconds;const auto end=host.nowSeconds()+.15;while(host.nowSeconds()<end)step();if(std::abs(demo.snapshot().sourceSeconds-frozen)>.001)throw std::runtime_error("Suspended audio cursor advanced");demo.suspend(false);
-    demo.audio.setVoicePlaybackRate(demo.voice,1.5f);while(demo.sourceTime<1.6)step();if(maxJaw<.1)throw std::runtime_error("No facial speech motion");cancel();step();if(demo.character->morphWeight(0)!=0)throw std::runtime_error("Stop did not restore neutral face");
-    if(smokeLive){startLive(smokeInference);while(!stream.ended()||demo.voice)step();if(demo.character->morphWeight(0)!=0)throw std::runtime_error("Completed live speech retained facial pose");}
-    std::ofstream report(evidence/"report.json");report<<"{\"passed\":true,\"live\":"<<(smokeLive?"true":"false")<<",\"inference\":"<<(smokeInference?"true":"false")<<",\"expressionPixels\":"<<expressionPixels<<",\"maxJaw\":"<<maxJaw<<",\"vertices\":"<<demo.character->mesh->vertices.size()<<",\"peakMorphMs\":"<<demo.peakMorphMs<<",\"renderer\":"<<host.diagnostics().renderState<<"}";
+    demo.audio.setVoicePlaybackRate(demo.voice,1.5f);while(demo.sourceTime<1.6)step();if(maxJaw-neutralJaw<.1)throw std::runtime_error("No facial speech motion");cancel();step();if(demo.morphWeight("jawOpen")!=neutralJaw)throw std::runtime_error("Stop did not restore neutral face");
+    if(smokeLive){startLive(smokeInference);while(!stream.ended()||demo.voice){step();sampleMouth();}if(demo.morphWeight("jawOpen")!=neutralJaw)throw std::runtime_error("Completed live speech retained facial pose");}
+    if(smokeInference && detailedMouth && (maxTeethJaw <= .01 || maxTongue <= .01))
+        throw std::runtime_error("Real inference did not animate the teeth and tongue");
+    if(detailedMouth && (demo.morphWeight("LowerTeeth/jawOpen") != 0 || demo.morphWeight("tongueDown") != 0))
+        throw std::runtime_error("Completed speech retained a mouth-part pose");
+    std::ofstream report(evidence/"report.json");report<<"{\"passed\":true,\"character\":\""<<(bundledModel?"Edrin Vale":"Custom character")<<"\",\"live\":"<<(smokeLive?"true":"false")<<",\"inference\":"<<(smokeInference?"true":"false")<<",\"expressionPixels\":"<<expressionPixels<<",\"maxJaw\":"<<maxJaw<<",\"maxTeethJaw\":"<<maxTeethJaw<<",\"maxTongue\":"<<maxTongue<<",\"vertices\":"<<demo.character->mesh->vertices.size()<<",\"peakMorphMs\":"<<demo.peakMorphMs<<",\"renderer\":"<<host.diagnostics().renderState<<"}";
     host.setEventHandler({});http.cancel();host.application().shutdown();std::cout<<"Facial studio smoke passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

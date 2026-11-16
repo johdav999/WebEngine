@@ -44,7 +44,7 @@ inline void apply(const Json& entry,Material& m,std::vector<std::string>& warnin
     const auto shader=entry.at("shader").text();
     check(shader=="pbr"||shader=="unlit"||shader=="clearcoat"||shader=="glass"||shader=="subsurface"||shader=="foliage"||shader=="cloth"||shader=="hair"||shader=="water","unknown material shader");
     if(auto* name=entry.find("name")){check(name->text().size()<=4096,"material name too long");m.name=std::string(name->text());}
-    m.shader=shader=="unlit"?MaterialShader::Unlit:shader=="water"?MaterialShader::Water:MaterialShader::Pbr;
+    m.shader=shader=="unlit"?MaterialShader::Unlit:shader=="water"?MaterialShader::Water:shader=="hair"?MaterialShader::Hair:MaterialShader::Pbr;
     if(auto* mode=entry.find("alphaMode")){const auto value=mode->text();check(value=="opaque"||value=="mask"||value=="blend"||value=="additive","unknown alpha mode");m.alphaMode=value=="opaque"?AlphaMode::Opaque:value=="mask"?AlphaMode::Mask:value=="blend"?AlphaMode::Blend:AlphaMode::Additive;}
     if(auto* cutoff=entry.find("alphaCutoff"))m.alphaCutoff=ranged(*cutoff,0,1);
     if(auto* sided=entry.find("doubleSided")){check(sided->type==Json::Type::Boolean,"doubleSided must be Boolean");m.doubleSided=sided->boolean;}
@@ -54,7 +54,6 @@ inline void apply(const Json& entry,Material& m,std::vector<std::string>& warnin
     if(shader=="glass")a.transmission=1;
     if(shader=="subsurface"||shader=="foliage")a.subsurface=1;
     if(shader=="cloth")a.sheen=1;
-    if(shader=="hair")a.anisotropy=.8f;
     if(const auto* p=entry.find("parameters")){
         check(p->type==Json::Type::Object,"parameters must be an object");
         struct Scalar{const char* key;float* target;double low,high;};

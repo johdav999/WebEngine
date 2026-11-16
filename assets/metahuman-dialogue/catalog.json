@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "model": "NVIDIA Audio2Face-3D NIM 2.0 / Mark v2.3 (local pipeline)",
+  "lines": [
+    {
+      "id": "welcome",
+      "locale": "en-us",
+      "take": 1,
+      "text": "Welcome to Web Engine. My face follows the sound of my voice. I can smile, pause, and start again.",
+      "sourceSha256": "2f6cc4b2ad300e5063b8e132d6f454280a78196ee277963305e163f9e846a664",
+      "audioSha256": "737aab0c0d74a67ed5f0ec0ea1d23a567f6056548d76be9e2fef6107084b1457",
+      "clipSha256": "11e8c6833a0a6cc8cc5eed16ebbffdf4b9169a5b8c58b1c7246bae9de2803786",
+      "emotionTimeline": [
+        {"time": 0.8, "preset": "Skepticism", "intensity": 0.6},
+        {"time": 2.1, "preset": "Surprise", "intensity": 0.75},
+        {"time": 5.4, "preset": "Tension", "intensity": 0.45},
+        {"time": 9.4, "preset": "Neutral", "intensity": 0}
+      ]
+    },
+    {
+      "id": "follow-up",
+      "locale": "en-us",
+      "take": 1,
+      "text": "Here is another line. Notice how my face follows the words.",
+      "sourceSha256": "c72c0845376c94dbb56e8bd62fd5d70914b7b255727ee392bb0ea45a98ed7c2e",
+      "audioSha256": "538ad64e011058e4a7ecf98c9f8964e7e1200af67fa1e63048b4747c5127bf98",
+      "clipSha256": "f28e870a6d2a6327f9d88158a656629dc9820424f2c52e29c24d0710e4a75ed1",
+      "emotionTimeline": [
+        {"time": 1, "preset": "Surprise", "intensity": 0.7},
+        {"time": 3.1, "preset": "Skepticism", "intensity": 0.58},
+        {"time": 4.7, "preset": "Neutral", "intensity": 0}
+      ]
+    }
+  ]
+}

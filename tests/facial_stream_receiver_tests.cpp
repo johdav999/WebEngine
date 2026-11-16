@@ -113,5 +113,49 @@ int main(){try{
     stream.cancel();
     check(near(0,0) && demo.face->mapping()->morphs()[0].channel == "JawOpen",
           "Cancellation retained the live pose or lost an explicit mapping");
+
+    auto imported = std::make_shared<Mesh>(*demo.character->mesh);
+    for (auto& target : imported->morphTargets) target.name = "Character/" + target.name;
+    demo.replaceModel(imported);
+    stream.expect(5);
+    check(stream.receive(R"({"type":"begin","utterance":5,"channels":["JawOpen","MouthPucker","MouthSmileLeft","EyeBlinkLeft"],"sampleRate":16000,"channelsAudio":1})"),
+          "Imported character could not bind NVIDIA channels");
+    check(stream.receive(R"({"type":"frames","utterance":5,"frames":[{"time":0,"weights":[0.8,0.3,0.2,0.1]}]})"),
+          "Imported character frame rejected");
+    demo.update(0);
+    check(near(0,.4f) && near(1,.3f) && near(2,.2f) && near(3,.1f),
+          "Imported GLB node prefixes prevented automatic facial motion");
+    check(std::abs(demo.morphWeight("jawOpen") - .4f) < .001f,
+          "The jaw diagnostic did not resolve the imported target");
+    stream.cancel();
+    check(demo.face->mapping()->morphs()[0].channel == "jawOpen" && near(0,0),
+          "Ending inference did not restore the imported model's recording binding");
+
+    auto multipart = std::make_shared<Mesh>(*imported);
+    multipart->morphTargets[0].name = "EdrinVale/jawOpen";
+    for (const auto name : {"LowerTeeth/jawOpen", "Tongue/jawOpen", "EdrinVale/mouthClose", "MouthCavity/mouthClose"}) {
+        auto shape = multipart->morphTargets[0];
+        shape.name = name;
+        multipart->morphTargets.push_back(std::move(shape));
+    }
+    demo.replaceModel(multipart, true);
+    stream.expect(6);
+    check(stream.receive(R"({"type":"begin","utterance":6,"channels":["JawOpen","MouthClose"],"sampleRate":16000,"channelsAudio":1})"),
+          "Separate mouth meshes could not bind NVIDIA channels");
+    check(stream.receive(R"({"type":"frames","utterance":6,"frames":[{"time":0,"weights":[0.6,0.9]},{"time":0.1,"weights":[0,1]}]})"),
+          "Separate mouth meshes rejected NVIDIA frames");
+    device.snapshot = {AudioPlaybackState::Playing, 0, 0};
+    demo.update(0);
+    check(near(0,.3f) && near(4,.3f) && near(5,.3f),
+          "Face, teeth and tongue did not share the jaw channel and gain");
+    check(near(6,.3f) && near(7,.3f), "Excess lip or cavity closure exceeded the evaluated jaw opening");
+    check(std::abs(demo.morphWeight("jawOpen") - .3f) < .001f,
+          "Separate jaw targets made the jaw diagnostic disappear");
+    device.snapshot = {AudioPlaybackState::Playing, .1, 0};
+    demo.update(0);
+    check(near(6,0) && near(7,0), "MouthClose alone inverted neutral lips or cavity");
+    stream.cancel();
+    check(near(0,0) && near(4,0) && near(5,0) && near(6,0) && near(7,0),
+          "Stopping left a separate mouth piece animated");
     std::cout<<"facial_stream_receiver_tests passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
