@@ -16,6 +16,11 @@ bool sameChannelIgnoringCase(std::string_view a, std::string_view b) {
     return std::ranges::equal(a, b, {}, lowerAscii, lowerAscii);
 }
 
+std::string_view morphChannel(std::string_view target) {
+    const auto slash = target.rfind('/');
+    return slash == std::string_view::npos ? target : target.substr(slash + 1);
+}
+
 // Exact names take precedence. An ambiguous spelling needs an explicit mapping.
 std::string_view streamChannel(std::string_view name, std::span<const std::string> channels) {
     if (std::ranges::find(channels, name) != channels.end()) return name;
@@ -35,9 +40,16 @@ std::shared_ptr<const FacialRigMapping> makeMapping(
     std::vector<FacialMorphBinding> bindings;
     for(const auto& morph:mesh.morphTargets){
         const auto override=overrides.find(morph.name);
-        const auto source=override==overrides.end()?streamChannel(morph.name, channels):std::string_view(override->second.first);
+        // The GLB importer prefixes targets with the node name. Preserve that
+        // target identity and match the authored clip or live source separately.
+        const auto channel = morphChannel(morph.name);
+        auto source = streamChannel(morph.name, channels);
+        if (source == morph.name && std::ranges::find(channels, source) == channels.end()) {
+            source = streamChannel(channel, channels);
+        }
+        if (override != overrides.end()) source = override->second.first;
         const float scale=override==overrides.end()?1:override->second.second;
-        bindings.push_back({std::string(source),morph.name,(morph.name=="jawOpen"?gain:1)*scale});
+        bindings.push_back({std::string(source),morph.name,(sameChannelIgnoringCase(channel,"jawOpen")?gain:1)*scale});
     }
     return FacialRigMapping::create(std::move(bindings));
 }
@@ -110,29 +122,93 @@ Demo::Demo(Scene& scene,std::unique_ptr<AudioBackend> backend):audio(std::move(b
 Demo::~Demo(){audio.stopAll();}
 void Demo::load(std::shared_ptr<const SoundAsset> s,std::shared_ptr<const FacialAnimationClip> c){
     if(!s||!c||std::abs(s->duration()-c->duration())>.25)throw std::invalid_argument("Speech and facial clip durations must match within 250 ms");
-    stop();sound=std::move(s);clip=std::move(c);error.clear();
+    auto map = makeMapping(*character->mesh, jawGain, channelOverrides_, c->channels());
+    stop();
+    face->bind(character->id(), std::move(map));
+    face->setExpressions({makeExpression(smile, blink, c->channels())});
+    sound=std::move(s);clip=std::move(c);error.clear();
+}
+std::span<const std::string> Demo::sourceChannels() const {
+    if (live) return incoming.channels();
+    if (clip) return clip->channels();
+    return {};
 }
 void Demo::mapping(float gain){
-    auto map=makeMapping(*character->mesh,gain,channelOverrides_,incoming.channels());face->bind(character->id(),map);jawGain=gain;
+    auto map=makeMapping(*character->mesh,gain,channelOverrides_,sourceChannels());face->bind(character->id(),map);jawGain=gain;
     if(clip&&!live)face->play(clip);
 }
 void Demo::mapChannel(std::string target,std::string source,float scale){
     if(std::none_of(character->mesh->morphTargets.begin(),character->mesh->morphTargets.end(),[&](const auto& morph){return morph.name==target;}))throw std::invalid_argument("Unknown target morph");
     auto candidate=channelOverrides_;candidate.insert_or_assign(std::move(target),std::pair{std::move(source),scale});
-    auto map=makeMapping(*character->mesh,jawGain,candidate,incoming.channels());face->bind(character->id(),std::move(map));channelOverrides_=std::move(candidate);
+    auto map=makeMapping(*character->mesh,jawGain,candidate,sourceChannels());face->bind(character->id(),std::move(map));channelOverrides_=std::move(candidate);
     if(clip&&!live){face->play(clip);if(!voice)preview=true;if(!voice||snapshot().state==AudioPlaybackState::Playing)face->sample(sourceTime);}
+    constrainMouthClosure();
 }
-void Demo::replaceModel(std::shared_ptr<const Mesh> asset){
+void Demo::replaceModel(std::shared_ptr<const Mesh> asset, bool portrait){
     if(!asset||asset->morphTargets.empty())throw std::invalid_argument("Choose a model with named facial morph targets");
     asset->validateMorphTargets();if(asset->skeleton)asset->skeleton->validate();
-    auto candidateMapping=makeMapping(*asset,jawGain,channelOverrides_);
+    const auto bounds = asset->localBounds();
+    const Vec3 size = bounds.maximum - bounds.minimum;
+    const float extent = std::max({size.x, size.y, size.z});
+    if (!bounds.valid || !std::isfinite(extent) || extent <= .00001f) {
+        throw std::invalid_argument("The character has invalid mesh bounds");
+    }
+    const auto recordedChannels = clip ? std::span<const std::string>{clip->channels()} : std::span<const std::string>{};
+    auto candidateMapping=makeMapping(*asset,jawGain,channelOverrides_,recordedChannels);
     stop();character->mesh=std::move(asset);character->synchronizeSkeleton();face->bind(character->id(),std::move(candidateMapping));
+    mouthClosureTargets_.reset();
+    if (portrait) {
+        const auto& targets = character->mesh->morphTargets;
+        const auto jaw = std::ranges::find(targets, "EdrinVale/jawOpen", &MorphTarget::name);
+        if (jaw != targets.end()) {
+            std::vector<std::size_t> closure;
+            for (std::size_t i = 0; i < targets.size(); ++i) {
+                if (sameChannelIgnoringCase(morphChannel(targets[i].name), "mouthClose")) closure.push_back(i);
+            }
+            mouthClosureTargets_ = std::pair{std::size_t(jaw - targets.begin()), std::move(closure)};
+        }
+    }
     if(character->mesh->skeleton&&!character->mesh->skeleton->clips.empty())character->animation().play(0);
+
+    // The bundled full figure uses an upper-body portrait so the facial motion is visible.
+    // Imported alternatives use the complete mesh bounds.
+    Vec3 focus = (bounds.minimum + bounds.maximum) * .5f;
+    float viewHeight = extent * 1.35f;
+    if (portrait) {
+        focus.y = bounds.maximum.y - size.y * .09f;
+        viewHeight = size.y * .30f;
+    }
+    constexpr float verticalFov = pi / 4;
+    const float distance = viewHeight / (2 * std::tan(verticalFov * .5f));
+    camera->setPerspective(verticalFov, extent * .01f, extent * 10.f);
+    camera->transform.position = {focus.x, focus.y, bounds.maximum.z + distance};
+    camera->lookAt(focus);
+}
+float Demo::morphWeight(std::string_view target) const {
+    const auto& morphs = character->mesh->morphTargets;
+    const auto shape = std::ranges::find(morphs, target, &MorphTarget::name);
+    if (shape != morphs.end()) return character->morphWeight(static_cast<std::size_t>(shape - morphs.begin()));
+    float weight = 0.0f;
+    for (std::size_t i = 0; i < morphs.size(); ++i) {
+        if (!sameChannelIgnoringCase(morphChannel(morphs[i].name), target)) continue;
+        weight = std::max(weight, character->morphWeight(i));
+    }
+    return weight;
+}
+void Demo::constrainMouthClosure() {
+    if (!mouthClosureTargets_) return;
+    const auto& [jaw, closure] = *mouthClosureTargets_;
+    // Edrin's corrective shape cancels jaw-driven lip separation. Limit it to
+    // the evaluated jaw weight so excess closure cannot turn the lips inside out.
+    for (const auto close : closure) {
+        character->setMorphWeight(close, std::min(character->morphWeight(close), character->morphWeight(jaw)));
+    }
 }
 void Demo::expressions(float s,float b){
     if(!std::isfinite(s)||!std::isfinite(b)||s<0||s>1||b<0||b>1)throw std::invalid_argument("Expression values must be 0..1");
-    face->setExpressions({makeExpression(s,b,incoming.channels())});smile=s;blink=b;
+    face->setExpressions({makeExpression(s,b,sourceChannels())});smile=s;blink=b;
     if(!voice&&clip){preview=true;face->play(clip);face->sample(sourceTime);}
+    constrainMouthClosure();
 }
 void Demo::play(double offset,bool activate){
     if(!sound||!clip)throw std::runtime_error("Load matching speech and facial curves first");
@@ -145,13 +221,13 @@ void Demo::clearSpeech() {
     incoming.cancel();
     face->stop();
     if (std::exchange(live, false)) {
-        face->bind(character->id(), makeMapping(*character->mesh, jawGain, channelOverrides_));
-        face->setExpressions({makeExpression(smile, blink, {})});
+        face->bind(character->id(), makeMapping(*character->mesh, jawGain, channelOverrides_, sourceChannels()));
+        face->setExpressions({makeExpression(smile, blink, sourceChannels())});
     }
 }
 void Demo::stop(){audio.stopAll();clearSpeech();preview=false;suspended=false;sourceTime=0;}
 void Demo::suspend(bool value){audio.backend().suspend(value);if(!value)audio.backend().activate();suspended=value;}
-void Demo::previewAt(double seconds){if(!clip)return;stop();preview=true;sourceTime=seconds;face->play(clip);face->sample(seconds);}
+void Demo::previewAt(double seconds){if(!clip)return;stop();preview=true;sourceTime=seconds;face->play(clip);face->sample(seconds);constrainMouthClosure();}
 void Demo::update(double delta){
     const auto snapshot=audio.playbackSnapshot(voice);
     if(voice){sourceTime=snapshot.sourceSeconds;
@@ -161,6 +237,7 @@ void Demo::update(double delta){
             else face->sample(sourceTime);
         }
     }else if(preview)face->sample(sourceTime);
+    constrainMouthClosure();
     audio.update(delta,&scene_);
     const auto started=std::chrono::steady_clock::now();(void)character->morphPose();
     peakMorphMs=std::max(peakMorphMs,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count());

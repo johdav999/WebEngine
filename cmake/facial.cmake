@@ -1,5 +1,10 @@
 # Shared portable facial playback, with thin platform demonstration hosts.
 get_filename_component(_facial_engine_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+set(_facial_assets
+  "${_facial_engine_root}/assets/facial-demo/EdrinVale.face.glb"
+  "${_facial_engine_root}/assets/facial-demo/welcome.face.json"
+  "${_facial_engine_root}/assets/facial-demo/welcome.pcm"
+  "${_facial_engine_root}/assets/facial-demo/welcome.wav")
 if(EMSCRIPTEN)
   foreach(_test facial_animation facial_stream facial_stream_receiver)
     add_executable(${_test}_wasm_tests EXCLUDE_FROM_ALL tests/${_test}_tests.cpp)
@@ -20,11 +25,15 @@ if(EMSCRIPTEN)
     -sENVIRONMENT=web -sEXIT_RUNTIME=0 -sFILESYSTEM=0
     "-sEXPORTED_FUNCTIONS=['_main','_malloc','_free']" "-sEXPORTED_RUNTIME_METHODS=['HEAPU8']")
   set_target_properties(webengine_facial PROPERTIES SUFFIX ".js" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/facial-site")
-  add_custom_command(TARGET webengine_facial POST_BUILD
+  add_custom_target(webengine_facial_assets
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/facial-site/assets/facial-demo"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_facial_engine_root}/web/facial.html" "${CMAKE_CURRENT_BINARY_DIR}/facial-site/index.html"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_facial_engine_root}/web/facial.js" "${CMAKE_CURRENT_BINARY_DIR}/facial-site/facial.js"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_facial_engine_root}/web/audio-system.js" "${CMAKE_CURRENT_BINARY_DIR}/facial-site/audio-system.js"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${_facial_engine_root}/assets/facial-demo" "${CMAKE_CURRENT_BINARY_DIR}/facial-site/assets/facial-demo")
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_facial_assets} "${CMAKE_CURRENT_BINARY_DIR}/facial-site/assets/facial-demo"
+    DEPENDS ${_facial_assets}
+    VERBATIM)
+  add_dependencies(webengine_facial webengine_facial_assets)
 elseif(BUILD_TESTING)
   foreach(_test facial_animation facial_stream facial_stream_receiver)
     add_executable(${_test}_tests tests/${_test}_tests.cpp)
@@ -38,6 +47,10 @@ if(TARGET WebEngine::Desktop)
   target_link_libraries(webengine_facial_windows PRIVATE WebEngine::Desktop winhttp)
   target_compile_options(webengine_facial_windows PRIVATE /W4 /utf-8)
   add_dependencies(webengine_facial_windows webengine_windows)
-  add_custom_command(TARGET webengine_facial_windows POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${_facial_engine_root}/assets/facial-demo" "$<TARGET_FILE_DIR:webengine_facial_windows>/assets/facial-demo")
+  add_custom_target(webengine_facial_windows_assets
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:webengine_facial_windows>/assets/facial-demo"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_facial_assets} "$<TARGET_FILE_DIR:webengine_facial_windows>/assets/facial-demo"
+    DEPENDS ${_facial_assets}
+    VERBATIM)
+  add_dependencies(webengine_facial_windows webengine_facial_windows_assets)
 endif()

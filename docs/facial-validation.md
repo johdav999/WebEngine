@@ -136,3 +136,77 @@ after a stream. The standalone NVIDIA service loaded the cached Mark v2.3
 TensorRT engine and completed a real inference request after a container
 restart. Reports are in `build/evidence/facial/nvidia-local/` under
 `*automatic*`.
+
+## Studio startup after Windows sign-in — 2026-11-16
+
+Installed the **WebEngine Facial Studio** task for the current interactive
+Windows user and verified its enabled logon trigger. The task served both
+loopback ports and reported its managed studio response on port 8129. Stopping
+the NVIDIA container before browser inference caused the helper to start it.
+Chrome WebGPU and WebGL2 received 291 real frames and completed the bundled
+utterance. The native D3D12 and Dawn checks started with both the helper and
+container stopped. The native inference path relaunched the task, waited for
+the bridge, and rendered live inference.
+
+The 12 converter/bridge tests and four gRPC tests passed. A simulated
+Docker-unavailable test exercised detached Docker Desktop startup and the
+subsequent local container start. A physical reboot and a real Docker Desktop
+shutdown were not performed while other containers were operating.
+See `build/evidence/facial/nvidia-local/*cold-start*` and
+`build/facial-studio-local/studio.log`.
+
+## Edrin Vale default character — 2026-11-16
+
+The Edrin Vale studio copy was rebuilt byte-for-byte and the browser and Windows
+builds staged the same GLB. Native CTest passed the GLB importer, facial animation,
+stream and stream receiver suites. The Wasm receiver suite also passed. The
+receiver checks that the qualified jaw target is matched and resets after stop.
+
+- Chrome WebGPU and WebGL2 each ran real NVIDIA inference through the studio
+  button using the bundled 24 kHz speech. The local RTX 5060 Ti pipeline returned
+  291 frames, 68 channels and 9.70 seconds of audio in each run. The studio mapped
+  the jaw automatically, visibly changed mouth pixels and returned to neutral.
+- Windows direct D3D12 and Dawn each passed `--inference-smoke` with the Edrin Vale
+  asset. The test uses the button's request path and checks jaw motion,
+  interruption, restart and completion. Both renderers reported 9,058 vertices.
+- The WebGPU studio smoke passed recorded audio controls, expression preview,
+  explicit mapping, and streamed HTTP fixture cancellation, restart and drain.
+
+Reports and captures are under `build/evidence/facial/nvidia-local/` in the
+`*-edrin-*`, `windows-*-edrin/` and `browser-edrin-fixture/` outputs.
+
+## Blender mouth rebuild — 2026-11-16
+
+The Blender authoring pipeline produced five separate meshes and 35 morph
+targets across the character, oral cavity, lower teeth and tongue. Upper teeth
+are rigid. The editable source is `assets/facial-demo/EdrinVale.face.blend`.
+Blender geometry checks measured zero separation at the paired lip seam
+vertices in neutral and with full jaw opening plus full mouth closure.
+Front and angled open/closed renders were inspected. The tongue and teeth
+are visible in the open-mouth views. Evidence is in `build/edrin-mouth/`.
+
+The native and Wasm receiver regressions passed with channel broadcasting to
+separate mouth meshes, common jaw gain, bounded closing weights and neutral
+reset. The closure constraint belongs to the Edrin example.
+
+Windows D3D12 and Dawn both passed real local NVIDIA `--inference-smoke` runs.
+Each verified rendered expression changes, jaw movement, audio suspension,
+interruption, restart, completion and neutral reset of the mouth parts. D3D12
+observed lower-teeth jaw weight 0.362231 and tongue-down weight 0.482202.
+Dawn observed 0.358716 and 0.481776 respectively. Both imported 11,912 vertices.
+Reports and screenshots are under
+`build/evidence/facial/nvidia-local/windows-*-edrin-mouth/`.
+
+Browser Chromium 156 passed real inference on WebGPU and WebGL2 using the
+studio button and bundled 24 kHz WAV. Each returned 291 frames and 68 channels
+over 9.70 seconds. Applied lower-teeth jaw weight peaked at 0.361576 and
+tongue-down weight at 0.483770. The tests checked that closing weights stayed
+within jaw opening and that mouth parts reset on completion. A separate
+authored full-jaw/full-closure clip loaded through the recording UI verified
+closed lips in the studio preview. Rendered speaking and closure views were
+inspected. Reports and images are in `*-edrin-mouth-inference.*` and
+`*-edrin-mouth-closure-preview.png` in the same evidence directory.
+
+The delivered GLB SHA-256 is
+`6DBF2B4318853824C2167C2B4F1ACFD90D716EC809B4E574DC47C9B1B5981D9E`.
+Both staged studio assets matched this hash.

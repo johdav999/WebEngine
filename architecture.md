@@ -2,6 +2,130 @@
 
 ## Purpose and scope
 
+### Optional MetaHuman head import and presentation (2026-11-16)
+
+`engine_metahuman` / `WebEngine::MetaHuman` layers above engine_core and engine_hair and privately
+links pinned standalone OpenRigLogic. Core has no Epic/NVIDIA dependency. Immutable
+selected-LOD DNA assets retain rig definitions and neutral meshes. Per-character
+instances own evaluation scratch, preserve source skin influences, and publish
+complete CPU-deformed Mesh/MorphPose resources through ordinary mesh components.
+This path does not extend the core GPU skeleton palette or introduce another
+renderer. Head packages contain explicit materials, source-control mappings and
+optional hair cards and source groom strands with topology-specific surface-root bindings. Hair
+deforms after facial morphing/skinning; no second skinning pass is applied.
+
+The caller-owned `FacialPerformance` composer combines audio-sampled controls,
+masked expressions, calibrated gaze and explicitly owned blink channels. The host
+supplies presentation time; render collection, culling and LOD never advance it.
+Components retain shared instance resources rather than host/scene callbacks.
+Head/frame replacement prepares a complete candidate before publication; failed
+loads preserve published state. Validated canonical controls matching the last
+completed evaluation reuse DNA/card poses. Optional strand dynamics advance only
+from an explicitly supplied delta, even when facial controls are unchanged;
+settled zero-force solvers reuse their pose. Each instance owns its caches and
+particle state; part order is DNA, cards, then strands. Head frames and dynamic
+strand poses have independent publication revisions. Live components have no
+generic archive codec.
+
+`engine_hair` / `WebEngine::Hair` is independently optional above engine_core.
+`hair_strands.hpp/.cpp` owns immutable bounded WEHS0001 curve assets, deterministic
+source-order density selection, arc-length point reduction, and capped tapered
+tube Mesh generation with transported frames and strand-aligned tangents.
+HairStrandBinding retains one neutral attachment frame per selected curve and
+exact surface topology; deformation computes one rigid transform per root and
+returns a complete immutable MorphPose without rebuilding topology. Assets and
+bindings share safely across independent instance poses. `hair_dynamics.hpp/.cpp`
+adds caller-owned fixed-step particles, pinned moving roots, damping, shape/length
+constraints and explicit sphere/capsule contacts. Bounded substeps drop excess
+whole catch-up steps and report them; no camera or renderer state advances the
+solver. It publishes ordinary Mesh/MorphPose streams on all four backends.
+Enable WEBENGINE_BUILD_HAIR directly or transitively through MetaHuman.
+
+Core `MaterialShader::Hair` selects portable fiber reflection/transmission lobes
+and a bounded multiple-scattering approximation in the existing WebGPU, WebGL2,
+Dawn and D3D12 material paths. It has no Unreal shader/runtime dependency or
+separate renderer owner. Scene archive version 43 persists Hair materials and
+instance overrides; older versions retain their previous shader range. Dedicated
+hair visibility, deep-opacity shadows and temporal filtering are not supplied.
+
+`WebEngine::MetaHuman` also validates versioned baked speech catalogs and
+loads matching immutable `SoundAsset` and `FacialAnimationClip` pairs from
+caller-provided bytes. A catalog keys each take by line ID, locale and take
+number and binds the pair by SHA-256. Offline `tools/audio2face/bake_dialogue.py`
+publishes the catalog and returned Audio2Face WAV/curve pairs together.
+`examples/metahuman_*` owns line selection, file/network loading, playback
+and bounded live transport. Both hosts default to staged
+`assets/metahuman/GavinStrands.wemh` and the welcome take, falling back to the
+first catalog entry when that take is absent.
+The selected voice's source cursor samples facial curves before composition
+and RigLogic. Studio measures playback PCM in 10 ms bins and fades speech-driven
+jaw, mouth and tongue toward rest during near-silence. It builds the activity
+track when loading baked dialogue and extends it only for accepted live PCM.
+The fade runs before the separate expression layers on both hosts. Both Studio hosts use the same application-owned emotion preset
+table and intensity through the existing additive facial expression layer.
+The portable dialogue library validates optional per-take emotion keys and
+samples eased preset weights from audio source seconds. It also encodes
+editable timeline files bound to the take's identity and audio digest. Studio
+owns current-line edits and file I/O, and applies the sampled weights in the
+same facial composition pass as the baked speech.
+During an active voice, preset lip weights are reduced and the preset jaw
+weight is zero. Preset selection changes the facial layer without changing the
+voice or its timing. The separate live inference action uses the facial studio's
+original welcome WAV by default. Playback and inference remain user-triggered.
+The optional Studio full-character view combines Edrin's staged FBX mesh and
+authored gesture clip with the fitted Gavin or Ada LOD 0 package. Each
+preset owns a measured neutral neck anchor. The shared Studio
+owns both scene actors and samples the final body skin palette during its
+presentation callback after simulation and facial evaluation. It reconstructs the
+animated HeadSocket joint for the head actor and uses the Chest palette entry
+for the fitted lower neck. The Studio-owned skin draw trims hidden shoulder
+triangles while retaining the DNA vertex order. It fits the base to the rolled,
+chest-weighted FBX collar, then blends to the evaluated jaw and upper neck.
+Tangent frames follow the same deformation. The fitted stream is published
+before draw collection and cached by facial pose and relative chest transform.
+Portrait framing uses the complete head mesh. Body playback uses the scene
+animation clock. Baked lip sync samples the separate audio source cursor.
+Both hosts stage the same FBX.
+
+`tools/metahuman/` owns offline package preparation, explicit Unreal
+exports and card/strand-root projection. Its isolated Unreal editor plugin reads
+original groom render curves, excluding guides; preparation converts source
+centimetres/diameters to head-local metres/radii and binds the selected DNA LOD.
+Offline adaptive simplification spends more samples on curved fibers, allowing
+denser source coverage within the generated-vertex/upload budget. The CMake cache
+path WEBENGINE_METAHUMAN_DEFAULT_HEAD explicitly stages the prepared package for
+both hosts without implicit export or downloads. The optional
+WEBENGINE_METAHUMAN_ADA_HEAD stages Ada alongside Gavin. Browser head/fixture/empty query
+overrides and native --head remain host-owned loading policy.
+MetaHuman packages subset full-source WESB0001 root bindings using the geometry's
+selectedCurveIndices. Aggregate package limits are 8,388,608 source strand points,
+2,000,000 generated vertices and 12,000,000 indices across at most 16 strand parts.
+`tools/audio2face/` optionally sends timecoded
+preferred emotions to the external NVIDIA service. Neither provider introduces
+IO, process startup or a second simulation clock into the portable library.
+The Windows-only `tools/audio2face/local_studio.py` helper can host either studio
+on explicit loopback site/bridge ports. It advertises the paired bridge origin
+on static responses. MetaHuman Studio reads it when fetching the default WAV
+and keeps explicit user overrides. A valid, authorized inference upload
+starts the existing local Docker/NVIDIA service on demand; engine code never
+starts Docker. Managed listeners reserve their Windows ports exclusively.
+Bridge error responses preserve the same exact-origin policy as successful
+streams so browser clients can display service failures.
+Package material decoding exposes existing normal strength, cavity/AO, specular,
+colored subsurface, clearcoat and alpha-cutoff parameters. Source-derived portrait
+texture preparation stays offline; the sample owns its softbox environment,
+key/fill/rim lighting, framing, requested 2x resolution scale and 4x MSAA policy.
+Resolution/capability limits still govern the effective render targets. Core
+frame/asset ownership is unchanged. Inter-strand/continuous triangle collision,
+full Unreal groom lighting, dynamic wrinkle-material application and automatic
+head following remain future work. CPU preparation, particle solving and active
+pose upload require measured budgets; supersampling/MSAA reduce but do not
+eliminate subpixel strand aliasing. See [strands](docs/hair-strands.md),
+[dynamics](docs/hair-dynamics.md), [fiber shading](docs/hair-shading.md),
+[head import](docs/metahuman.md),
+[facial composition](docs/facial-performance.md), [plan](docs/metahuman-plan.md)
+and [validation](docs/metahuman-validation.md).
+
 ### Facial animation and speech presentation (2026-11-15)
 
 `engine_core` now owns immutable `FacialAnimationClip` assets, explicit
@@ -28,9 +152,20 @@ rendering, with no gameplay or root-motion clock changes.
 `tools/audio2face/` owns optional NVIDIA conversion, authenticated gRPC inference
 and the loopback HTTP bridge. NVIDIA model/runtime dependencies remain external.
 `examples/facial_*` owns the demonstration character, UI, utterance orchestration
-and browser/WinHTTP transport adapters. Worker/network callbacks never hold scene
+and browser/WinHTTP transport adapters. Both studios stage the same prepared
+Edrin Vale GLB and map imported node-qualified morph names in the shared sample.
+The Edrin sample also constrains its authored lip-closing corrective by jaw
+opening after facial sampling. This character-specific constraint belongs to
+the example, while the portable facial evaluator keeps generic additive curves.
+The browser host gates playback until the bundled character and speech load.
+Worker/network callbacks never hold scene
 references. The shared demo exercises prerecorded and streamed PCM playback;
 bundled Windows speech/viseme assets are explicitly not NVIDIA inference output.
+The optional Windows sign-in task runs the local studio file server and bridge.
+An authorized inference request starts Docker Desktop and the existing local
+NVIDIA pipeline as needed. The Windows example can trigger the same task if its
+default bridge is unavailable. Startup, credentials and process ownership remain
+in the example host and tools.
 See [facial contracts](docs/facial-animation.md),
 [audio contracts](docs/audio.md), [provider tooling](docs/audio2face.md) and
 [studio and validation](docs/facial-studio.md).
@@ -958,6 +1093,8 @@ transport is introduced. See [replay contracts](docs/replay-recording.md).
 | `engine_audio_browser` | Emscripten-only Web Audio device adapter; publicly depends on `engine_core`. |
 | `webengine` | Browser executable: application/demo entry point, renderer facade, WebGPU and WebGL 2 backends, GUI rendering and demos; links the libraries above. |
 | Native test executables | Exercise portable systems without a renderer; still the default native configuration. |
+| `engine_hair` / `WebEngine::Hair` | Optional portable immutable strand assets, bounded tube geometry, surface-root MorphPose attachment and caller-owned fixed-step particle dynamics above engine_core. No Unreal, renderer or platform dependency. |
+| `engine_metahuman` / `WebEngine::MetaHuman` | Optional prepared DNA/material/card/strand packages and per-instance facial evaluation above engine_core/engine_hair; privately links pinned OpenRigLogic. Studios and offline Unreal extraction remain separate. |
 | `engine_network` / `WebEngine::Network` | Optional standard-C++20 session/lobby protocols, bounded commands/RPCs/events, invocation registries, ownership registry, suspend/resume epochs, full/delta snapshots, per-peer relevance selection and owning authentication adapter; no core/scene/platform implementation dependencies. |
 | `engine_network_browser` / `engine_network_windows` | Optional WebSocket IO adapters over network core; Emscripten and WinHTTP implementation details stay private. Windows owns cancellable IO workers; neither adapter accesses scenes. |
 | `engine_network_scene` / `WebEngine::NetworkScene` | Optional core/network integration: bounded scene packages and component/invocation manifests, saved template selection, registered component state adapters, prefab lifetimes, physics state projection and staged ActorId/ComponentId-backed passive replicas. No platform or renderer dependency. |

@@ -1,5 +1,36 @@
 # WebEngine
 
+Optional MetaHuman head import is documented in [docs/metahuman.md](docs/metahuman.md):
+prepared DNA/material/hair-card and source-groom strand packages, facial expressions, Audio2Face streams
+and calibrated eye movement on browser and Windows. Enable
+`WEBENGINE_BUILD_METAHUMAN=ON`; see the [milestone plan](docs/metahuman-plan.md)
+and [validation record](docs/metahuman-validation.md) for actual coverage and limits.
+The Studio also has a [full-character demo](docs/metahuman.md#gavin-with-an-animated-body)
+with an animated Edrin Vale FBX body and Gavin lip sync on browser and Windows.
+Both MetaHuman Studio hosts play [baked dialogue](docs/metahuman-dialogue.md)
+with the audio source cursor driving facial animation. The sample includes two
+Audio2Face performances playable without an inference service.
+Both hosts expose [emotion presets and intensity](docs/metahuman.md#studio-emotion-presets)
+for shaping the performance while a line plays, and
+[per-line emotion timelines](docs/metahuman-dialogue.md#emotion-timelines)
+for tagging expressions at specific times.
+
+Optional [strand hair](docs/hair-strands.md) provides immutable curve assets,
+bounded tapered tube meshes, facial-surface root attachment and optional
+[particle dynamics](docs/hair-dynamics.md) through
+`WebEngine::Hair`. Enable `WEBENGINE_BUILD_HAIR=ON` (also enabled by MetaHuman).
+The shared Mesh/MorphPose path supports browser WebGPU/WebGL2 and Windows
+Dawn/D3D12. The [MetaHuman groom exporter](tools/metahuman/unreal_strands/README.md)
+imports actual Unreal render curves; Unreal is required only for offline export.
+`MaterialShader::Hair` supplies [portable fiber lighting](docs/hair-shading.md).
+MetaHuman Studio defaults to Gavin's denser strand package, staged for both hosts
+with `WEBENGINE_METAHUMAN_DEFAULT_HEAD=/absolute/path/GavinStrands.wemh`.
+The sample requests 2x resolution scale and 4x MSAA; effective device limits apply.
+This is not full Unreal groom-renderer parity. See the
+[upgrade plan](docs/hair-strands-upgrade-plan.md) for integration and acceptance.
+See the [strand milestones](docs/hair-strands-plan.md) and
+[validation record](docs/hair-strands-validation.md) for tested coverage.
+
 Optional [foliage](docs/foliage.md) adds seeded surface placement, bounded visual
 and independent trunk-collision streaming, masked mesh rendering, distance detail,
 GPU wind, bulk instancing and saved plant removals. Enable `WEBENGINE_BUILD_FOLIAGE`,
@@ -1019,6 +1050,9 @@ Default `FbxImportOptions` limits are 32 MiB of input, one million vertices befo
 The demo additionally centers the imported geometry, places it above the ground, and uniformly fits it within four world units for preview. The reusable importer preserves the file's converted meter scale. File parsing currently runs synchronously in the browser's Wasm thread; large imports can pause animation while parsing. Import errors appear beside the picker and leave the current scene rendering.
 
 ## GLB mesh importer
+
+Use the optional [local TRELLIS.2 authoring workflow](docs/trellis.md) to generate
+a textured GLB from a reference image and preview it through the existing import paths.
 
 `GlbImporter` loads binary glTF 2.0 with vendored [cgltf 1.15](https://github.com/jkuhlmann/cgltf/tree/v1.15). It produces the same immutable `Mesh`, PBR `Material`, `Skeleton`, sampled clips, and morph targets used by FBX. Use the existing **Import FBX / GLB** picker, material inspector, morph sliders, and skeletal playback/blending controls.
 

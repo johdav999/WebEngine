@@ -100,7 +100,7 @@ fn safeNormal(v: vec3f, fallback: vec3f) -> vec3f { return select(fallback,v*inv
 fn outputVertex(p: vec3f,n: vec3f,t: vec3f,b: vec3f,uv: vec2f,o: Object) -> VertexOutput {
     var out: VertexOutput;
     var position=p;var surfaceNormal=n;var surfaceTangent=t;var surfaceBitangent=b;
-    if(f32(materialShader)>1.5 && material.zenith.w<0.5) {
+    if(materialShader==2u && material.zenith.w<0.5) {
         var dx=vec3f(1,0,0);var dz=vec3f(0,0,1);
         for(var i=0;i<3;i++) {
             let angle=f32(i)*1.17;let c=cos(angle);let s=sin(angle);
@@ -475,6 +475,27 @@ fn projectedReflectionProbe(world:vec3f,ray:vec3f) -> vec4f {
     let distance=min(axisDistance.x,min(axisDistance.y,axisDistance.z));
     return vec4f(world+ray*distance-frame.reflectionProbe[2].xyz,weight);
 }
+// Fiber scattering mirrors GLSL/HLSL: bounded R, TT, TRT and low-frequency fill.
+fn hairGaussian(x:f32,width:f32)->f32 {return exp(-.5*x*x/(width*width))/(2.50662827*width);}
+fn hairAzimuth(cosine:f32,concentration:f32)->f32 {
+    return exp(concentration*(cosine-1))*sqrt(concentration/6.2831853)/(1+1/(8*concentration)+9/(128*concentration*concentration));
+}
+fn hairDirect(axis:vec3f,view:vec3f,light:vec3f,color:vec3f,rough:f32,specular:f32)->vec3f {
+    let sv=clamp(dot(axis,view),-.9999,.9999);let sl=clamp(dot(axis,light),-.9999,.9999);
+    let cv=sqrt(max(1-sv*sv,.0001));let cl=sqrt(max(1-sl*sl,.0001));
+    let phi=clamp((dot(view,light)-sv*sl)/max(cv*cl,.0001),-1,1);
+    let halfAngle=.5*(asin(sv)+asin(sl));let width=.10+.65*rough*rough;
+    let fresnel0=.0465*clamp(2*specular,0,2);
+    let fresnel=fresnel0+(1-fresnel0)*pow(1-clamp(cv*sqrt(.5+.5*phi),0,1),5);
+    let transmittance=pow(clamp(color,vec3f(.0001),vec3f(.9999)),vec3f(.5/max(cl,.25)));
+    let tt=(1-fresnel)*(1-fresnel)*transmittance;let trt=tt*transmittance*fresnel;
+    let reflected=vec3f(fresnel*hairGaussian(halfAngle+.07,width)*hairAzimuth(phi,3));
+    let transmitted=tt*hairGaussian(halfAngle-.035,width*.6)*hairAzimuth(-phi,6);
+    let internal=trt*hairGaussian(halfAngle-.14,width*1.6)*hairAzimuth(phi,1.5);
+    let remaining=max(vec3f(0),vec3f(1-fresnel)-tt-trt);
+    let multiple=remaining*clamp(color,vec3f(0),vec3f(1))*(.25/3.14159265);
+    return min(vec3f(8),max(vec3f(0),(reflected+transmitted+internal+multiple)*cl));
+}
 fn shade(input: VertexOutput,front: bool) -> vec4f {
     let uv=input.uv*material.uv.xy+material.uv.zw;
     loadAdvanced(uv);
@@ -492,7 +513,7 @@ fn shade(input: VertexOutput,front: bool) -> vec4f {
     let waterUv=uv*material.detail.z;
     let waterTime=frame.waterClock.x*material.wave.z;
     var rippleA=vec3f(0,0,1);var rippleB=vec3f(0,0,1);
-    if(f32(materialShader)>1.5) {
+    if(materialShader==2u) {
         rippleA=textureSample(normalTexture,normalSampler,waterUv+vec2f(0.021,0.013)*waterTime).xyz*2-1;
         rippleB=textureSample(normalTexture,normalSampler,waterUv*1.37+vec2f(-0.017,0.019)*waterTime).xyz*2-1;
     }
@@ -500,13 +521,16 @@ fn shade(input: VertexOutput,front: bool) -> vec4f {
     if(materialOcclusionMap) {aoSample=textureSample(occlusionTexture,occlusionSampler,uv).r;}
     var emission=material.emissiveCutoff.xyz;
     if(materialEmissiveMap) {emission*=textureSample(emissiveTexture,emissiveSampler,uv).rgb;}
+    let hairAxis=safeNormal(input.tangent.xyz,vec3f(1,0,0));
+    var hairVariance=0.0;
+    if(materialShader==3u) {hairVariance=dot(dpdx(hairAxis),dpdx(hairAxis))+dot(dpdy(hairAxis),dpdy(hairAxis));}
     let alpha=texel.a*input.color.a;
     if(materialReflectionPass && dot(frame.reflectionPlane,vec4f(input.world,1))<0.002) {discard;}
     if(f32(materialAlpha)==1 && alpha<material.emissiveCutoff.w) { discard; }
     let base=max(input.color.rgb*texel.rgb,vec3f(0));
     if(f32(materialShader)>0.5 && f32(materialShader)<1.5) { return vec4f(srgb(surfaceFog(select(base+emission,cloudApply(base+emission,input.world,input.fogMode>1.5),input.fogMode>0.5),input)),select(alpha,1.0,f32(materialAlpha)<2)); }
     var interaction=vec4f(0);
-    if(f32(materialShader)>1.5 && input.interactionSurface>0.5 && frame.interactionOptions.x>0) {interaction=interactionSurface(input.world,input.planeNormal);}
+    if(materialShader==2u && input.interactionSurface>0.5 && frame.interactionOptions.x>0) {interaction=interactionSurface(input.world,input.planeNormal);}
     var normal=safeNormal(input.normal,vec3f(0,1,0));
     let t=safeNormal(input.tangent.xyz-normal*dot(normal,input.tangent.xyz),vec3f(1,0,0));
     let b=cross(normal,t)*input.tangent.w;
@@ -515,7 +539,7 @@ fn shade(input: VertexOutput,front: bool) -> vec4f {
         let mapped=safeNormal(vec3f(normalSample.xy*material.surface.z,normalSample.z),vec3f(0,0,1));
         normal=safeNormal(t*mapped.x*select(1.0,-1.0,material.uv.x<0)+b*mapped.y*select(1.0,-1.0,material.uv.y<0)+normal*mapped.z,normal);
     }
-    if(f32(materialShader)>1.5) {
+    if(materialShader==2u) {
         let r=(rippleA.xy+rippleB.xy)*material.surface.z+0.12*vec2f(sin(waterUv.x*6.2831853+waterTime),cos(waterUv.y*8.1-waterTime*1.3));
         normal=safeNormal(normal+(t*r.x+b*r.y)*material.detail.w,normal);
     }
@@ -525,9 +549,24 @@ fn shade(input: VertexOutput,front: bool) -> vec4f {
     let coatN=coatNormal(uv,geometric,t,b);
     let rough=clamp(material.surface.x*surface.g,0.045,1);let metal=clamp(material.surface.y*surface.b,0,1);
     let ao=mix(1.0,aoSample,material.surface.w);
-    let v=safeNormal(frame.cameraEnvironment.xyz-input.world,normal);let nv=max(dot(normal,v),0.001);
+    let v=safeNormal(frame.cameraEnvironment.xyz-input.world,normal);
+    if(materialShader==3u) {
+        let fiberRough=clamp(sqrt(material.surface.x*material.surface.x+min(.25,hairVariance*.25)),.18,1);
+        let fiberNormal=safeNormal(v-t*dot(v,t),normal);
+        let diffuseEnv=textureSampleLevel(diffuseEnvironment,environmentSampler,environmentDirection(fiberNormal,frame.environmentOptions.x),0,0).rgb*frame.cameraEnvironment.w;
+        let reflectEnv=textureSampleLevel(specularEnvironment,environmentSampler,environmentDirection(reflect(-v,fiberNormal),frame.environmentOptions.x),0,fiberRough*frame.environmentOptions.y).rgb*frame.cameraEnvironment.w;
+        var fiberLight=ao*(base*(diffuseEnv+frame.ambientCount.xyz)*.6+reflectEnv*(.0465*surfaceAdvanced[5].x));
+        for(var i=0u;i<u32(frame.ambientCount.w);i++) {
+            let light=frame.lights[i];var l=safeNormal(-light.directionRange.xyz,normal);var attenuation=1.0;
+            if(light.positionType.w>0.5) {let delta=light.positionType.xyz-input.world;let distance=max(length(delta),.001);l=delta/distance;attenuation=pow(clamp(1-distance/max(light.directionRange.w,.001),0,1),2);if(light.positionType.w>1.5){attenuation*=smoothstep(light.cone.y,light.cone.x,dot(light.directionRange.xyz,-l));}}
+            fiberLight+=hairDirect(t,v,l,base,fiberRough,surfaceAdvanced[5].x)*light.colorIntensity.xyz*light.colorIntensity.w*attenuation*surfaceLightVisibility(i,input,normal,l,light,attenuation);
+        }
+        let combined=select(fiberLight+emission,cloudApply(fiberLight+emission,input.world,input.fogMode>1.5),input.fogMode>0.5);
+        return vec4f(srgb(surfaceFog(select(combined/(vec3f(1)+combined),combined,hdrOutput),input)),select(alpha,1.0,f32(materialAlpha)<2));
+    }
+    let nv=max(dot(normal,v),0.001);
     let dielectric=pow((surfaceAdvanced[0].w-1)/(surfaceAdvanced[0].w+1),2)*(surfaceAdvanced[5].x*2);
-    let f0=select(mix(vec3f(dielectric),base,metal),vec3f(0.02),f32(materialShader)>1.5);
+    let f0=select(mix(vec3f(dielectric),base,metal),vec3f(0.02),materialShader==2u);
     var lighting=vec3f(0);
     if(f32(materialShader)<=1.5) {
         for(var i=0u;i<u32(frame.ambientCount.w);i++) {
@@ -593,7 +632,7 @@ fn shade(input: VertexOutput,front: bool) -> vec4f {
         let hit=traceScreenReflection(input,normal,reflectionDirection,rough);
         lighting+=ao*(hit.rgb-ssrFallbackSpecular)*hit.a*(f0*integrated.x+integrated.y);
     }
-    if(f32(materialShader)>1.5) {
+    if(materialShader==2u) {
         let reflected=reflect(-v,normal);
         let sky=mix(material.horizon.rgb,material.zenith.rgb,clamp(reflected.y,0,1));
         let reflectedColor=select(sky,reflection*frame.cameraEnvironment.w,frame.cameraEnvironment.w>0);
@@ -616,7 +655,7 @@ fn shade(input: VertexOutput,front: bool) -> vec4f {
     }
     let linear=select(lighting+emission,cloudApply(lighting+emission,input.world,input.fogMode>1.5),input.fogMode>0.5);
     var display=surfaceFog(select(linear/(vec3f(1)+linear),linear,hdrOutput),input);
-    if(f32(materialShader)>1.5 && frame.reflectionOptions.x>0.5 && input.planarSurface>0.5 && material.foamColor.w>0) {
+    if(materialShader==2u && frame.reflectionOptions.x>0.5 && input.planarSurface>0.5 && material.foamColor.w>0) {
         let clip=frame.reflectionViewProjection*vec4f(input.world,1);
         let uv=clip.xy/max(clip.w,0.0001)*vec2f(0.5,-0.5)+vec2f(0.5);
         let distorted=uv+normal.xz*0.008*(1.0-rough);
@@ -626,7 +665,7 @@ fn shade(input: VertexOutput,front: bool) -> vec4f {
         let weight=select(0.0,material.foamColor.w*material.horizon.w*(0.02+0.98*pow(1.0-nv,5.0))*reflected.a,inside);
         display=mix(display,linearDisplay(reflected.rgb),weight);
     }
-    if(f32(materialShader)>1.5) {display=waterComposite(input,normal,base,display,uv,waterTime,nv)+fogVolumeApply(vec3f(min(abs(interaction.w)*.18,.25)),input.world,true);}
+    if(materialShader==2u) {display=waterComposite(input,normal,base,display,uv,waterTime,nv)+fogVolumeApply(vec3f(min(abs(interaction.w)*.18,.25)),input.world,true);}
     if(spectral) {display=mix(display,surfaceFog(material.foamColor.rgb,input),spectralFoam);}
     if(materialShader==0u && surfaceAdvanced[0].z>0) {display=glassComposite(input,normal,display,v,nv);}
     return vec4f(srgb(display),select(alpha,1.0,f32(materialAlpha)<2));

@@ -5,6 +5,7 @@
 #include "engine/renderer.hpp"
 #include <emscripten.h>
 #include <emscripten/html5.h>
+#include <utility>
 
 using namespace engine;
 namespace {
@@ -19,7 +20,7 @@ EM_BOOL frame(double timestamp,void*){
     try {renderer->serviceRecovery();ApplicationFrameCallbacks callbacks;
         callbacks.present=[](Scene&,const ApplicationFrame& f){demo->update(f.presentation.delta);};app.advance(timestamp*.001,callbacks);
         if(renderer->ready())renderer->render();const auto snapshot=demo->snapshot();
-        EM_ASM({window.facialReport({state:$0,time:$1,jaw:$2,peakMorphMs:$3,ready:!!$4,vertices:$5,buffered:$6});},int(snapshot.state),demo->sourceTime,demo->character->morphWeight(0),demo->peakMorphMs,renderer->ready(),demo->character->mesh->vertices.size(),snapshot.bufferedSeconds);
+        EM_ASM({window.facialReport({state:$0,time:$1,jaw:$2,peakMorphMs:$3,ready:!!$4,vertices:$5,buffered:$6,mouthClose:$7,teethJaw:$8,tongue:$9});},int(snapshot.state),demo->sourceTime,demo->morphWeight("jawOpen"),demo->peakMorphMs,renderer->ready(),demo->character->mesh->vertices.size(),snapshot.bufferedSeconds,demo->morphWeight("mouthClose"),demo->morphWeight("LowerTeeth/jawOpen"),demo->morphWeight("tongueDown"));
     }catch(const std::exception& e){reportError(e);}return EM_TRUE;
 }
 }
@@ -28,7 +29,18 @@ EMSCRIPTEN_KEEPALIVE int facial_load(const char* json,const float* samples,int f
     if(frames<=0||frames>24000*120||sampleRate<8000||sampleRate>192000)throw std::invalid_argument("Speech fixture too large or invalid");
     demo->load(SoundAsset::create(sampleRate,1,{samples,std::size_t(frames)}),FacialAnimationClip::fromJson(json));reportChannels();return 1;
 }catch(const std::exception& e){reportError(e);return 0;}}
-EMSCRIPTEN_KEEPALIVE int facial_model(const unsigned char* data,int size){try{if(size<=0||size>32*1024*1024)throw std::invalid_argument("Model exceeds 32 MiB");demo->replaceModel(GlbImporter::loadMemory({reinterpret_cast<const std::byte*>(data),std::size_t(size)}));reportChannels();return 1;}catch(const std::exception& e){reportError(e);return 0;}}
+EMSCRIPTEN_KEEPALIVE int facial_model(const unsigned char* data, int size, int portrait) {
+    try {
+        if (size <= 0 || size > 32 * 1024 * 1024) throw std::invalid_argument("Model must be a GLB up to 32 MiB");
+        auto model = GlbImporter::loadMemory({reinterpret_cast<const std::byte*>(data), std::size_t(size)});
+        demo->replaceModel(std::move(model), portrait != 0);
+        reportChannels();
+        return 1;
+    } catch (const std::exception& e) {
+        reportError(e);
+        return 0;
+    }
+}
 EMSCRIPTEN_KEEPALIVE int facial_map(const char* target,const char* source,float scale){try{demo->mapChannel(target,source,scale);return 1;}catch(const std::exception& e){reportError(e);return 0;}}
 EMSCRIPTEN_KEEPALIVE int facial_stream_end(){return stream->ended()?1:0;}
 EMSCRIPTEN_KEEPALIVE int facial_command(int action,double value){try{

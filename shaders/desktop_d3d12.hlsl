@@ -84,7 +84,7 @@ struct MeshOutput {float4 position:SV_Position;float3 world:POSITION;float3 norm
 #include "desktop_layers.hlsli"
 #include "desktop_water_surface.hlsli"
 MeshOutput surfaceVertexFor(float3 position,float3 normal,float3 tangent,float3 bitangent,float2 uv,column_major float4x4 objectModel,column_major float4x4 objectNormal,float4 objectTint,float4 objectFlags) {
-    if(options.x>1.5)waterVertex(position,normal,tangent,bitangent);
+    if(options.x==2)waterVertex(position,normal,tangent,bitangent);
     if(advanced[5].w>0) {
         const float3 direction=normalize(advanced[6].xyz),q=float3(.73,.19,.51)*advanced[6].w;
         const float phase=dot(position,q)+waterClock.x*advanced[7].x;
@@ -149,7 +149,7 @@ MeshOutput skinShadowVS(SkinInput input) {
     MeshOutput output=skinVS(input);output.position=mul(shadowMatrix,float4(output.world,1));return output;
 }
 void shadowPS(MeshOutput input) {
-    const float alpha=(options.x>1.5&&waterZenith.w>.5?1:maps.w>.5?layerSurface(input).color.a:sampleMap(baseImage,0,input.uv).a)*input.instanceColor.a;
+    const float alpha=(options.x==2&&waterZenith.w>.5?1:maps.w>.5?layerSurface(input).color.a:sampleMap(baseImage,0,input.uv).a)*input.instanceColor.a;
     if(options.y==1&&alpha<emissionCutoff.w)discard;
 }
 float sampleShadow(uint index,MeshOutput input,float3 n,float3 l) {
@@ -288,11 +288,37 @@ float4 unlitPS(MeshOutput input):SV_Target {
     const float3 display=surfaceFog(color,input);
     return float4(outputOptions.x>.5?display:srgb(display),options.y<2?1:alpha);
 }
+// Fiber scattering: R surface reflection, TT transmission and TRT internal reflection.
+// Gaussian longitudinal / normalized approximate von-Mises azimuthal lobes.
+// Deliberately bounded realtime approximation, not Unreal's visibility/scattering renderer.
+float hairGaussian(float x,float width) {return exp(-.5*x*x/(width*width))/(2.50662827*width);}
+float hairAzimuth(float cosine,float concentration) {
+    return exp(concentration*(cosine-1.0))*sqrt(concentration/6.2831853)/(1.0+1.0/(8.0*concentration)+9.0/(128.0*concentration*concentration));
+}
+float3 hairDirect(float3 axis,float3 view,float3 light,float3 color,float rough,float specular) {
+    float sv=clamp(dot(axis,view),-.9999,.9999),sl=clamp(dot(axis,light),-.9999,.9999);
+    float cv=sqrt(max(1.0-sv*sv,.0001)),cl=sqrt(max(1.0-sl*sl,.0001));
+    float phi=clamp((dot(view,light)-sv*sl)/max(cv*cl,.0001),-1.0,1.0);
+    float halfAngle=.5*(asin(sv)+asin(sl));
+    float width=.10+.65*rough*rough;
+    float fresnel0=.0465*clamp(2.0*specular,0.0,2.0);
+    float fresnel=fresnel0+(1.0-fresnel0)*pow(1.0-clamp(cv*sqrt(.5+.5*phi),0.0,1.0),5.0);
+    float3 transmittance=pow(clamp(color,.0001,.9999),.5/max(cl,.25));
+    float3 tt=(1.0-fresnel)*(1.0-fresnel)*transmittance;
+    float3 trt=tt*transmittance*fresnel;
+    float3 reflected=fresnel*hairGaussian(halfAngle+.07,width)*hairAzimuth(phi,3.0);
+    float3 transmitted=tt*hairGaussian(halfAngle-.035,width*.6)*hairAzimuth(-phi,6.0);
+    float3 internal=trt*hairGaussian(halfAngle-.14,width*1.6)*hairAzimuth(phi,1.5);
+    // Low-frequency inter-fiber fill only consumes remaining per-channel energy.
+    float3 remaining=max(0,1.0-fresnel-tt-trt);
+    float3 multiple=remaining*clamp(color,0,1)*(.25/3.14159265);
+    return min(8,max(0,(reflected+transmitted+internal+multiple)*cl));
+}
 float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
     loadAdvanced(input.uv);
     const bool layered=maps.w>.5;LayerSurface layer=(LayerSurface)0;if(layered)layer=layerSurface(input);
     float4 texel=layered?layer.color:sampleMap(baseImage,0,input.uv);
-    const bool spectral=options.x>1.5&&waterZenith.w>.5;
+    const bool spectral=options.x==2&&waterZenith.w>.5;
     const float spectralFoam=spectral?saturate(texel.r*(waterZenith.w-1)):0;
     if(spectral)texel=1;
     const float4 packedSurface=layered?float4(1,layer.roughness,1,1):sampleMap(surfaceImage,1,input.uv);
@@ -303,7 +329,7 @@ float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
     if(options.y==1&&alpha<emissionCutoff.w)discard;
     const float3 base=max(input.instanceColor.rgb*texel.rgb,0);
     if(options.x>.5&&options.x<1.5){float3 color=base+emission;if(maps.z>.5)color=cloudApply(color,input.world,maps.z>1.5);float3 display=surfaceFog(color,input);return float4(outputOptions.x>.5?display:srgb(display),options.y<2?1:alpha);}
-    const bool water=options.x>1.5;
+    const bool water=options.x==2;
     float3 n=safeNormal(input.normal,float3(0,1,0));const float3 t=safeNormal(input.tangent.xyz-n*dot(n,input.tangent.xyz),float3(1,0,0)),b=cross(n,t)*input.tangent.w;
     if(layered)n=layer.normal;
     if(!layered&&(uint(maps.x)&1)!=0) {
@@ -326,6 +352,22 @@ float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
     const float rough=clamp(surface.x*packedSurface.g,.045,1),metal=saturate(surface.y*packedSurface.b),ao=lerp(1,aoSample,surface.w);
     const float dielectric=pow((surfaceAdvanced[0].w-1)/(surfaceAdvanced[0].w+1),2)*(surfaceAdvanced[5].x*2);
     const float3 v=safeNormal(cameraEnvironment.xyz-input.world,n),f0=lerp(dielectric.xxx,base,metal);const float nv=max(dot(n,v),.001);
+    if(options.x==3) {
+        const float variance=dot(ddx(t),ddx(t))+dot(ddy(t),ddy(t));
+        const float fiberRough=clamp(sqrt(surface.x*surface.x+min(.25,variance*.25)),.18,1);
+        const float3 fiberNormal=safeNormal(v-t*dot(v,t),n);
+        const float3 diffuseEnv=diffuseEnvironment.SampleLevel(environmentSampler,float4(environmentDirection(fiberNormal,environmentOptions.x),0),0).rgb*cameraEnvironment.w;
+        const float3 reflectEnv=specularEnvironment.SampleLevel(environmentSampler,float4(environmentDirection(reflect(-v,fiberNormal),environmentOptions.x),0),fiberRough*environmentOptions.y).rgb*cameraEnvironment.w;
+        float3 fiberLight=ao*(base*(diffuseEnv+ambientCount.rgb)*.6+reflectEnv*(.0465*surfaceAdvanced[5].x));
+        for(uint i=0;i<uint(ambientCount.w);i++) {
+            const Light light=lights[i];float3 l=safeNormal(-light.directionRange.xyz,n);float attenuation=1;
+            if(light.positionType.w>.5){const float3 delta=light.positionType.xyz-input.world;const float distance=max(length(delta),.001);l=delta/distance;attenuation=pow(saturate(1-distance/max(light.directionRange.w,.001)),2);if(light.positionType.w>1.5)attenuation*=smoothstep(light.cone.y,light.cone.x,dot(light.directionRange.xyz,-l));}
+            fiberLight+=hairDirect(t,v,l,base,fiberRough,surfaceAdvanced[5].x)*light.colorIntensity.rgb*light.colorIntensity.w*attenuation*surfaceLightVisibility(i,input,n,l,light,attenuation);
+        }
+        const float3 combined=maps.z>.5?cloudApply(fiberLight+emission,input.world,maps.z>1.5):fiberLight+emission;
+        const float3 display=surfaceFog(outputOptions.x>.5?combined:combined/(1+combined),input);
+        return float4(outputOptions.x>.5?display:srgb(display),options.y<2?1:alpha);
+    }
     float3 radiance=0;
     if(!water) {
         for(uint i=0;i<uint(ambientCount.w);i++) {

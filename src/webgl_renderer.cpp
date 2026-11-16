@@ -157,7 +157,7 @@ uniform vec2 waterExtent;
 uniform vec3 viewForward;
 uniform vec4 tint,uvTransform;
 uniform vec3 emissive;
-uniform bool unlit,masked,toneMapped,shadowPass,receivesShadow;
+uniform bool unlit,hair,masked,toneMapped,shadowPass,receivesShadow;
 uniform highp sampler2DArray environmentAtlas;
 #ifdef WEBENGINE_COMPACT_PBR
 const bool compactPbr=true;
@@ -477,6 +477,32 @@ vec4 projectedReflectionProbe(vec3 world,vec3 ray) {
     float distance=min(exit.x,min(exit.y,exit.z));
     return vec4(world+ray*distance-reflectionProbe[2].xyz,weight);
 }
+// Fiber scattering: R surface reflection, TT transmission and TRT internal reflection.
+// Gaussian longitudinal / normalized approximate von-Mises azimuthal lobes.
+// Deliberately bounded realtime approximation, not Unreal's visibility/scattering renderer.
+float hairGaussian(float x,float width) {return exp(-.5*x*x/(width*width))/(2.50662827*width);}
+float hairAzimuth(float cosine,float concentration) {
+    return exp(concentration*(cosine-1.0))*sqrt(concentration/6.2831853)/(1.0+1.0/(8.0*concentration)+9.0/(128.0*concentration*concentration));
+}
+vec3 hairDirect(vec3 axis,vec3 view,vec3 light,vec3 color,float rough,float specular) {
+    float sv=clamp(dot(axis,view),-.9999,.9999),sl=clamp(dot(axis,light),-.9999,.9999);
+    float cv=sqrt(max(1.0-sv*sv,.0001)),cl=sqrt(max(1.0-sl*sl,.0001));
+    float phi=clamp((dot(view,light)-sv*sl)/max(cv*cl,.0001),-1.0,1.0);
+    float halfAngle=.5*(asin(sv)+asin(sl));
+    float width=.10+.65*rough*rough;
+    float fresnel0=.0465*clamp(2.0*specular,0.0,2.0);
+    float fresnel=fresnel0+(1.0-fresnel0)*pow(1.0-clamp(cv*sqrt(.5+.5*phi),0.0,1.0),5.0);
+    vec3 transmittance=pow(clamp(color,vec3(.0001),vec3(.9999)),vec3(.5/max(cl,.25)));
+    vec3 tt=(1.0-fresnel)*(1.0-fresnel)*transmittance;
+    vec3 trt=tt*transmittance*fresnel;
+    vec3 reflected=vec3(fresnel*hairGaussian(halfAngle+.07,width)*hairAzimuth(phi,3.0));
+    vec3 transmitted=tt*hairGaussian(halfAngle-.035,width*.6)*hairAzimuth(-phi,6.0);
+    vec3 internal=trt*hairGaussian(halfAngle-.14,width*1.6)*hairAzimuth(phi,1.5);
+    // Low-frequency inter-fiber fill only consumes remaining per-channel energy.
+    vec3 remaining=max(vec3(0),vec3(1.0-fresnel)-tt-trt);
+    vec3 multiple=remaining*clamp(color,vec3(0),vec3(1))*(.25/3.14159265);
+    return min(vec3(8),max(vec3(0),(reflected+transmitted+internal+multiple)*cl));
+}
 vec3 compactIndirect(vec3 n,vec3 v,vec3 base,float rough,float metal,vec3 f0) {
     float nv=clamp(dot(n,v),0.001,1.0);
     vec3 f=f0+(max(vec3(1.0-rough),f0)-f0)*pow(1.0-nv,5.0);
@@ -586,7 +612,16 @@ void main() {
     vec3 viewDirection=normalize(cameraPosition-worldPosition);
     float fWater=0.02+0.98*pow(1.0-clamp(dot(n,viewDirection),0.0,1.0),5.0);
     vec3 body=baseLinear*effectiveTint.rgb;
-    bool pbr=compactPbr&&!water&&!unlit;
+    bool pbr=compactPbr&&!water&&!unlit&&!hair;
+    vec3 fiberAxis=layerSafeNormal(worldTangent,vec3(0,1,0));
+    float variance=dot(dFdx(fiberAxis),dFdx(fiberAxis))+dot(dFdy(fiberAxis),dFdy(fiberAxis));
+    float fiberRough=clamp(sqrt(roughness*roughness+min(.25,variance*.25)),.18,1.0);
+    if(hair) {
+        vec3 fiberNormal=layerSafeNormal(viewDirection-fiberAxis*dot(viewDirection,fiberAxis),n);
+        vec3 diffuseEnv=vec3(0),reflectEnv=vec3(0);
+        if(compactPbr) {reflectEnv=compactProbe(fiberNormal,reflect(-viewDirection,fiberNormal),0,environmentOptions.x,fiberRough*environmentOptions.z,diffuseEnv)*environmentOptions.y;diffuseEnv*=environmentOptions.y;}
+        lighting=body*(diffuseEnv+ambient)*.6+reflectEnv*(.0465*surfaceAdvanced[5].x);
+    }
     float surfaceRoughness=1.0,surfaceMetallic=0.0;
     vec3 f0=vec3(.04);
     if(pbr) {
@@ -601,7 +636,7 @@ void main() {
         f0=mix(vec3(dielectric),body,surfaceMetallic);
         lighting=compactIndirect(n,viewDirection,body,surfaceRoughness,surfaceMetallic,f0);
     }
-    else if(fogWorld&&!unlit&&!water) {
+    else if(fogWorld&&!unlit&&!water&&!hair) {
         vec4 gi=sampleDiffuseGi(worldPosition,n);
         lighting+=gi.rgb*gi.a;
     }
@@ -622,7 +657,8 @@ void main() {
             attenuation*=fogSpotTransmission(i,worldPosition,normalize(direction),directional ? 1e20 : distance);
         }
         vec3 direct=pbr?compactDirect(n,viewDirection,direction,coatN,worldTangent,body,surfaceRoughness,surfaceMetallic,f0):vec3(max(dot(n,direction),0.0));
-        if(!pbr&&!water&&!unlit) {
+        if(hair)direct=hairDirect(fiberAxis,viewDirection,direction,body,fiberRough,surfaceAdvanced[5].x);
+        if(!pbr&&!water&&!unlit&&!hair) {
             vec3 h=layerSafeNormal(viewDirection+direction,n);float nv=max(dot(n,viewDirection),.001),nl=max(dot(n,direction),0.0),vh=max(dot(viewDirection,h),0.0);
             float cf=.04+.96*pow(1.0-vh,5.0),coat=surfaceAdvanced[0].x;
             direct=direct*(1.0-surfaceAdvanced[0].z)*(1.0-surfaceAdvanced[1].z)*(1.0-coat*cf);
@@ -663,7 +699,7 @@ void main() {
         lighting+=ambient*body*surfaceAdvanced[3].xyz*surfaceAdvanced[1].z*.25;
         lighting+=ambient*surfaceAdvanced[4].xyz*surfaceAdvanced[1].w*pow(1.0-nv,mix(1.0,5.0,surfaceAdvanced[2].w));
     }
-    vec3 linear=(pbr ? lighting : body*(unlit ? vec3(1.0) : lighting))+emissive;
+    vec3 linear=(pbr||hair ? lighting : body*(unlit ? vec3(1.0) : lighting))+emissive;
     if(water) {
         vec3 reflection=mix(reflectionHorizon.rgb,reflectionZenith.rgb,clamp(reflect(-viewDirection,n).y,0.0,1.0));
         linear=waterLighting*(1.0-fWater*reflectionHorizon.w)+reflection*fWater*reflectionHorizon.w+emissive;
@@ -1500,6 +1536,7 @@ void WebGlRenderer::drawMesh(const MeshDraw& draw,const Mat4& vp,const SceneFram
         surface ? 1-m.uvOffset.y : m.uvOffset.y);
     glUniform3f(glGetUniformLocation(meshProgram_,"emissive"),m.emissive.x,m.emissive.y,m.emissive.z);
     glUniform1i(glGetUniformLocation(meshProgram_,"unlit"),m.shader==MaterialShader::Unlit);
+    glUniform1i(glGetUniformLocation(meshProgram_,"hair"),m.shader==MaterialShader::Hair);
     glUniform1i(glGetUniformLocation(meshProgram_,"toneMapped"),m.shader!=MaterialShader::Unlit);
     glUniform1i(glGetUniformLocation(meshProgram_,"masked"),m.alphaMode==AlphaMode::Mask);
     glUniform1f(glGetUniformLocation(meshProgram_,"cutoff"),m.alphaCutoff);

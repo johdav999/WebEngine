@@ -7,7 +7,7 @@
 #include <optional>
 
 namespace engine {
-enum class MaterialShader { Pbr, Unlit, Water };
+enum class MaterialShader { Pbr, Unlit, Water, Hair };
 enum class AlphaMode { Opaque, Mask, Blend, Additive };
 // Four tiled albedo/roughness layers. RGBA weights are linear data, normalized
 // per fragment; an all-zero texel selects layer zero. Weights use mesh UVs; tiles optionally use world planes.

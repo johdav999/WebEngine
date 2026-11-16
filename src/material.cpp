@@ -79,7 +79,7 @@ void Material::validate() const {
     if(!color(baseColor)||!color(emissive)||!unit(opacity)||!unit(roughness)||!unit(metallic)
         ||!unit(occlusionStrength)||!unit(alphaCutoff)||!std::isfinite(normalScale)||normalScale<0
         ||!std::isfinite(uvScale.x)||!std::isfinite(uvScale.y)||!std::isfinite(uvOffset.x)||!std::isfinite(uvOffset.y)
-        ||alphaMode<AlphaMode::Opaque||alphaMode>AlphaMode::Additive||shader<MaterialShader::Pbr||shader>MaterialShader::Water)
+        ||alphaMode<AlphaMode::Opaque||alphaMode>AlphaMode::Additive||shader<MaterialShader::Pbr||shader>MaterialShader::Hair)
         throw std::invalid_argument("Invalid material parameters");
     water.validate();
     advanced.validate();

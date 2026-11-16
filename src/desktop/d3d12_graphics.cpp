@@ -361,7 +361,7 @@ class D3D12Graphics final:public DesktopGraphics {
         const ObjectConstants object{draw.model,draw.normal,{draw.color.x,draw.color.y,draw.color.z,draw.opacity},
             {m.roughness,m.metallic,m.normalScale,m.occlusionStrength},{m.emissive.x,m.emissive.y,m.emissive.z,m.alphaCutoff},
             {m.uvScale.x,m.uvScale.y,m.uvOffset.x,m.uvOffset.y},
-            {m.shader==MaterialShader::Water?2.f:m.shader==MaterialShader::Unlit?1.f:0.f,float(m.alphaMode),m.doubleSided?1.f:0.f,draw.receivesShadow?1.f:0.f},
+            {float(m.shader),float(m.alphaMode),m.doubleSided?1.f:0.f,draw.receivesShadow?1.f:0.f},
             {m.normalTexture?1.f:0.f,float(wraps),draw.layer==RenderLayer::World?(draw.blend==BlendMode::Additive?2.f:1.f):0.f,m.layers.enabled?1.f:0.f},materialLayerParameters(m.layers),water,materialAdvancedParameters(m.advanced),{draw.windPhase,0,0,0}};
         list_->SetGraphicsRootConstantBufferView(1,upload(frame,&object,sizeof(object)));auto material=materialBinding(frame,draw,surface);
         list_->SetGraphicsRootDescriptorTable(2,material);material.ptr+=5*srvStride_;list_->SetGraphicsRootDescriptorTable(11,material);

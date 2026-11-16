@@ -1,9 +1,26 @@
 # Facial studio
 
 The shared sample in `examples/facial_demo.*` connects the portable facial APIs to
-real audio source time. Its procedurally authored stylized character has a body
-animation, named mouth/smile/blink morphs and a three-joint skeleton. This is an
-integration sample, not a photorealistic or production character asset.
+real audio source time. Both hosts open **Edrin Vale** as a portrait. They use
+`assets/facial-demo/EdrinVale.face.glb`, a studio copy of the supplied textured
+`EdrinVale.glb` with facial morph targets for speech and expressions. The original
+GLB remains the source asset. The studio copy moves the face through morphs.
+
+To rebuild the studio copy, install NumPy and Pillow in the Python environment
+and Blender, then run `python tools/rig_edrin_vale.py` from the repository root.
+Use `--blender <path-to-blender.exe>` to select another Blender installation.
+The script validates the supplied source file, prepares the lip seam and invokes
+`tools/edrin_mouth_blender.py` in Blender. It saves an editable `.blend` beside
+the GLB and renders mouth inspection views into `build/edrin-mouth/`.
+
+The asset contains separate upper teeth, lower teeth, tongue and mouth cavity
+meshes. The upper teeth stay fixed and the lower teeth and tongue follow
+`jawOpen`. Tongue morphs use NVIDIA channel names. The skin's `mouthClose`
+corrective brings the lips into contact while the jaw remains lowered. The
+shared studio limits the closing corrective to the evaluated jaw opening.
+At rest, the upper and lower lip seam vertices meet. The three texture maps
+use 2K resolution to fit the GLB loader's decoded texture budget. Blink remains
+an approximate eyelid squeeze on the textured face mesh.
 
 The bundled sentence uses locally generated Windows System.Speech audio and
 viseme timings. It is deliberately labeled **not NVIDIA Audio2Face output**.
@@ -45,13 +62,27 @@ application code. There is no general mapping asset editor/save UI in this sampl
 
 The browser accepts a GLB character and paired clip JSON/mono WAV through file
 inputs. Native custom assets are selected with `--model character.glb --clip
-dialogue.face.json --wav dialogue.wav`. Character scale/camera placement should
-match the sample, or be adjusted by its application host; auto-fitting arbitrary
-imports is not provided. Model import validates morph data before replacement.
+dialogue.face.json --wav dialogue.wav`. The studio uses mesh bounds to frame
+custom imports and validates morph data before replacement.
 
 ## Live bridge
 
-In a second terminal:
+On Windows, install the local studio helper once after building the sample and
+setting up the repository Python environment and existing NVIDIA container.
+
+```powershell
+./scripts/install-facial-studio-local.ps1
+```
+
+After sign-in, open [the local browser studio](http://127.0.0.1:8129/) or launch
+the Windows studio. **Run NVIDIA inference** waits for Docker Desktop and the
+existing Audio2Face container to start as needed. The browser uses the helper's
+file server and bridge. The Windows studio can also start the helper when its
+default bridge is missing. The first request after sign-in can take longer.
+See the [local setup and recovery commands](audio2face.md#automatic-startup-after-sign-in).
+
+For a standalone replay bridge instead, start the following in a second terminal
+with ports free:
 
 ```powershell
 python tools/audio2face/a2f.py serve --replay-clip assets/facial-demo/welcome.face.json --replay-wav assets/facial-demo/welcome.wav --origin http://localhost:8080
@@ -67,7 +98,9 @@ feed generated speech through the same APIs.
 
 The studio uses the channel names in the stream header to map them to the rig.
 It prefers explicit mappings, then exact names, then unique matches ignoring
-ASCII letter case. The bundled rig is ready for NVIDIA inference on both hosts.
+ASCII letter case. It also recognizes a unique leaf name in a node-qualified
+GLB morph name, such as `EdrinVale/jawOpen`. The bundled rig is ready for
+NVIDIA inference on both hosts.
 Use the mapping controls when a custom model uses different morph names.
 
 To verify the native studio with a running inference service and bridge, start

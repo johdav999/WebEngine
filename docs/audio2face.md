@@ -98,8 +98,45 @@ docker logs --tail 30 webengine-audio2face-pipeline
 For subsequent starts, run `docker start webengine-audio2face-pipeline`. Look for
 the gRPC server's `Running...` line in its log.
 
+### Automatic startup after sign-in
+
+After building the browser studio, setting up the repository Python environment,
+and creating the cached `webengine-audio2face-pipeline` container above, run:
+
+```powershell
+./scripts/install-facial-studio-local.ps1
+```
+
+The installer registers the **WebEngine Facial Studio** task for the current
+interactive Windows user. At sign-in it serves the browser studio on
+`127.0.0.1:8129` and the bridge on `127.0.0.1:8766`. Stop any old manual
+servers on those ports before installing. Use the exact browser URL
+`http://127.0.0.1:8129/`. **Run NVIDIA inference** starts Docker Desktop and
+the existing local pipeline when needed. The Windows studio can start the
+task if the default bridge is down. A custom bridge remains user managed.
+
+If startup fails, check `build/facial-studio-local/studio.log`. To start or
+remove the sign-in helper manually:
+
+```powershell
+Start-ScheduledTask -TaskName 'WebEngine Facial Studio'
+Stop-ScheduledTask -TaskName 'WebEngine Facial Studio'
+Unregister-ScheduledTask -TaskName 'WebEngine Facial Studio' -Confirm:$false
+```
+
+The helper uses Docker's [detached startup command](https://docs.docker.com/reference/cli/docker/desktop/start/).
+
+The same helper also supports `--site-port` and `--bridge-port` (defaults remain
+8129/8766). MetaHuman Studio uses 8137/8767 with its own built site; see
+[managed MetaHuman inference](metahuman.md#managed-local-inference). Windows
+listeners reserve their ports exclusively. Allowed-origin HTTP errors retain
+CORS headers, so a stopped service is reported as 503 rather than being hidden
+by the browser as “Failed to fetch.”
+
+### Manual bridge
+
 For the studio served from `http://127.0.0.1:8129/`, use both routes on its
-default bridge port:
+default bridge port when the sign-in helper is stopped:
 
 ```powershell
 .tools/a2f-client/Scripts/python.exe tools/audio2face/a2f.py serve --endpoint 127.0.0.1:52000 --origin http://127.0.0.1:8129 --replay-clip assets/facial-demo/welcome.face.json --replay-wav assets/facial-demo/welcome.wav
@@ -124,6 +161,8 @@ differently, the bridge repairs a single-sample gap or overlap at the boundary.
 It duplicates the previous sample for a gap or trims the overlapping sample.
 The first packet must begin at zero and larger discontinuities fail validation.
 Inference refuses to replace existing output files; select a new output path.
+For multiple MetaHuman lines, use [the dialogue baker](metahuman-dialogue.md)
+to publish a versioned catalog of validated audio and facial pairs.
 
 `--config settings.json` accepts protobuf JSON fields of `AudioStreamHeader`
 except `audio_header`, which is derived from the WAV. For example:
