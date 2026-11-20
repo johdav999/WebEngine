@@ -126,7 +126,7 @@ fn outputVertex(p: vec3f,n: vec3f,t: vec3f,b: vec3f,uv: vec2f,o: Object) -> Vert
         let warped=cross(surfaceTangent,surfaceBitangent);surfaceNormal=safeNormal(warped*select(1.0,-1.0,dot(warped,surfaceNormal)<0),surfaceNormal);
     }
     out.interactionSurface=o.shadow.z;
-    out.planarSurface=select(0.0,1.0,o.shadow.z>0.5 && abs(dot(frame.reflectionPlane,o.model[3]))<0.01 && abs(dot(normalize((o.normalMatrix*vec4f(0,1,0,0)).xyz),frame.reflectionPlane.xyz))>0.999);
+    out.planarSurface=select(0.0,1.0,o.shadow.w>0.5 && abs(dot(frame.reflectionPlane,o.model[3]))<0.01 && abs(dot(normalize((o.normalMatrix*vec4f(0,1,0,0)).xyz),frame.reflectionPlane.xyz))>0.999);
     let world=o.model*vec4f(position,1);out.clip=frame.viewProjection*world;out.world=world.xyz;
     let wn=safeNormal((o.normalMatrix*vec4f(surfaceNormal,0)).xyz,vec3f(0,1,0));
     let wt=(o.model*vec4f(surfaceTangent,0)).xyz;let wb=(o.model*vec4f(surfaceBitangent,0)).xyz;
@@ -496,8 +496,35 @@ fn hairDirect(axis:vec3f,view:vec3f,light:vec3f,color:vec3f,rough:f32,specular:f
     let multiple=remaining*clamp(color,vec3f(0),vec3f(1))*(.25/3.14159265);
     return min(vec3f(8),max(vec3f(0),(reflected+transmitted+internal+multiple)*cl));
 }
+fn parallaxUv(input: VertexOutput,uv: vec2f,front: bool) -> vec2f {
+    let n=safeNormal(input.normal,vec3f(0,1,0));
+    let t=safeNormal(input.tangent.xyz-n*dot(n,input.tangent.xyz),vec3f(1,0,0));
+    let b=cross(n,t)*input.tangent.w;
+    let perspective=abs(frame.viewProjection[0].w)+abs(frame.viewProjection[1].w)+abs(frame.viewProjection[2].w)>0.00001;
+    let eye=select(-frame.viewForward.xyz,safeNormal(frame.cameraEnvironment.xyz-input.world,n),perspective);
+    let cosine=abs(dot(eye,n));
+    let steps=mix(32.0,8.0,clamp(cosine,0,1));
+    let layer=1.0/ceil(steps);
+    let direction=vec2f(dot(eye,t),dot(eye,b))*sign(material.uv.xy)*select(-1.0,1.0,front);
+    let increment=direction*(material.advanced[7].w*layer/max(cosine,0.12));
+    let dx=dpdx(uv);let dy=dpdy(uv);
+    var location=uv;
+    var gap=1.0-textureSampleGrad(normalTexture,normalSampler,location,dx,dy).a;
+    for(var i=1;i<=32;i++) {
+        if(gap<=0.0) {break;}
+        let next=location-increment;
+        let nextGap=1.0-textureSampleGrad(normalTexture,normalSampler,next,dx,dy).a-f32(i)*layer;
+        if(nextGap<=0.0) {
+            location=mix(location,next,clamp(gap/max(gap-nextGap,0.00001),0,1));
+            break;
+        }
+        location=next;gap=nextGap;
+    }
+    return location;
+}
 fn shade(input: VertexOutput,front: bool) -> vec4f {
-    let uv=input.uv*material.uv.xy+material.uv.zw;
+    var uv=input.uv*material.uv.xy+material.uv.zw;
+    if(materialNormalMap && material.advanced[7].w>0) {uv=parallaxUv(input,uv,front);}
     loadAdvanced(uv);
     // Sample before discard or divergent branches to preserve derivative validity.
     var texel=textureSample(baseTexture,baseSampler,uv);
@@ -655,14 +682,16 @@ fn shade(input: VertexOutput,front: bool) -> vec4f {
     }
     let linear=select(lighting+emission,cloudApply(lighting+emission,input.world,input.fogMode>1.5),input.fogMode>0.5);
     var display=surfaceFog(select(linear/(vec3f(1)+linear),linear,hdrOutput),input);
-    if(materialShader==2u && frame.reflectionOptions.x>0.5 && input.planarSurface>0.5 && material.foamColor.w>0) {
+    if(frame.reflectionOptions.x>0.5 && input.planarSurface>0.5 && material.foamColor.w>0) {
         let clip=frame.reflectionViewProjection*vec4f(input.world,1);
         let uv=clip.xy/max(clip.w,0.0001)*vec2f(0.5,-0.5)+vec2f(0.5);
-        let distorted=uv+normal.xz*0.008*(1.0-rough);
+        let distorted=select(uv,uv+normal.xz*0.008*(1.0-rough),materialShader==2u);
         let inside=clip.w>0 && all(distorted>vec2f(0)) && all(distorted<vec2f(1)) && clip.z>=0 && clip.z<=clip.w;
         let pixel=clamp(frame.viewport.xy+distorted*frame.viewport.zw,frame.viewport.xy+vec2f(0.5),frame.viewport.xy+frame.viewport.zw-vec2f(0.5))/frame.extent.xy;
         let reflected=textureSampleLevel(planarReflection,sceneSampler,pixel,0);
-        let weight=select(0.0,material.foamColor.w*material.horizon.w*(0.02+0.98*pow(1.0-nv,5.0))*reflected.a,inside);
+        let waterResponse=vec3f(material.horizon.w*(0.02+0.98*pow(1.0-nv,5.0)));
+        let pbrResponse=fresnel(clamp(f0,vec3f(0),vec3f(1)),nv)*(1.0-rough*rough);
+        let weight=select(vec3f(0),select(pbrResponse,waterResponse,materialShader==2u)*material.foamColor.w*reflected.a,inside);
         display=mix(display,linearDisplay(reflected.rgb),weight);
     }
     if(materialShader==2u) {display=waterComposite(input,normal,base,display,uv,waterTime,nv)+fogVolumeApply(vec3f(min(abs(interaction.w)*.18,.25)),input.world,true);}

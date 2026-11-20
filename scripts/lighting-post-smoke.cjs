@@ -36,7 +36,26 @@ try{for(const backend of (process.env.BACKEND?[process.env.BACKEND]:['webgpu','w
  await p.evaluate(()=>Module._engine_shadows(0));const sunOff=await shot('sun-off');await p.evaluate(()=>Module._engine_shadows(1));const sunOn=await shot('sun-on');assert(difference(sunOff,sunOn).pixels>80,'Cascaded sun casts a visible shadow');
  await lighting(1,0,.3,1,1,1,3);assert.equal(await p.evaluate(()=>Module._engine_msaa(4)),1);await shot('msaa');
  await p.setViewportSize({width:1180,height:820});const resized=await shot('resized');const generation=await p.evaluate(()=>EngineQuality.snapshot().generation);await p.evaluate(()=>Module._engine_lose_gpu());await p.waitForFunction(g=>EngineQuality.snapshot()?.generation>g&&EngineQuality.snapshot()?.state==='ready',generation,{timeout:180000});const recovered=await shot('recovered');assert(difference(resized,recovered).pixels<100,'Recovery retains lighting and post settings');
- result.backends[backend]={spotDiff,bloomDiff,toneMapperDiff,capabilities:await p.evaluate(()=>EngineQuality.snapshot()),checks:['spot shadow pixels','HDR bloom pixels','PBR Neutral pixels and Reinhard restoration','exposure','grayscale','invalid candidate retention','post disable restores legacy pixels','cascaded sun shadow pixels','MSAA','resize','GPU recovery']};
+ await lighting(1,0,0);
+ const meter=(enabled,halfLife)=>p.evaluate(([on,seconds])=>Module._engine_auto_exposure(on,seconds),[enabled,halfLife]);
+ const card=level=>p.evaluate(v=>Module._engine_exposure_fixture(v),level);
+ const centerRed=pic=>pic.data[4*(Math.floor(pic.height/2)*pic.width+Math.floor(pic.width/2))];
+ assert.equal(await card(.02),1);
+ const darkImage=await shot('dark-card-manual');
+ const dark=centerRed(darkImage);
+ assert.equal(await meter(1,0),1);
+ const darkMetered=centerRed(await shot('dark-card-metered'));
+ assert.equal(await card(.8),1);
+ const brightMetered=centerRed(await shot('bright-card-metered'));
+ assert(Math.abs(darkMetered-brightMetered)<=2,'Meter normalizes both reference cards to the same display brightness');
+ assert(darkMetered>dark+20,'Meter brightens the dark card');
+ assert.equal(await meter(1,-1),0);
+ assert.equal(await p.evaluate(()=>EngineQuality.snapshot().autoExposure),true);
+ assert.equal(await meter(0,.5),1);
+ assert(centerRed(await shot('bright-card-manual'))>brightMetered+20,'Meter darkens the bright card');
+ assert.equal(await card(.02),1);
+ assert(difference(darkImage,await shot('dark-manual-restored')).pixels<20,'Disabling the meter restores manual pixels on the same card');
+ result.backends[backend]={spotDiff,bloomDiff,toneMapperDiff,capabilities:await p.evaluate(()=>EngineQuality.snapshot()),dark, darkMetered, brightMetered, checks:['two-card meter and manual restoration','spot shadow pixels','HDR bloom pixels','PBR Neutral pixels and Reinhard restoration','exposure','grayscale','invalid candidate retention','post disable restores legacy pixels','cascaded sun shadow pixels','MSAA','resize','GPU recovery']};
  console.log(backend+' passed');await p.close();
 }assert.deepEqual(result.errors,[]);}catch(e){result.failure=String(e.stack||e);throw e;}finally{await fs.writeFile(path.join(out,'results.json'),JSON.stringify(result,null,2));await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -1,6 +1,7 @@
 #pragma once
 #include "engine/assets.hpp"
 #include "engine/asset_decode.hpp"
+#include "engine/cooked_manifest.hpp"
 
 namespace engine {
 using BrowserAssetOptions=AssetSourceOptions;
@@ -21,4 +22,7 @@ AssetLoader browserDecodedAssetLoader(std::string url,AssetDecodeKind kind,Brows
 // Shared decoding policy with explicit browser-only worker location.
 AssetLoader browserDecodedAssetLoader(std::string url,AssetDecodeKind kind,AssetDecodeOptions options,std::string workerUrl);
 AssetLoader browserAssetFingerprintLoader(std::string url,AssetSourceOptions options={});
+AssetLoader browserCookedManifestLoader(std::string url,AssetSourceOptions options={});
+// HTTP and SHA-256 verification run on a worker. The owner hydrates finished CPU buffers.
+AssetLoader browserCookedAssetLoader(std::string packageRoot,const CookedAssetEntry&,BrowserDecodeOptions={});
 } // namespace engine

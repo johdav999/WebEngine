@@ -29,6 +29,8 @@ def write_fixture(path: Path, mode: str) -> None:
                            0, 1, (3 if mode == "invalid-index" else 2))
     data = triangle + PNG
     data += b"\0" * (-len(data) % 4)
+    if mode == "large":
+        data += bytes(32 * 1024 * 1024)
     doc = {
         "asset": {"version": "2.0", "generator": "test fixture"},
         "scene": 0,
@@ -69,10 +71,10 @@ def run_fake(path: Path, mode: str) -> int:
     return 0
 
 
-def generate_fake(root: Path, image: Path, weights: Path, mode: str, timeout: str) -> dict:
+def generate_fake(root: Path, image: Path, weights: Path, mode: str, timeout: str, *options: str) -> dict:
     args = trellis.parser().parse_args([
         "--jobs-root", str(root), "generate", "--image", str(image), "--name", "fixture",
-        "--exe", sys.executable, "--models", str(weights), "--timeout", timeout,
+        "--exe", sys.executable, "--models", str(weights), "--timeout", timeout, *options,
     ])
 
     def command(exe, job, reference, models, settings):
@@ -149,6 +151,22 @@ class TrellisWorkflowTests(unittest.TestCase):
         result = self.generate("slow", "1")
         self.assertEqual(result["state"], "timed_out", result)
         self.assertEqual(self.generate("valid")["state"], "succeeded")
+
+    def test_large_master_requires_standalone(self):
+        result = self.generate("large")
+        self.assertEqual(result["state"], "failed", result)
+        self.assertIn("32 MiB", result["detail"])
+        self.assertFalse((Path(result["directory"]) / "model.glb").exists())
+
+        result = generate_fake(self.root, self.image, self.weights, "large", "10", "--standalone")
+        self.assertEqual(result["state"], "succeeded", result)
+        self.assertTrue(result["settings"]["standalone"])
+        self.assertGreater(result["artifact"]["bytes"], trellis.glb.MAX_GLB_BYTES)
+        self.assertTrue((Path(result["directory"]) / "model.glb").is_file())
+
+        result = generate_fake(self.root, self.image, self.weights, "invalid-index", "10", "--standalone")
+        self.assertEqual(result["state"], "failed", result)
+        self.assertIn("triangle index", result["detail"])
 
     def test_concurrent_supervisor_reports_and_cancels_job(self):
         command = [sys.executable, str(THIS), "_generate", str(self.root), str(self.image), str(self.weights)]

@@ -5,6 +5,12 @@ description: Build or extend games using WebEngine's public C++ APIs, applicatio
 
 # WebEngine game integration
 
+For Codex-driven scene authoring, see the [scriptable scene pipeline](references/scene-pipeline.md). It covers recipe-backed asset import, saved-ID edits, reviewable archive transactions and browser/Windows capture.
+
+For local 720p gameplay video and game audio, see
+[gameplay video recording](references/clip-recording.md). Verify recording support
+at the selected engine revision and test each platform used by the game.
+
 For the combined foliage/unlit renderer contract and merge validation commands,
 read [rendering-merge.md](references/rendering-merge.md).
 
@@ -183,3 +189,7 @@ Scene projections are transient; persist stable removal IDs.
 ### Combined renderer synchronization (2026-11-08)
 
 Read [combined renderer contracts](references/rendering-merge.md) when combining foliage wind/instancing with advanced materials, render surfaces, fog and clouds. Preserve distinct shader bindings and pipeline keys; rebuild changed virtual interfaces and validate browser/native targets separately.
+
+For FXAA, TAA, temporal upscaling, automatic exposure, lens effects, bump and parallax mapping, planar reflections or baked diffuse GI, see the [rendering feature contracts](references/rendering-extensions.md).
+
+For build-time asset cooking, persistent cache reuse, release packaging and startup preparation, see [cooked assets](references/cooked-assets.md).

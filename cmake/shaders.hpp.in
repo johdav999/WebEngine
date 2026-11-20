@@ -1,4 +1,6 @@
 #pragma once
+inline constexpr const char* screen_aa_shader=R"WGSL(@SCREEN_AA_WGSL@)WGSL";
+inline constexpr const char* screen_aa_glsl=R"GLSL(@SCREEN_AA_GLSL@)GLSL";
 inline constexpr const char* fog_glsl=R"GLSL(@FOG_GLSL@)GLSL";
 inline constexpr const char* fog_volume_glsl=R"GLSL(@FOG_VOLUME_GLSL@)GLSL";
 inline constexpr const char* fog_grid_shader=R"WGSL(@FOG_GRID_SHADER@)WGSL";

@@ -2,6 +2,7 @@
 #include "engine/asset_decode.hpp"
 #include "engine/mesh_component.hpp"
 #include "engine/actor.hpp"
+#include "archive_fixture_helpers.hpp"
 #include <iostream>
 #include <limits>
 using namespace engine;
@@ -38,7 +39,15 @@ int main() {try {
     check(expanded.valid&&expanded.minimum.x<=base.minimum.x-.79f&&expanded.maximum.y>=base.maximum.y+.79f,"Wind expands rendering bounds without altering geometry");
     MaterialInstance instance(material);auto changed=values;changed.clearcoat=.1f;changed.windAmplitude=1.2f;instance.advanced=changed;
     component.setMaterial(0,instance);
+    auto& camera=scene.spawn("Lens camera").addComponent<CameraComponent>();
+    auto lens=CameraLens::dreamscape();lens.focusDistance=3;lens.focusBlur=6;
+    lens.program={{LensOp::Constant,2,0,0,{.2f,.4f,.7f,1}},{LensOp::Multiply,0,0,2,{}}};
+    camera.setLens(lens);auto invalidLens=lens;invalidLens.program[0].destination=8;
+    rejects([&]{camera.setLens(invalidLens);},"Lens rejects invalid shader register");
+    check(camera.lens().program.front().destination==2,"Failed lens edit preserves published program");
     auto saved=SceneArchive::save(scene);auto restored=SceneArchive::load(saved);
+    auto* restoredCamera=dynamic_cast<CameraComponent*>(restored.scene->findSavedNode(camera.savedId()));
+    check(restoredCamera&&restoredCamera->lens().focusBlur==6&&restoredCamera->lens().diffusion==lens.diffusion&&restoredCamera->lens().program[1].op==LensOp::Multiply,"Camera lens and fragment program survive archive 44");
     const auto* actor=dynamic_cast<const Actor*>(restored.scene->children().at(0).get());
     check(actor!=nullptr,"Actor restored");
     const auto* mesh=dynamic_cast<const MeshComponent*>(actor->children().at(0).get());
@@ -52,8 +61,21 @@ int main() {try {
     check(hairLoaded.materials.at(0)->shader==MaterialShader::Hair&&hairLoaded.materials.at(0)->roughness==.6f&&hairLoaded.materials.at(0)->advanced.specular==.35f,"Hair factors survive archive 43");
     auto legacyHair=hairBytes;legacyHair[8]=std::byte{42};
     rejects([&]{SceneArchive::loadAssets(legacyHair);},"Archive 42 cannot introduce a new hair shader enum");
-    auto legacyPbr=bytes;legacyPbr[8]=std::byte{42};
-    check(SceneArchive::loadAssets(legacyPbr).materials.at(0)->shader==MaterialShader::Pbr,"Existing archive 42 materials remain readable");
+    auto relief=std::make_shared<Material>();relief->normalTexture=packed;
+    relief->advanced.parallaxDepth=.127123f;relief->planarReflectionStrength=.734567f;
+    AssetLibrary reliefLibrary;reliefLibrary.materials={relief};
+    auto legacyPbr=SceneArchive::saveAssets(reliefLibrary);
+    const auto restoredRelief=SceneArchive::loadAssets(legacyPbr).materials.at(0);
+    check(restoredRelief->advanced.parallaxDepth==relief->advanced.parallaxDepth&&restoredRelief->planarReflectionStrength==relief->planarReflectionStrength&&restoredRelief->normalTexture->pixels==packed->pixels,"Archive 44 retains normal-height assets, depth and mirror strength");
+    const auto extension=std::bit_cast<std::array<std::byte,8>>(std::array{relief->advanced.parallaxDepth,relief->planarReflectionStrength});
+    const auto fields=std::search(legacyPbr.begin()+24,legacyPbr.end(),extension.begin(),extension.end());
+    check(fields!=legacyPbr.end(),"Expected v44 material extension in fixture");
+    legacyPbr.erase(fields,fields+extension.size());
+    for(auto version:{42u,43u}) {
+        repairFixture(legacyPbr,version);
+        const auto previous=SceneArchive::loadAssets(legacyPbr).materials.at(0);
+        check(previous->shader==MaterialShader::Pbr&&previous->advanced.parallaxDepth==0&&previous->planarReflectionStrength==0,"Existing PBR archives load with relief and planar capture disabled");
+    }
     MaterialInstance hairInstance(material);hairInstance.shader=MaterialShader::Hair;component.setMaterial(0,hairInstance);
     auto hairScene=SceneArchive::load(SceneArchive::save(scene));
     const auto* hairActor=dynamic_cast<const Actor*>(hairScene.scene->children().at(0).get());

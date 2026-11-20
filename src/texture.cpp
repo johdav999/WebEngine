@@ -49,9 +49,59 @@ std::shared_ptr<const Texture> Texture::white() {
 std::shared_ptr<const Texture> Texture::flatNormal() {
     static const auto value=[] { auto t=std::make_shared<Texture>();t->name="Flat normal";t->width=t->height=1;t->pixels={128,128,255,255};return t; }();return value;
 }
+std::shared_ptr<const Texture> Texture::normalHeightFromBump(const Texture& height,float strength) {
+    if(!height.width||!height.height||height.width>4096||height.height>4096||
+       height.pixels.size()!=std::uint64_t(height.width)*height.height*4||
+       !std::isfinite(strength)||strength<0||strength>1||
+       (height.wrapU!=TextureWrap::Clamp&&height.wrapU!=TextureWrap::Repeat)||
+       (height.wrapV!=TextureWrap::Clamp&&height.wrapV!=TextureWrap::Repeat))
+        throw std::invalid_argument("Invalid bump texture or bump strength");
+    auto result=std::make_shared<Texture>();
+    result->name=height.name+" (normal and height)";
+    result->width=height.width;result->height=height.height;
+    result->wrapU=height.wrapU;result->wrapV=height.wrapV;
+    result->pixels.resize(height.pixels.size());
+    const auto coordinate=[](int i,int extent,TextureWrap wrap) {
+        return wrap==TextureWrap::Clamp?std::clamp(i,0,extent-1):(i+extent)%extent;
+    };
+    const auto sample=[&](int x,int y) {
+        x=coordinate(x,int(height.width),height.wrapU);
+        y=coordinate(y,int(height.height),height.wrapV);
+        return height.pixels[(std::size_t(y)*height.width+x)*4]/255.f;
+    };
+    const auto encode=[](float component){return std::uint8_t(std::lround((component*.5f+.5f)*255));};
+    for(int y=0;y<int(height.height);++y) for(int x=0;x<int(height.width);++x) {
+        const float dx=(sample(x+1,y)-sample(x-1,y))*(.5f*height.width*strength);
+        const float dy=(sample(x,y+1)-sample(x,y-1))*(.5f*height.height*strength);
+        const Vec3 normal=normalized(Vec3{-dx,-dy,1});
+        const auto offset=(std::size_t(y)*height.width+x)*4;
+        result->pixels[offset]=encode(normal.x);result->pixels[offset+1]=encode(normal.y);
+        result->pixels[offset+2]=encode(normal.z);result->pixels[offset+3]=height.pixels[offset];
+    }
+    return result;
+}
+std::span<const TextureMip> Texture::cookedMipTail(TextureSemantic semantic) const {
+    const auto index=static_cast<std::size_t>(semantic);
+    if(index>=cookedMipTails.size()) throw std::invalid_argument("Unknown texture semantic");
+    const auto& tail=cookedMipTails[index];
+    if(tail.empty()) return {};
+    auto w=width,h=height;
+    for(const auto& mip:tail) {
+        if(w<=1&&h<=1) throw std::invalid_argument("Excess cooked mip levels");
+        w=std::max(w/2,1u);h=std::max(h/2,1u);
+        if(mip.width!=w||mip.height!=h||mip.pixels.size()!=std::uint64_t(w)*h*4)
+            throw std::invalid_argument("Invalid cooked mip dimensions");
+    }
+    if(w!=1||h!=1) throw std::invalid_argument("Incomplete cooked mip chain");
+    return tail;
+}
 std::vector<TextureMip> Texture::mipChain(TextureSemantic semantic) const {
     if(!width||!height||width>4096||height>4096||pixels.size()!=std::uint64_t(width)*height*4) throw std::invalid_argument("Invalid texture pixels");
     std::vector<TextureMip> levels;levels.push_back({width,height,pixels});
+    if(auto tail=cookedMipTail(semantic);!tail.empty()) {
+        levels.insert(levels.end(),tail.begin(),tail.end());
+        return levels;
+    }
     auto linear=[](float v) { return v<=0.04045f ? v/12.92f : std::pow((v+0.055f)/1.055f,2.4f); };
     auto srgb=[](float v) { return v<=0.0031308f ? v*12.92f : 1.055f*std::pow(v,1/2.4f)-0.055f; };
     while(levels.back().width>1||levels.back().height>1) {

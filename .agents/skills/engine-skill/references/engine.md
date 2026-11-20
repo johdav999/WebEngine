@@ -39,6 +39,7 @@ Use public CMake targets. Do not copy private renderer source lists, SDL/Dawn/D3
 | Portable scene/game code | `engine_core`; enable optional libraries only for required features |
 | Browser renderer | `WebEngine::Browser` owns renderer sources, embedded shaders, WebGPU port and WebGL2 requirements |
 | Browser services | Link the needed `engine_assets_browser`, `engine_audio_browser`, `engine_gui_browser` adapters at the host boundary |
+| Gameplay video | Opt-in browser canvas recorder and `DesktopHost` MP4 recording with optional game audio. See `docs/clip-recording.md`. |
 | Windows host | `WebEngine::Desktop`, public `engine/desktop.hpp`; enable `WEBENGINE_BUILD_WINDOWS` |
 | Windows services/distribution | Consult `WebEngine::Platform`, `WebEngine::WindowsRuntime` and the desktop/distribution contracts at the pin |
 | Source-linked optional plugins | `WebEngine::Modules`; consumers may configure `modules/` without the renderer |
@@ -672,3 +673,5 @@ transient projection; explicitly clear if the scene will
 outlive its stream. Games own biome/harvest/storage/content policy and collision
 readiness gating. Read docs/foliage-dense-validation.md for actual M6 checks and
 limits; this does not add GPU culling/indirect draws. Check the consumer pin.
+
+For build-time asset cooking, persistent cache reuse, release packaging and startup preparation, see [cooked assets](cooked-assets.md).

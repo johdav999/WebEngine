@@ -12,6 +12,8 @@ PNG = b"\x89PNG\r\n\x1a\n"
 JPEG = b"\xff\xd8\xff"
 # Keep the generated profile within the default GlbImportOptions limits.
 MAX_GLB_BYTES = 32 * 1024 * 1024
+# Standalone masters can retain larger embedded PNG maps.
+MAX_STANDALONE_GLB_BYTES = 128 * 1024 * 1024
 MAX_VERTICES = 1_000_000
 MAX_TEXTURE_BYTES = 128 * 1024 * 1024
 MAX_JSON_BYTES = 1024 * 1024
@@ -132,9 +134,10 @@ def _geometry(stream, base: int, doc: dict, spans: list, textures: list, face_li
     return {"triangles": triangles, "vertices": vertices, "bounds": {"min": minimum, "max": maximum}}
 
 
-def inspect(path: Path, *, face_limit: int, atlas_limit: int) -> dict:
+def inspect(path: Path, *, face_limit: int, atlas_limit: int, standalone: bool = False) -> dict:
     size = path.stat().st_size
-    require(28 <= size <= MAX_GLB_BYTES, "GLB outside the allowed file size")
+    size_limit = MAX_STANDALONE_GLB_BYTES if standalone else MAX_GLB_BYTES
+    require(28 <= size <= size_limit, f"GLB outside the allowed file size ({size_limit // (1024 * 1024)} MiB)")
     with path.open("rb") as stream:
         magic, version, total, json_size, json_chunk = struct.unpack("<4sIII4s", stream.read(20))
         require(magic == b"glTF" and version == 2 and total == size, "invalid GLB 2 header")

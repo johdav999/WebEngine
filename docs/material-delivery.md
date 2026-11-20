@@ -51,6 +51,7 @@ archive transport.
 | windDirection / windAmplitude | (1,0,0) / 0; nonzero direction with amplitude >0, amplitude 0..10 local units |
 | windFrequency / windSpeed | 1 / 1, 0..100 / -100..100 |
 | clearcoatNormalScale | 1, validated nonnegative bounded normal strength |
+| parallaxDepth | 0 / 0–0.2 UV tile depths. Opaque non-layered PBR samples normal-map alpha. [Height input and authoring](material-relief.md) |
 
 The material shader enum is Pbr/Unlit/Water/Hair. Manifest names clearcoat, glass,
 subsurface, foliage and cloth select PBR with explicit advanced factors. The

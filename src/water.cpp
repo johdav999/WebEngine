@@ -71,26 +71,29 @@ bool waterSceneInputsRequired(const Scene& scene,std::uint32_t mask) {
 void validateWaterTime(double seconds) {
     if(!std::isfinite(seconds)||std::abs(seconds)>1e6) throw std::invalid_argument("Water time must be finite and within +/-1000000 seconds");
 }
-bool waterPlanarReflectionRequired(const Scene& scene,std::uint32_t mask) {
+namespace {
+bool requiresPlane(const Material& m,bool waterOnly) {
+    return (!waterOnly || m.shader==MaterialShader::Water) && m.planarCaptureStrength()>0;
+}
+bool reflectionRequired(const Scene& scene,std::uint32_t mask,bool waterOnly) {
     bool required=false;
     scene.visit([&](const Node& node,const Mat4&) {
         const auto* mesh=dynamic_cast<const MeshComponent*>(&node);
         if(required||!mesh||!mesh->mesh||!mesh->isActiveInHierarchy()||mesh->layer!=RenderLayer::World||!(mesh->visibilityMask&mask)) return;
         for(std::size_t slot=0;slot<std::max<std::size_t>(1,mesh->mesh->materials.size());++slot) {
             const auto m=mesh->resolvedMaterial(slot,false);
-            if(m.shader==MaterialShader::Water&&m.water.planarReflectionStrength>0&&m.water.reflectionStrength>0) {required=true;break;}
+            if(requiresPlane(m,waterOnly)) {required=true;break;}
         }
     });return required;
 }
-std::optional<WaterReflection> waterReflection(std::span<const MeshDraw> draws,Vec3 eye) {
+std::optional<PlanarReflection> selectPlane(std::span<const MeshDraw> draws,Vec3 eye,bool waterOnly) {
     for(const auto& draw:draws) {
-        if(!draw.cameraVisible||draw.layer!=RenderLayer::World||draw.material.shader!=MaterialShader::Water
-            ||draw.material.water.planarReflectionStrength<=0||draw.material.water.reflectionStrength<=0) continue;
+        if(!draw.cameraVisible||draw.layer!=RenderLayer::World||!requiresPlane(draw.material,waterOnly)) continue;
         auto n=normalized(transformDirection(draw.normal,{0,1,0}));
         if(dot(n,n)<.5f) continue;
         const auto origin=transformPoint(draw.model,{});float d=-dot(n,origin);
         if(dot(n,eye)+d<0) {n=n*-1;d=-d;}
-        WaterReflection out;out.plane={n.x,n.y,n.z,d};
+        PlanarReflection out;out.plane={n.x,n.y,n.z,d};
         const std::array<float,3> v={n.x,n.y,n.z};
         for(int c=0;c<3;++c) for(int r=0;r<3;++r) out.mirror.m[c*4+r]-=2*v[c]*v[r];
         out.mirror.m[12]=-2*d*n.x;out.mirror.m[13]=-2*d*n.y;out.mirror.m[14]=-2*d*n.z;
@@ -98,6 +101,11 @@ std::optional<WaterReflection> waterReflection(std::span<const MeshDraw> draws,V
     }
     return std::nullopt;
 }
+} // namespace
+bool planarReflectionRequired(const Scene& scene,std::uint32_t mask) {return reflectionRequired(scene,mask,false);}
+bool waterPlanarReflectionRequired(const Scene& scene,std::uint32_t mask) {return reflectionRequired(scene,mask,true);}
+std::optional<PlanarReflection> planarReflection(std::span<const MeshDraw> draws,Vec3 eye) {return selectPlane(draws,eye,false);}
+std::optional<WaterReflection> waterReflection(std::span<const MeshDraw> draws,Vec3 eye) {return selectPlane(draws,eye,true);}
 std::optional<UnderwaterView> underwaterView(const Scene& scene,Vec3 eye,std::uint32_t mask) {
     std::optional<UnderwaterView> result;
     scene.visit([&](const Node& node,const Mat4& world) {

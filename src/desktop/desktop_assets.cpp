@@ -1,4 +1,6 @@
 #include "engine/asset_desktop.hpp"
+#include "engine/cooked_asset.hpp"
+#include "../asset_sha256.hpp"
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -142,5 +144,29 @@ AssetLoader DesktopAssetExecutor::decodedFileLoader(std::filesystem::path path,A
 AssetLoader DesktopAssetExecutor::decodedAssetLoader(const DesktopFiles& files,std::filesystem::path relative,AssetDecodeKind kind,AssetDecodeOptions options) const {
     (void)files.assetPath(relative);
     return makeLoader([files,relative=std::move(relative)]{return files.assetPath(relative);},decoder(kind,options),options.source);
+}
+AssetLoader DesktopAssetExecutor::cookedAssetLoader(const DesktopFiles& files,std::filesystem::path root,
+    const CookedAssetEntry& entry,AssetDecodeOptions options) const {
+    const auto relative=root/entry.objectPath();
+    (void)files.assetPath(relative);
+    validate(options.source);
+    if(!options.maxResultBytes || options.maxResultBytes>desktopFileLimit)
+        throw std::invalid_argument("Invalid cooked allocation limit");
+    options.source.maxBytes=std::min(options.source.maxBytes,entry.bytes);
+    auto decode=[digest=entry.sha256,size=entry.bytes,kind=entry.kind,limit=options.maxResultBytes]
+        (std::span<const std::byte> bytes)->Publish {
+        if(bytes.size()!=size || asset_detail::sha256(bytes)!=digest)
+            throw std::invalid_argument("Cooked object size or SHA-256 mismatch");
+        switch(kind) {
+        case CookedKind::Mesh:
+            return [asset=loadCookedMesh(bytes,limit)](const AssetLoadContext& ctx){ctx.complete(asset);};
+        case CookedKind::Texture:
+            return [asset=loadCookedTexture(bytes,limit)](const AssetLoadContext& ctx){ctx.complete(asset);};
+        case CookedKind::Terrain:
+            return [asset=loadCookedTerrain(bytes,limit)](const AssetLoadContext& ctx){ctx.complete(asset);};
+        }
+        throw std::invalid_argument("Invalid cooked object type");
+    };
+    return makeLoader([files,relative]{return files.assetPath(relative);},std::move(decode),options.source);
 }
 }

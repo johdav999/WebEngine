@@ -175,27 +175,56 @@ D3D12_GPU_DESCRIPTOR_HANDLE postBinding(Frame& frame,ID3D12Resource* bloom) {
     view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;view.Texture2D.MipLevels=1;
     for(UINT i=0;i<2;++i)device_->CreateShaderResourceView(images[i],&view,srvCpu(frame,first+i));return srvGpu(frame,first);
 }
-void drawPost(Frame& frame,UINT backBuffer) {
-    if(!bloomPipeline_){auto p=fullPipeline();p.VS={d3d12_shaders::fullVS,sizeof(d3d12_shaders::fullVS)};
-        p.PS={d3d12_shaders::bloomPS,sizeof(d3d12_shaders::bloomPS)};p.RTVFormats[0]=DXGI_FORMAT_R16G16B16A16_FLOAT;
-        checked(device_->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&bloomPipeline_)),"Create bloom pipeline");
-        p.PS={d3d12_shaders::compositePS,sizeof(d3d12_shaders::compositePS)};p.RTVFormats[0]=DXGI_FORMAT_R8G8B8A8_UNORM;
-        checked(device_->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&compositePipeline_)),"Create composite pipeline");}
-    const auto& post=quality_.post;const std::array<float,8> settings{std::exp2(post.exposure),post.bloomStrength,post.bloomThreshold,0,post.saturation,post.contrast,float(post.toneMapper),0};
-    list_->SetGraphicsRootConstantBufferView(8,upload(frame,settings.data(),sizeof(settings)));
-    auto draw=[&](D3D12_CPU_DESCRIPTOR_HANDLE target,UINT w,UINT h,ID3D12PipelineState* pipeline,D3D12_GPU_DESCRIPTOR_HANDLE bindings){
+void drawPost(Frame& frame,UINT backBuffer,double intervalMs) {
+    const auto prepare=[&](ComPtr<ID3D12PipelineState>& cached,D3D12_SHADER_BYTECODE shader,DXGI_FORMAT format){
+        if(cached)return;
+        auto p=fullPipeline();p.VS={d3d12_shaders::fullVS,sizeof(d3d12_shaders::fullVS)};
+        p.PS=shader;p.RTVFormats[0]=format;
+        checked(device_->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&cached)),"Create HDR post pipeline");
+    };
+    if(quality_.post.bloomStrength>0)prepare(bloomPipeline_,{d3d12_shaders::bloomPS,sizeof(d3d12_shaders::bloomPS)},DXGI_FORMAT_R16G16B16A16_FLOAT);
+    if(quality_.post.autoExposure)prepare(meterPipeline_,{d3d12_shaders::meterPS,sizeof(d3d12_shaders::meterPS)},DXGI_FORMAT_R16G16B16A16_FLOAT);
+    prepare(compositePipeline_,{d3d12_shaders::compositePS,sizeof(d3d12_shaders::compositePS)},DXGI_FORMAT_R8G8B8A8_UNORM);
+    const auto& post=quality_.post;const std::array<float,8> settings{std::exp2(post.exposure),post.bloomStrength,post.bloomThreshold,float(post.autoExposure),post.saturation,post.contrast,float(post.toneMapper),post.exposureBlend(intervalMs,meterValid_)};
+    struct PostUniform {std::array<float,8> settings;LensUniform lens;};
+    PostUniform postUniform{settings,{}};
+    list_->SetGraphicsRootConstantBufferView(8,upload(frame,&postUniform,sizeof(postUniform)));
+    list_->SetGraphicsRootDescriptorTable(12,waterBinding(frame));
+    auto draw=[&](D3D12_CPU_DESCRIPTOR_HANDLE target,UINT w,UINT h,ID3D12PipelineState* pipeline,D3D12_GPU_DESCRIPTOR_HANDLE bindings,const D3D12_RECT* scissor=nullptr){
         const D3D12_VIEWPORT viewport{0,0,float(w),float(h),0,1};const D3D12_RECT rect{0,0,LONG(w),LONG(h)};
-        list_->RSSetViewports(1,&viewport);list_->RSSetScissorRects(1,&rect);list_->OMSetRenderTargets(1,&target,FALSE,nullptr);
+        list_->RSSetViewports(1,&viewport);list_->RSSetScissorRects(1,scissor?scissor:&rect);list_->OMSetRenderTargets(1,&target,FALSE,nullptr);
         list_->SetGraphicsRootDescriptorTable(9,bindings);list_->SetPipelineState(pipeline);list_->DrawInstanced(3,1,0,0);++postPasses_;
     };
+    auto* metered=hdrColor_.Get();
+    if(post.autoExposure) {
+        if(!meterTargets_[0]) {
+            for(UINT i=0;i<2;++i)meterTargets_[i]=colorTarget(1,1,DXGI_FORMAT_R16G16B16A16_FLOAT,1,rtv(frameCount+11+i));
+        }
+        const auto next=1u-meterIndex_;
+        auto* previous=meterTargets_[meterIndex_].Get();
+        if(meterValid_)transition(*list_.Get(),previous,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        draw(rtv(frameCount+11+next),1,1,meterPipeline_.Get(),postBinding(frame,meterValid_?previous:hdrColor_.Get()));
+        if(meterValid_)transition(*list_.Get(),previous,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        metered=meterTargets_[next].Get();meterIndex_=next;
+        transition(*list_.Get(),metered,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    }
+    meterValid_=post.autoExposure;
     if(post.bloomStrength>0){
         GpuSpan timing(*this,"Bloom");
-        draw(rtv(frameCount+2),std::max(1u,(width_+3)/4),std::max(1u,(height_+3)/4),bloomPipeline_.Get(),postBinding(frame,hdrColor_.Get()));++bloomPasses_;
+        draw(rtv(frameCount+2),std::max(1u,(width_+3)/4),std::max(1u,(height_+3)/4),bloomPipeline_.Get(),postBinding(frame,metered));++bloomPasses_;
         transition(*list_.Get(),bloom_.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
     GpuSpan timing(*this,"Composition");
-    transition(*list_.Get(),targets_[backBuffer].Get(),D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_RENDER_TARGET);
-    draw(rtv(backBuffer),width_,height_,compositePipeline_.Get(),postBinding(frame,post.bloomStrength>0?bloom_.Get():hdrColor_.Get()));
+    if(!aaInput_)transition(*list_.Get(),targets_[backBuffer].Get(),D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const auto destination=rtv(aaInput_?frameCount+9:backBuffer);
+    const auto inputs=postBinding(frame,post.bloomStrength>0?bloom_.Get():metered);
+    draw(destination,width_,height_,compositePipeline_.Get(),inputs);
+    forLensViews(views_,resolved_,waterTime_,[&](const auto& view,const LensUniform& lens) {
+        postUniform.lens=lens;list_->SetGraphicsRootConstantBufferView(8,upload(frame,&postUniform,sizeof(postUniform)));
+        const D3D12_RECT scissor{LONG(view.x),LONG(view.y),LONG(view.x+view.width),LONG(view.y+view.height)};
+        draw(destination,width_,height_,compositePipeline_.Get(),inputs,&scissor);
+    });
+    if(post.autoExposure)transition(*list_.Get(),metered,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
     if(post.bloomStrength>0)transition(*list_.Get(),bloom_.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
     transition(*list_.Get(),hdrColor_.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
 }

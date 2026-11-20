@@ -44,6 +44,7 @@ struct MaterialAdvanced {
     Vec2 uvSpeed{};
     Vec3 windDirection{1,0,0};
     float windAmplitude=0,windFrequency=1,windSpeed=1,clearcoatNormalScale=1;
+    float parallaxDepth=0; // UV tile depth [0,.2]; uses normalTexture alpha, white at the top.
     // Packed map contract: surface RGBA=coat/coat roughness/transmission/thickness;
     // color top half=sheen RGB/roughness A, bottom=subsurface RGB/strength A.
     // Anisotropy RG=encoded direction, B=strength, A=specular strength.
@@ -74,6 +75,11 @@ struct Material {
     Material parameters() const; // Metadata-free copy for allocation-free frame collection.
     static std::shared_ptr<const Material> standard();
     RenderSurfaceHandle baseColorSurface; // Runtime only; baseColorTexture supplies the fallback.
+    float planarReflectionStrength=0; // PBR World receiver, local Y=0, 0..1.
+    float planarCaptureStrength() const {
+        if(shader==MaterialShader::Water) return water.reflectionStrength>0 ? water.planarReflectionStrength : 0.f;
+        return shader==MaterialShader::Pbr && (alphaMode==AlphaMode::Opaque || alphaMode==AlphaMode::Mask) ? planarReflectionStrength : 0.f;
+    }
 };
 struct MaterialInstance {
     MaterialInstance()=default;
@@ -93,6 +99,7 @@ struct MaterialInstance {
     // Engaged null overrides deliberately clear a map; disengaged overrides inherit.
     std::optional<std::shared_ptr<const Texture>> baseColorTexture,metallicRoughnessTexture,normalTexture,occlusionTexture,emissiveTexture;
     RenderSurfaceHandle baseColorSurface; // Runtime instance override; empty inherits the asset binding.
+    std::optional<float> planarReflectionStrength;
     Material resolve(const std::shared_ptr<const Material>& fallback=Material::standard(),bool metadata=true) const;
 };
 // By-value effective binding. Names/import paths are excluded from GPU identity.

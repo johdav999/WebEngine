@@ -3,6 +3,9 @@
 #include <filesystem>
 
 namespace engine {
+class ClipAudioTap;
+class ClipEncoder;
+
 struct DesktopAudioDiagnostics {
     bool ready=false,active=false;
     std::uint64_t mixedFrames=0;
@@ -43,6 +46,8 @@ public:
     void clearEffects() noexcept override;
     DesktopAudioDiagnostics diagnostics() const;
 private:
+    friend class ClipEncoder;
+    std::shared_ptr<ClipAudioTap> clipAudioTap() const noexcept;
     struct Impl;std::unique_ptr<Impl> impl_;
 };
 // Bounded RIFF/WAVE decode to the existing immutable PCM resource. No device opens.

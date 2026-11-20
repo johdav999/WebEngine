@@ -157,6 +157,11 @@ struct SightSettings {
     void validate() const;
 };
 struct SightObservation { ActorId target;Vec3 position;float distance=0; };
+class SceneSpatialIndex;
+// Uses a refreshed actor index to find nearby candidates, excluding the observer.
+// Apply game policies before testing candidates with observeActor.
+void querySightCandidates(const Scene&,const SceneSpatialIndex&,ActorId observer,
+    std::vector<ActorId>& result,const SightSettings& settings={});
 // Explicit candidate keeps query count application-budgeted. Uses simulation
 // poses, not camera visibility. Bodies of observer/target and sensors are ignored.
 // Does not create a physics world when none exists. No memory/subscription retained.

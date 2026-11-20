@@ -1,5 +1,6 @@
 #pragma once
 #include "engine/math.hpp"
+#include "engine/planar_reflection.hpp"
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -68,10 +69,7 @@ std::array<float,38> waterParameters(const WaterSettings& settings);
 // Screen-space effects are supported only on active World-layer water.
 bool waterSceneInputsRequired(const Scene& scene,std::uint32_t visibilityMask=0xffffffffu);
 bool waterPlanarReflectionRequired(const Scene& scene,std::uint32_t visibilityMask=0xffffffffu);
-struct WaterReflection {
-    std::array<float,4> plane{}; // Normal points toward the original camera.
-    Mat4 mirror=Mat4::identity();
-};
+using WaterReflection=PlanarReflection;
 // First camera-visible World water requesting planar reflection wins. No scene mutation.
 std::optional<WaterReflection> waterReflection(std::span<const MeshDraw> draws,Vec3 eye);
 struct UnderwaterView {

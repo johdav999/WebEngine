@@ -118,6 +118,7 @@ private:
     AssetRequest loadErased(const AssetId&,std::type_index);
     AssetRequest loadAny(const AssetId&);
     friend class AssetPreparation;
+    friend class CookedManifest;
 };
 
 struct AssetPreparationProgress {

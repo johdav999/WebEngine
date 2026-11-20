@@ -65,6 +65,8 @@
         document.querySelector('#shadow-filter').value = next.shadowFilterTaps;
       }
       }
+      field('screen-aa').value = String(next.screenAntiAliasing ?? 0);
+      field('screen-aa').disabled = next.state !== 'ready';
       const formats = ['BC','ETC2','ASTC'].filter(name => next[`compression${name}`]);
       const rendererLabel=next.backend==='webgl2'?`WebGL 2 · ${next.effectiveCompactPbr?'compact PBR':'basic lighting'}`:'WebGPU';
       report.textContent = next.generation ? `${rendererLabel} · ${next.state} · MSAA ${next.effectiveMsaaSamples === 4 ? '4×' : 'off'}${next.msaaSamples === 4 && !next.msaa4x ? ' (4× unsupported)' : ''} · ${next.maxLights} lights, spotlights ${next.spotLights ? 'on' : 'unavailable'} (spot shadows ${next.spotLightShadows ? "available" : "unavailable"}) · GPU generation ${next.generation} · max texture ${next.maxTextureDimension2D} · timestamps ${next.timestampQuery ? 'available' : 'unavailable'} · compression ${formats.join(', ') || 'RGBA fallback'}` : `${next.state} · GPU capabilities pending`;
@@ -119,6 +121,10 @@
       report.textContent = 'Anti-aliasing could not be changed. Previous settings retained.';
     }
   });
+  field('screen-aa').addEventListener('change', () => {
+    if (Module._engine_screen_aa(Number(field('screen-aa').value), .67)) profile.value = 'custom';
+    else field('screen-aa').value = String(state.screenAntiAliasing ?? 0);
+  });
   document.querySelector('#quality-form').addEventListener('submit', event => {
     event.preventDefault(); apply(true);
   });
@@ -131,6 +137,7 @@
   <label><input id="post-enabled" type="checkbox"> HDR post-processing</label>
   <label>Tone mapper<select id="post-tone-mapper"><option value="0">Reinhard</option><option value="1">PBR Neutral</option></select></label>
   <label>Exposure (stops)<input id="post-exposure" type="number" min="-8" max="8" step=".25" value="0"></label>
+  <label><input id="post-auto-exposure" type="checkbox">Automatic exposure</label>
   <label>Bloom strength<input id="post-bloom" type="number" min="0" max="2" step=".05" value=".15"></label>
   <label>Bloom threshold<input id="post-threshold" type="number" min="0" max="32" step=".25" value="1"></label>
   <label>Saturation<input id="post-saturation" type="number" min="0" max="2" step=".1" value="1"></label>
@@ -144,11 +151,17 @@
     if(window.Module?._engine_webgl_pbr?.(+compact.checked))EngineQuality.markCustom();
     else compact.checked=!!EngineQuality.snapshot()?.webGlPbr;
   };
+  const meter=panel.querySelector('#post-auto-exposure');
+  meter.onchange=()=>{
+    if(window.Module?._engine_auto_exposure?.(+meter.checked,EngineQuality.snapshot()?.exposureHalfLife ?? .5))EngineQuality.markCustom();
+    else meter.checked=!!EngineQuality.snapshot()?.autoExposure;
+  };
   let lastSettings='';
   window.EngineLightingReport=state=>{
     compact.closest('label').hidden=state.backend!=='webgl2';
     compact.disabled=!state.compactPbr;
     compact.checked=!!state.webGlPbr;
+    meter.checked=!!state.autoExposure;
     const values=[state.postEnabled,state.postExposure,state.postBloom,state.postThreshold,state.postSaturation,state.postContrast,state.directionalCascades,state.shadowDistance,state.postToneMapper];
     const key=JSON.stringify(values);if(key===lastSettings||values.some(v=>v===undefined))return;lastSettings=key;
     panel.querySelector('#post-enabled').checked=values[0];

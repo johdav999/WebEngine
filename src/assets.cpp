@@ -1,5 +1,7 @@
 #include "engine/performance_timeline.hpp"
 #include "engine/assets.hpp"
+#include "engine/cooked_manifest.hpp"
+#include "engine/terrain.hpp"
 #include <algorithm>
 #include <atomic>
 #include <map>
@@ -109,6 +111,28 @@ struct AssetManager::Impl {
 };
 AssetManager::AssetManager():impl_(std::make_unique<Impl>()) {}
 AssetManager::~AssetManager() { clear(); }
+void CookedManifest::mount(AssetManager& manager,
+    const std::function<AssetLoader(const CookedAssetEntry&)>& factory) const {
+    auto& registry=*manager.impl_;
+    registry.requireIdle();
+    if(!factory) throw std::invalid_argument("Missing cooked asset loader factory");
+    if(!registry.staging.empty()) throw std::logic_error("Cannot mount during asset reload");
+    AssetManager::Impl::MutationGuard guard(registry.updating);
+    decltype(registry.registrations) staged;
+    for(const auto& [key,entry]:entries_) {
+        if(registry.registrations.contains(key))
+            throw std::invalid_argument("Cooked asset ID already registered: "+key);
+        auto loader=factory(entry);
+        if(!loader) throw std::invalid_argument("Missing loader for cooked asset: "+key);
+        std::type_index type=typeid(Mesh);
+        if(entry.kind==CookedKind::Texture) type=typeid(Texture);
+        if(entry.kind==CookedKind::Terrain) type=typeid(TerrainAsset);
+        std::vector<std::string> dependencies;
+        for(const auto& dep:entry.dependencies) dependencies.push_back(dep.value());
+        staged.emplace(key,AssetManager::Impl::Registration{type,std::move(loader),std::move(dependencies)});
+    }
+    registry.registrations.merge(staged); // Transfers already allocated nodes.
+}
 void AssetManager::registerErased(AssetId id,std::type_index type,AssetLoader loader) {
     impl_->requireIdle();if(!loader) throw std::invalid_argument("Expected an asset loader");
     if(!impl_->registrations.emplace(id.value(),Impl::Registration{type,std::move(loader),{}}).second)

@@ -1,4 +1,5 @@
 #pragma once
+#include "screen_aa.hpp"
 #include "engine/renderer.hpp"
 #include "engine/mesh_instances.hpp"
 #include "engine/gui.hpp"
@@ -6,6 +7,7 @@
 #include "lighting_zones_render.hpp"
 #include "fog_light_cache.hpp"
 #include "cloud_render.hpp"
+#include "texture_mip_residency.hpp"
 #include <emscripten/html5.h>
 #include <GLES3/gl3.h>
 #include <unordered_map>
@@ -69,7 +71,13 @@ private:
         std::uint64_t bytes=0;
         bool deformed=false;
     };
-    struct GpuTexture { std::weak_ptr<const Texture> source;GLuint image=0;std::uint64_t bytes=0; };
+    struct GpuTexture {
+        std::weak_ptr<const Texture> source;
+        GLuint image=0;
+        std::uint64_t bytes=0;
+        TextureMipRange mips;
+        std::vector<TextureMip> generated;
+    };
     struct GpuSurface {
         std::weak_ptr<const RenderSurface> source;
         GLuint framebuffer=0,color=0,depth=0;
@@ -84,7 +92,10 @@ private:
     FxFrame fx_;
     std::vector<Vertex> deformed_;
     std::unordered_map<const Mesh*,GpuMesh> meshes_;
-    std::unordered_map<const Texture*,GpuTexture> textures_,anisotropicTextures_;
+    std::unordered_map<const Texture*,GpuTexture> textures_,anisotropicTextures_,residentMaterialTextures_;
+    TextureMipRequests textureMipRequests_;
+    GLuint streamedTexture(const std::shared_ptr<const Texture>& texture);
+    void promoteTextureMips();
     float maxMaterialAnisotropy_=1;
     std::unordered_map<const RenderSurface*,GpuSurface> surfaces_;
     GLuint environmentAtlas_=0;
@@ -135,10 +146,26 @@ private:
     bool fogLightCacheUnavailable_=false;
     bool fogGridUnavailable_=false;
     bool hdr_=false,targetHdr_=false;
+    RenderExtent aaOutput_{};
+    ScreenAaFrame aaFrame_;
+    GLuint aaTexture_[3]{},aaFbo_[3]{},aaProgram_=0;
+    GLuint aaMotionTexture_=0,aaMotionFbo_=0,aaMotionProgram_=0,aaMotionVertices_=0,aaMotionVao_=0;
+    std::vector<Vec3> aaMotionPositions_;
+    bool aaMotionEncoded_=false;
+    std::uint32_t aaMotionRigidDraws_=0,aaMotionSkinDraws_=0;
+    RenderExtent aaInputExtent_{0,0},aaHistoryExtent_{0,0};
+    unsigned aaIndex_=0;
+    void prepareAa();
+    void releaseAa(bool lost=false);
+    void drawAa();
+    void drawAaMotion(const ResolvedRenderView&,const SceneFrame&,const Mat4&);
     bool waterCapture_=false;
     GLuint postProgram_=0,postVao_=0,bloomFramebuffer_=0,bloomTexture_=0;
     std::uint32_t bloomWidth_=0,bloomHeight_=0;
-    void drawPost();
+    GLuint meterFbos_[2]{},meterTextures_[2]{};
+    unsigned meterIndex_=0;
+    bool meterValid_=false;
+    void drawPost(double intervalMs);
     void releasePost(bool lost=false);
     std::uint32_t samplesFor(const RenderQuality& q) const {return q.post.enabled&&capabilities_.hdrPostProcessing&&!hdrMsaa_?1:resolveMsaaSamples(q,capabilities_);}
     bool hdrMsaa_=false;

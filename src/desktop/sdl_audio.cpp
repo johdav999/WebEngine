@@ -1,6 +1,7 @@
 #include "engine/audio_desktop.hpp"
 #include "audio_stream.hpp"
 #include "audio_dsp.hpp"
+#include "clip_encoder.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
@@ -76,6 +77,7 @@ struct DesktopAudioBackend::Impl {
     std::unique_ptr<desktop_audio::Room> room;
     SDL_AudioStream* stream=nullptr;bool initialized=false,muted=false;
     std::atomic<bool> running=false,suspended=false;
+    std::shared_ptr<ClipAudioTap> clipTap=std::make_shared<ClipAudioTap>();
     std::uint64_t frames=0;float peak=0;std::string error;
     ~Impl(){running=false;if(stream)SDL_DestroyAudioStream(stream);if(initialized)SDL_QuitSubSystem(SDL_INIT_AUDIO);}
     void mix(std::span<float> output) {
@@ -123,10 +125,21 @@ struct DesktopAudioBackend::Impl {
     static void SDLCALL callback(void* userdata,SDL_AudioStream* stream,int additional,int) noexcept {
         auto& self=*static_cast<Impl*>(userdata);std::array<float,2048> buffer{};
         try {
+            using Clock=std::chrono::steady_clock;
+            const bool recording=self.clipTap->active();
+            auto audioTime=recording?Clock::now():Clock::time_point{};
+            if(recording) {
+                const auto queued=std::max(0,SDL_GetAudioStreamQueued(stream));
+                audioTime+=std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(queued/384000.));
+            }
             while(additional>0) {
                 const int bytes=std::min(additional,int(sizeof(buffer)));const auto samples=std::size_t((bytes+7)/8)*2;
                 self.mix(std::span(buffer).first(samples));
                 if(!SDL_PutAudioStreamData(stream,buffer.data(),int(samples*sizeof(float)))){self.running=false;break;}
+                if(recording) {
+                    self.clipTap->submit(std::span(buffer).first(samples),audioTime);
+                    audioTime+=std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(samples/96000.));
+                }
                 additional-=int(samples*sizeof(float));
             }
         }catch(...){self.running=false;}
@@ -134,6 +147,7 @@ struct DesktopAudioBackend::Impl {
 };
 DesktopAudioBackend::DesktopAudioBackend():impl_(std::make_unique<Impl>()){}
 DesktopAudioBackend::~DesktopAudioBackend()=default;
+std::shared_ptr<ClipAudioTap> DesktopAudioBackend::clipAudioTap() const noexcept {return impl_->clipTap;}
 bool DesktopAudioBackend::start(std::uint32_t id,const SoundAsset& sound,const AudioPlayOptions& options,float gain) {
     if(!id||!validRate(options.playbackRate)||!std::isfinite(gain)||gain<0||gain>1||!std::isfinite(options.offsetSeconds)||options.offsetSeconds<0)return false;
     std::lock_guard lock(impl_->mutex);auto& p=*impl_;if(p.voices.contains(id)||p.voices.size()>=256)return false;

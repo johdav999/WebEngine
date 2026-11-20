@@ -1,4 +1,5 @@
 #include "engine/desktop.hpp"
+#include "clip_encoder.hpp"
 #include "desktop_graphics.hpp"
 #include "sdl_text_input.hpp"
 #include "desktop_files.hpp"
@@ -11,6 +12,7 @@
 #include <SDL3/SDL.h>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <map>
 #include <thread>
 
@@ -62,11 +64,23 @@ void validate(const DesktopSettings& settings) {
     settings.quality.validate();
     if(settings.backend!=DesktopBackend::Dawn&&settings.backend!=DesktopBackend::Direct3D12&&settings.backend!=DesktopBackend::DawnVulkan&&settings.backend!=DesktopBackend::Automatic&&settings.backend!=DesktopBackend::DawnD3D11)throw std::invalid_argument("Unknown desktop graphics backend");
 }
+
+using ClipClock=std::chrono::steady_clock;
+struct DesktopClipSession {
+    std::shared_ptr<ClipEncoder> encoder;
+    ClipClock::time_point started=ClipClock::now();
+    std::uint64_t nextFrame=0,requestedFrames=0,deliveredFrames=0,missedFrames=0;
+
+    double elapsed() const {
+        return std::min(ClipRecordingMaxSeconds,std::chrono::duration<double>(ClipClock::now()-started).count());
+    }
+};
 }
 struct DesktopHost::Impl {
     SdlRuntime runtime;
     Window window{nullptr,SDL_DestroyWindow};
     std::unique_ptr<DesktopGraphics> graphics;
+    std::shared_ptr<DesktopClipSession> clip;
     DesktopBackend backend;
     Application app;
     GuiSystem gui;
@@ -103,7 +117,35 @@ struct DesktopHost::Impl {
         lifecycle.reset(); // Unhook before window destruction and user-owned state release.
         handler={}; // Never call application captures during teardown.
         bindings.cancel(); // GUI destruction must not invoke application widget hooks.
+        if(clip)graphics->cancelClipFrames();
+        clip.reset();
         if(graphics)graphics->bind(nullptr,{});app.shutdown();graphics.reset();pad.reset();
+    }
+    void finishClip() {
+        if(!clip||clip->encoder->status().state!=ClipRecordingState::Recording)return;
+        graphics->cancelClipFrames();
+        clip->encoder->stop(clip->elapsed());
+    }
+    bool finishClipBeforeClose() {
+        finishClip();
+        return clip&&clip->encoder->status().state==ClipRecordingState::Finalizing;
+    }
+    void scheduleClipFrame() {
+        if(!clip||clip->encoder->status().state!=ClipRecordingState::Recording)return;
+        const double elapsed=clip->elapsed();
+        if(elapsed>=ClipRecordingMaxSeconds){finishClip();return;}
+        const auto slot=static_cast<std::uint64_t>(elapsed*ClipRecordingFramesPerSecond);
+        if(slot<clip->nextFrame)return;
+        clip->missedFrames+=slot-clip->nextFrame;
+        clip->nextFrame=slot+1;
+        const bool requested=graphics->requestClipFrame([session=std::weak_ptr(clip),elapsed](ClipFrameView frame) {
+            if(const auto active=session.lock()) {
+                ++active->deliveredFrames;
+                active->encoder->submitVideo(frame,elapsed);
+            }
+        });
+        if(requested)++clip->requestedFrames;
+        else ++clip->missedFrames;
     }
     void requireOwner() const { if(owner!=std::this_thread::get_id())throw std::logic_error("DesktopHost requires its owner thread"); }
     bool emit(const DesktopEvent& event) { if(!handler)return false;auto callback=handler;return callback(event); }
@@ -205,6 +247,7 @@ struct DesktopHost::Impl {
                 if(pad&&event.gdevice.which==SDL_GetGamepadID(pad.get())) {cancel();pad.reset();openPad();}
             } else if(event.type==SDL_EVENT_WINDOW_FOCUS_LOST||event.type==SDL_EVENT_WINDOW_MINIMIZED) {
                 if(event.type==SDL_EVENT_WINDOW_FOCUS_LOST)focused=false;else minimized=true;
+                finishClip();
                 cancel();if(app.state()!=ApplicationState::Stopped)app.setSuspended(true);
                 DesktopEvent out;out.type=DesktopEventType::FocusChanged;out.focused=false;emit(out);
             } else if(event.type==SDL_EVENT_WINDOW_FOCUS_GAINED||event.type==SDL_EVENT_WINDOW_RESTORED) {
@@ -254,6 +297,7 @@ struct DesktopHost::Impl {
             syncText();
         }
         if(lifecycle->consumeChange()&&app.state()!=ApplicationState::Stopped) {
+            finishClip();
             cancel();app.setSuspended(true); // Also resets timing for a coalesced suspend/resume.
             app.resetClocks();app.setSuspended(!focused||minimized||lifecycle->suspended());
         }
@@ -285,27 +329,33 @@ void DesktopHost::setViews(SceneId id,std::span<const DesktopView> source) {
 bool DesktopHost::step(const ApplicationFrameCallbacks& callbacks,std::optional<double> timestamp) {
     auto& p=*impl_;p.requireOwner();if(p.stepping)throw std::logic_error("DesktopHost step is not reentrant");
     struct Guard { bool& value;explicit Guard(bool& v):value(v){value=true;}~Guard(){value=false;} } guard(p.stepping);
+    if((p.closing||p.app.state()==ApplicationState::Stopped)&&p.finishClipBeforeClose()){SDL_Delay(5);return true;}
     if(p.app.state()==ApplicationState::Stopped)return false;
     if(p.closing){p.cancel();p.app.shutdown();return false;}
     if(p.app.state()!=p.lastState) {p.cancelBindings();p.lastState=p.app.state();}
     std::erase_if(p.sceneViews,[&](const auto& entry){return !p.app.findScene(entry.second.first);});
     p.poll();
+    if((p.closing||p.app.state()==ApplicationState::Stopped)&&p.finishClipBeforeClose()){SDL_Delay(5);return true;}
     if(p.app.state()==ApplicationState::Stopped)return false;
     if(p.closing){p.cancel();p.app.shutdown();return false;}
+    if(p.clip&&(p.app.suspended()||p.clip->elapsed()>=ClipRecordingMaxSeconds))p.finishClip();
     const auto previousBackend=p.graphics->backend();p.graphics->service();
-    if(previousBackend!=p.graphics->backend()){p.graphicsBlocked=true;p.cancelBindings();if(p.closing){p.app.shutdown();return false;}}
+    if(previousBackend!=p.graphics->backend()){p.finishClip();p.graphicsBlocked=true;p.cancelBindings();}
     const auto graphicsState=p.graphics->diagnostics();
-    if(!graphicsState.error.empty())throw std::runtime_error(graphicsState.error);
-    if(p.app.activeScene()&&!graphicsState.ready) {if(!p.graphicsBlocked)p.cancel();p.graphicsBlocked=true;if(p.closing){p.app.shutdown();return false;}SDL_Delay(1);return true;}
+    if(!graphicsState.error.empty()){p.finishClip();throw std::runtime_error(graphicsState.error);}
+    if(p.app.activeScene()&&!graphicsState.ready) {p.finishClip();if(!p.graphicsBlocked)p.cancel();p.graphicsBlocked=true;if(p.closing){if(p.finishClipBeforeClose()){SDL_Delay(5);return true;}p.app.shutdown();return false;}SDL_Delay(1);return true;}
     if(p.graphicsBlocked){p.app.resetClocks();p.graphicsBlocked=false;}
     auto frameCallbacks=callbacks;
     frameCallbacks.present=[&p,present=callbacks.present](Scene& scene,const ApplicationFrame& frame) {
         if(present)present(scene,frame);
         // Resolve handles again after user callbacks/ticks may have destroyed cameras.
-        p.graphics->setViews(p.resolve(scene,p.viewsFor(scene),false));p.layout();p.graphics->setWaterTime(p.waterTime.value_or(frame.simulation.seconds));p.graphics->render(frame.presentation.seconds,frame.interval*1000);
+        p.graphics->setViews(p.resolve(scene,p.viewsFor(scene),false));p.layout();p.graphics->setWaterTime(p.waterTime.value_or(frame.simulation.seconds));
+        if(!p.closing)p.scheduleClipFrame();
+        p.graphics->render(frame.presentation.seconds,frame.interval*1000);
     };
     {Guard applicationGuard(p.advancing);p.app.advance(timestamp.value_or(nowSeconds()),frameCallbacks);}
     if(p.app.suspended())SDL_Delay(5);
+    if((p.closing||p.app.state()==ApplicationState::Stopped)&&p.finishClipBeforeClose()){SDL_Delay(5);return true;}
     if(p.closing&&p.app.state()!=ApplicationState::Stopped){p.cancel();p.app.shutdown();}
     return !p.closing&&p.app.state()!=ApplicationState::Stopped;
 }
@@ -346,12 +396,41 @@ bool DesktopHost::simulateGraphicsFailure(){
 void DesktopHost::captureFrame(const std::filesystem::path& path){impl_->requireOwner();if(path.empty())throw std::invalid_argument("Empty capture path");impl_->graphics->capture(path);}
 bool DesktopHost::capturePending() const{return impl_->graphics->capturePending();}
 std::string DesktopHost::captureError() const{return impl_->graphics->captureError();}
+void DesktopHost::startClipRecording(const std::filesystem::path& destination,DesktopAudioBackend* audio) {
+    auto& p=*impl_;p.requireOwner();
+    const auto state=clipRecordingStatus().state;
+    if(state==ClipRecordingState::Recording||state==ClipRecordingState::Finalizing)
+        throw std::logic_error("A clip recording is already in progress");
+    if(p.closing||!p.app.activeScene()||p.app.suspended()||!p.graphics->diagnostics().ready)
+        throw std::logic_error("Clip recording requires an active game viewport");
+    auto candidate=std::make_shared<DesktopClipSession>();
+    candidate->encoder=std::make_shared<ClipEncoder>(destination,audio!=nullptr);
+    candidate->started=ClipClock::now();
+    if(p.clip)p.clip->encoder->cancel(); // Detach a device left bound after an encoder failure.
+    if(audio)candidate->encoder->connectAudio(*audio,candidate->started);
+    p.graphics->cancelClipFrames();
+    p.clip=std::move(candidate);
+}
+void DesktopHost::stopClipRecording(){impl_->requireOwner();impl_->finishClip();}
+void DesktopHost::cancelClipRecording() {
+    auto& p=*impl_;p.requireOwner();
+    if(p.clip){p.graphics->cancelClipFrames();p.clip->encoder->cancel();}
+}
+ClipRecordingStatus DesktopHost::clipRecordingStatus() const {
+    const auto& p=*impl_;p.requireOwner();
+    if(!p.clip)return {};
+    auto status=p.clip->encoder->status();
+    status.droppedVideoFrames+=p.clip->missedFrames;
+    if(status.state==ClipRecordingState::Recording)status.elapsedSeconds=p.clip->elapsed();
+    else status.droppedVideoFrames+=p.clip->requestedFrames-p.clip->deliveredFrames;
+    return status;
+}
 std::filesystem::path DesktopHost::baseDirectory() const{return utf8Path(SDL_GetBasePath());}
 DesktopFileDialogResult DesktopHost::showFileDialog(const DesktopFileDialogOptions& options) {
     auto& p=*impl_;p.requireOwner();if(p.advancing||p.app.state()==ApplicationState::Stopped)throw std::logic_error("File dialogs require a live idle Application boundary");
     const bool suspended=p.app.suspended();bool entered=false;
     try {
-        auto result=showWindowsFileDialog(SDL_GetPointerProperty(SDL_GetWindowProperties(p.window.get()),SDL_PROP_WINDOW_WIN32_HWND_POINTER,nullptr),options,[&]{p.cancel();p.app.setSuspended(true);entered=true;});
+        auto result=showWindowsFileDialog(SDL_GetPointerProperty(SDL_GetWindowProperties(p.window.get()),SDL_PROP_WINDOW_WIN32_HWND_POINTER,nullptr),options,[&]{p.finishClip();p.cancel();p.app.setSuspended(true);entered=true;});
         p.app.setSuspended(suspended);p.cancel();return result;
     }catch(...){if(entered)p.app.setSuspended(suspended);throw;}
 }

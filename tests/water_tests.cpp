@@ -100,6 +100,36 @@ int main() {try {
     auto planeOrigin=transformPoint(reflection->mirror,{0,2,0});check(std::abs(planeOrigin.x)+std::abs(planeOrigin.y-2)<1e-4f,"Translated plane is not fixed");
     auto hidden=frame.sceneFrame().meshes;for(auto& draw:hidden) draw.cameraVisible=false;
     check(!waterReflection(hidden,{0,4,0}),"Invisible water selected a reflection plane");
+    {
+        Scene room;
+        auto& mirror=room.addChild<MeshComponent>("Wall mirror",Mesh::plane(2));
+        mirror.transform.position={3,0,0};
+        mirror.transform.rotation.z=pi/2;
+        mirror.visibilityMask=2;
+        auto silver=std::make_shared<Material>();
+        silver->planarReflectionStrength=.8f;
+        MaterialInstance finish{silver};
+        finish.planarReflectionStrength=.9f;
+        mirror.setMaterial(0,finish);
+        check(planarReflectionRequired(room,2)&&!planarReflectionRequired(room,1)&&!waterPlanarReflectionRequired(room),"PBR mirror mask or water query failed");
+        RenderFrame view;
+        view.collect(room);
+        const auto selected=planarReflection(view.sceneFrame().meshes,{5,1,2});
+        check(bool(selected),"Vertical mirror not selected");
+        const auto image=transformPoint(selected->mirror,{5,1,2});
+        const auto error=image-Vec3{1,1,2};
+        check(dot(error,error)<1e-8f,"Vertical mirror projects to the wrong position");
+        auto original=SceneArchive::save(room);
+        auto reopened=SceneArchive::load(original);
+        auto* restoredMirror=dynamic_cast<MeshComponent*>(reopened.scene->findSavedNode(mirror.savedId()));
+        check(restoredMirror&&restoredMirror->resolvedMaterial(0,false).planarReflectionStrength==.9f,"PBR mirror override lost in archive");
+        finish.planarReflectionStrength=-1;
+        rejects([&]{mirror.setMaterial(0,finish);});
+        check(mirror.resolvedMaterial(0).planarReflectionStrength==.9f,"Invalid mirror strength replaced a valid override");
+        finish.planarReflectionStrength=0;
+        mirror.setMaterial(0,finish);
+        check(!planarReflectionRequired(room),"Zero override failed to disable reflective asset");
+    }
     a.transform={};a.setMaterial(0,reflective);
     const auto bytes=SceneArchive::save(scene);
     // Later archive versions extend unrelated components. Water requires its
@@ -171,15 +201,20 @@ int main() {try {
     auto spectralTail=std::search(currentMaterial.begin()+24,currentMaterial.end(),oldCausticsBytes.begin(),oldCausticsBytes.end());
     check(spectralTail!=currentMaterial.end(),"Spectral migration fixture missing");
     spectralTail+=oldCausticsBytes.size();currentMaterial.erase(spectralTail,spectralTail+5);
-    auto version41=currentMaterial;repair(version41,41);
-    const auto restored41=SceneArchive::loadAssets(version41);
-    check(!restored41.materials[0]->water.spectralSurface&&restored41.materials[0]->water.spectralFoamStrength==1,"Version 41 must retain ordinary water defaults");
     // Format 40 appends thirty neutral advanced floats and four null texture IDs.
     // Remove that complete extension before assembling historical water layouts.
     const std::array<float,30> advancedDefaults={0,.1f,0,1.5f,0,0,0,0,1,1,1,.5f,1,1,1,0,1,1,1,0,.5f,0,0,0,1,0,0,1,1,1};
     const auto advancedBytes=std::as_bytes(std::span(advancedDefaults));std::vector<std::byte> advancedFields(advancedBytes.begin(),advancedBytes.end());advancedFields.resize(advancedFields.size()+16);
     const auto advancedPosition=std::search(currentMaterial.begin()+24,currentMaterial.end(),advancedFields.begin(),advancedFields.end());
-    check(advancedPosition!=currentMaterial.end(),"Format-40 neutral material migration fixture missing");currentMaterial.erase(advancedPosition,advancedPosition+advancedFields.size());
+    check(advancedPosition!=currentMaterial.end(),"Format-40 neutral material migration fixture missing");
+    // v44 appends two floats to this neutral asset (parallax depth and mirror strength).
+    const auto tail=advancedPosition+advancedFields.size();
+    currentMaterial.erase(tail,tail+2*sizeof(float));
+    auto version41=currentMaterial;repair(version41,41);
+    const auto restored41=SceneArchive::loadAssets(version41);
+    check(!restored41.materials[0]->water.spectralSurface&&restored41.materials[0]->water.spectralFoamStrength==1,"Version 41 must retain ordinary water defaults");
+    check(restored41.materials[0]->planarReflectionStrength==0&&restored41.materials[0]->advanced.parallaxDepth==0,"Legacy PBR extensions must default off");
+    currentMaterial.erase(advancedPosition,advancedPosition+advancedFields.size());
     currentMaterial.resize(currentMaterial.size()-4); // Empty v25 physical surface catalog.
     // Format 12 has layers but no caustics extension.
     const std::array<float,4> causticsDefaults={0,2,1,8};

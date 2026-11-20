@@ -1,5 +1,8 @@
 # WebEngine
 
+For scripted scene editing, repeatable asset import and fixed-view browser and
+Windows checks, see the [scriptable scene pipeline](docs/scene-pipeline.md).
+
 Optional MetaHuman head import is documented in [docs/metahuman.md](docs/metahuman.md):
 prepared DNA/material/hair-card and source-groom strand packages, facial expressions, Audio2Face streams
 and calibrated eye movement on browser and Windows. Enable
@@ -262,6 +265,9 @@ See [Persistence and browser storage](docs/persistence.md).
 Asset identifiers, asynchronous loading, caching, progress, cancellation, unloading
 and preparation before scene activation are available through `AssetManager`,
 `AssetPreparation` and `Application::prepareScene`. See [asset resource contracts](docs/assets.md).
+Games can attach a recipe to their build to ship finished mesh LODs, texture mip
+chains and individually loadable terrain patches. A persistent build cache tracks
+consumed inputs and dependencies. See [asset cooking and release packages](docs/asset-cooking.md).
 Windows also supplies an explicitly owned background file/decode executor with
 bounded workers/queue, progress, timeout and cancellation using the same asset
 requests and preparation API. The vehicle menu imports models asynchronously and
@@ -270,6 +276,8 @@ can cancel an import while retaining its previous preview. See
 
 Optional isolated decode workers, GPU upload admission and KTX2/fallback packaging
 are documented in [Mobile asset pipeline](docs/mobile-assets.md).
+Games can also enable coarse-first material texture uploads and refine visible
+textures under per-frame limits. See [material texture mip residency](docs/mobile-assets.md#material-texture-mip-residency).
 
 Reusable object definitions are available through `Prefab`: instantiate configured
 actor/component hierarchies with shared assets, per-instance overrides and
@@ -703,6 +711,9 @@ Culling covers opaque and transparent meshes in every layer, preserves traversal
 
 Use `MeshComponent::frustumCulling=false` for custom vertex deformation or `Renderer::setFrustumCullingEnabled(false)` to disable culling globally (`?culling=off` in the demo). Bounds with no usable positions conservatively remain visible. Mesh resources are immutable after publication; call `Mesh::invalidateBounds()` after editing static vertex positions in place before reuse. Camera-free `Scene::collect()` stays unculled; supply a `Frustum*` to scene/frame collection for visibility classification. Performance JSON reports `visibleMeshes` and `culledMeshes` alongside the original `meshes` count, summed across views.
 
+For repeated visibility and AI candidate queries, publish a `SceneSpatialIndex`
+snapshot and reuse its box, radius or frustum queries. See [scene spatial queries](docs/scene-spatial-index.md).
+
 `frustum_culling_tests` covers clipping planes, camera/aspect changes, transformed and animated bounds, masks, hierarchy, transparent meshes, stable object uploads and warm frame capacities. `scripts/frustum-culling-smoke.cjs` compares WebGPU pixels and submissions with culling on/off for two camera positions. Run it against a browser build using the same Playwright setup as the browser acceptance script; evidence is saved under `build/evidence/frustum-culling/`.
 
 ## Reflective animated water
@@ -725,7 +736,13 @@ presets. Both backends capture current-view opaque World color/depth, support
 1x/4x MSAA and preserve ordered cameras, resize and recovery. Opt into nearby-object
 reflections with `planarReflectionStrength` (default zero). A mirrored camera captures
 opaque/masked World objects above the transformed water plane, once per view;
-coplanar water shares it. The demo includes colored landmarks and planar-off/still
+coplanar water shares it. Ordinary PBR wall mirrors and wet floors can share this
+capture using `Material::planarReflectionStrength` (default zero). Place the
+flat receiver at local Y=0 and orient its component toward the scene.
+[Planar reflection materials](docs/water.md#planar-reflections)
+
+Window rendering also supports FXAA, TAA and temporal upscaling with rigid and skinned object motion, automatic HDR exposure, and camera-local lens effects and custom pixel programs. Opaque PBR surfaces accept packed normal-height textures for parallax occlusion mapping. The offline Blender baker exports diffuse lightmaps to ordinary GLB materials. See [anti-aliasing](docs/rendering-quality.md#screen-anti-aliasing-and-temporal-upscaling), [camera lenses](docs/camera-lens.md), [exposure](docs/lighting-post-processing.md#automatic-exposure), [material relief](docs/material-relief.md) and [baked GI](docs/baked-lightmaps.md).
+The demo includes colored landmarks and planar-off/still
 mirror comparisons. `underwaterStrength` (default zero) enables depth-based fog
 and color absorption inside the water footprint on both backends. Configure
 `underwaterFogDensity`, `underwaterColor`, `underwaterMaxDistance` and existing
@@ -1502,6 +1519,14 @@ native Windows vehicle app use the same portable capture/playback policy, with
 `.weghost` files shared across compatible scenes. Review pauses live physics;
 recorded commands are diagnostics and are not rerun through the solver.
 See [workflow, APIs and limits](docs/replay-recording.md).
+
+## Gameplay video recording
+
+Use **Record clip** in the browser playground or Windows vehicle demo to save
+the rendered viewport, engine HUD and game audio. Clips target 1280×720 at
+30 FPS for up to two minutes. The browser offers a local MP4 or WebM download,
+depending on encoder support. The Windows demo saves an MP4 in its profile's
+Saves directory. See [host integration and validation](docs/clip-recording.md).
 
 ## Cinematic sequencer
 

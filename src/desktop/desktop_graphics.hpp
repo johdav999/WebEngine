@@ -1,4 +1,5 @@
 #pragma once
+#include "clip_frame.hpp"
 #include "engine/desktop.hpp"
 #include "sdl_display.hpp"
 
@@ -29,6 +30,9 @@ public:
     virtual void capture(const std::filesystem::path&)=0;
     virtual bool capturePending() const=0;
     virtual std::string captureError() const=0;
+    // Reserves one post-GUI frame asynchronously. A full ring drops the request.
+    virtual bool requestClipFrame(ClipFrameCallback) {return false;}
+    virtual void cancelClipFrames() {}
     virtual DesktopBackend backend() const {return DesktopBackend::Dawn;}
     virtual bool simulateFailure() {return false;}
 };

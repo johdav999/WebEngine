@@ -39,7 +39,7 @@ void fullViewport(){const D3D12_VIEWPORT viewport{0,0,float(width_),float(height
 void captureWater(Frame& frame,ID3D12Resource* source,const D3D12_RECT& rect,bool waterSnapshot=true){
     transition(*list_.Get(),source,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);transition(*list_.Get(),depth_.Get(),D3D12_RESOURCE_STATE_DEPTH_WRITE,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     for(auto* image:{waterColor_.Get(),waterDepth_.Get()})transition(*list_.Get(),image,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
-    const float black[]{0,0,0,0},farDepth[]{1,0,0,1};list_->ClearRenderTargetView(rtv(frameCount+4),black,0,nullptr);list_->ClearRenderTargetView(rtv(frameCount+5),farDepth,0,nullptr);
+    const float black[]{0,0,0,0},farDepth[]{1,0,0,1};list_->ClearRenderTargetView(rtv(frameCount+4),black,0,nullptr);list_->ClearRenderTargetView(rtv(frameCount+5),farDepth,1,&rect);
     const auto first=reserveDescriptors(frame,4);for(UINT i=0;i<4;i++)imageView(frame,first+i,((i<2)==(sampleCount_==1))?(i%2?depth_.Get():source):nullptr,i%2?DXGI_FORMAT_R32_FLOAT:colorFormat(),i>=2);
     const D3D12_CPU_DESCRIPTOR_HANDLE targets[]{rtv(frameCount+4),rtv(frameCount+5)};list_->OMSetRenderTargets(2,targets,FALSE,nullptr);fullViewport();list_->RSSetScissorRects(1,&rect);
     list_->SetGraphicsRootDescriptorTable(13,srvGpu(frame,first));list_->SetPipelineState(waterPipeline(false));list_->DrawInstanced(3,1,0,0);

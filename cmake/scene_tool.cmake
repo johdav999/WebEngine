@@ -1,0 +1,7 @@
+if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+  add_executable(scene_tool EXCLUDE_FROM_ALL tools/scene_tool.cpp)
+  target_link_libraries(scene_tool PRIVATE engine_editor)
+  if(MINGW)
+    target_link_options(scene_tool PRIVATE -municode)
+  endif()
+endif()

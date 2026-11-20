@@ -1,5 +1,6 @@
 #pragma once
 #include "engine/component.hpp"
+#include "engine/camera_lens.hpp"
 
 namespace engine {
 enum class ProjectionMode { Perspective, Orthographic };
@@ -55,6 +56,8 @@ public:
     std::uint32_t visibilityMask() const { return visibilityMask_; }
     const CameraFollowSettings& follow() const { return follow_; }
     void setFollow(CameraFollowSettings settings);
+    const CameraLens& lens() const {return lens_;}
+    void setLens(CameraLens settings) {settings.validate();lens_=std::move(settings);}
     bool active() const; // Includes inherited enabled state.
     std::uint64_t revision() const; // Refreshes direct lens/transform/ancestor changes.
     const Mat4& view() const;
@@ -76,6 +79,7 @@ private:
     void synchronize() const;
     void invalidateProjection();
     CameraFollowSettings follow_;
+    CameraLens lens_;
     ProjectionMode projectionMode_=ProjectionMode::Perspective;
     float orthographicHeight_=10;
     Viewport viewport_;

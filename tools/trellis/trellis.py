@@ -296,7 +296,8 @@ def generate(root: Path, args: argparse.Namespace) -> dict:
     image = Path(args.image).expanduser().resolve(strict=True)
     suffix, data, dimensions = reference_image(image)
     reference = f"reference{suffix}"
-    settings = {key: getattr(args, key) for key in ("seed", "resolution", "faces", "atlas", "steps", "gpu", "background", "timeout")}
+    settings = {key: getattr(args, key) for key in
+                ("seed", "resolution", "faces", "atlas", "steps", "gpu", "background", "timeout", "standalone")}
     settings["face_target_supported"] = face_target_supported
     if settings["faces"] is None:
         settings["faces"] = default_face_cap(face_target_supported, settings["resolution"])
@@ -347,7 +348,8 @@ def execute(exe: Path, models: Path, job: Path, record: dict) -> dict:
         else:
             state, detail = run_worker(command, exe.parent, job / "worker.log", request, settings["timeout"])
         if state == "succeeded":
-            result = glb.inspect(candidate, face_limit=settings["faces"], atlas_limit=settings["atlas"])
+            result = glb.inspect(candidate, face_limit=settings["faces"], atlas_limit=settings["atlas"],
+                                 standalone=settings["standalone"])
             result.update({"file": "model.glb", "sha256": sha256(candidate)})
     except KeyboardInterrupt:
         state, detail = "cancelled", "supervisor interrupted"
@@ -439,6 +441,8 @@ def parser() -> argparse.ArgumentParser:
         help="maximum triangles accepted (also a simplification target if supported by the worker)",
     )
     generate_args.add_argument("--atlas", type=int, choices=(512, 1024, 2048, 4096), default=1024)
+    generate_args.add_argument("--standalone", action="store_true",
+                               help="allow master files up to 128 MiB (default: 32 MiB for WebEngine import)")
     generate_args.add_argument("--steps", type=bounded(1, 100), default=12)
     generate_args.add_argument("--gpu", type=bounded(0, 63), default=0)
     generate_args.add_argument("--timeout", type=bounded(1, 14400), default=1800, help="worker deadline in seconds")

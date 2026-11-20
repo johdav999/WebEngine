@@ -76,6 +76,8 @@ public:
     void capture(const std::filesystem::path& path)override{if(!active_)throw std::runtime_error(terminal_);active_->capture(path);captureError_.clear();}
     bool capturePending()const override{return active_&&active_->capturePending();}
     std::string captureError()const override{return captureError_.empty()&&active_?active_->captureError():captureError_;}
+    bool requestClipFrame(ClipFrameCallback callback) override {return active_&&active_->requestClipFrame(std::move(callback));}
+    void cancelClipFrames() override {if(active_)active_->cancelClipFrames();}
 };
 }
 std::unique_ptr<DesktopGraphics> makeFallbackGraphics(std::vector<DesktopBackend> choices,DesktopGraphicsFactory factory,const RenderQuality& q){return std::make_unique<FallbackGraphics>(std::move(choices),std::move(factory),q);}

@@ -54,7 +54,7 @@ void MaterialAdvanced::validate() const {
        !color(attenuationColor)||!color(subsurfaceColor)||!color(sheenColor)||!range(sheenRoughness,0,1)||
        !range(anisotropy,-1,1)||!range(anisotropyRotation,-1000000,1000000)||!range(specular,0,1)||
        !range(uvSpeed.x,-100,100)||!range(uvSpeed.y,-100,100)||!range(windAmplitude,0,10)||
-       !range(windFrequency,0,100)||!range(windSpeed,-100,100)||!range(clearcoatNormalScale,0,16)||
+       !range(windFrequency,0,100)||!range(windSpeed,-100,100)||!range(clearcoatNormalScale,0,16)||!range(parallaxDepth,0,.2f)||
        !range(windDirection.x,-1000000,1000000)||!range(windDirection.y,-1000000,1000000)||!range(windDirection.z,-1000000,1000000)||
        (windAmplitude>0&&dot(windDirection,windDirection)<1e-12f))
         throw std::invalid_argument("Invalid advanced material parameters");
@@ -70,7 +70,7 @@ std::array<float,36> materialAdvancedParameters(const MaterialAdvanced& a) {
         a.subsurfaceColor.x,a.subsurfaceColor.y,a.subsurfaceColor.z,a.anisotropy,
         a.sheenColor.x,a.sheenColor.y,a.sheenColor.z,a.anisotropyRotation,
         a.specular,a.uvSpeed.x,a.uvSpeed.y,a.windAmplitude,
-        a.windDirection.x,a.windDirection.y,a.windDirection.z,a.windFrequency,a.windSpeed,a.clearcoatNormalScale,a.colorTexture?float((a.colorTexture->wrapU==TextureWrap::Clamp?1:0)|(a.colorTexture->wrapV==TextureWrap::Clamp?2:0)):0.f,0,
+        a.windDirection.x,a.windDirection.y,a.windDirection.z,a.windFrequency,a.windSpeed,a.clearcoatNormalScale,a.colorTexture?float((a.colorTexture->wrapU==TextureWrap::Clamp?1:0)|(a.colorTexture->wrapV==TextureWrap::Clamp?2:0)):0.f,a.parallaxDepth,
         a.surfaceTexture?1.f:0.f,a.coatNormalTexture?1.f:0.f,a.colorTexture?1.f:0.f,a.anisotropyTexture?1.f:0.f};
 }
 void Material::validate() const {
@@ -81,8 +81,11 @@ void Material::validate() const {
         ||!std::isfinite(uvScale.x)||!std::isfinite(uvScale.y)||!std::isfinite(uvOffset.x)||!std::isfinite(uvOffset.y)
         ||alphaMode<AlphaMode::Opaque||alphaMode>AlphaMode::Additive||shader<MaterialShader::Pbr||shader>MaterialShader::Hair)
         throw std::invalid_argument("Invalid material parameters");
+    if(!unit(planarReflectionStrength)) throw std::invalid_argument("Invalid planar reflection strength");
     water.validate();
     advanced.validate();
+    if(advanced.parallaxDepth>0 && (shader!=MaterialShader::Pbr||layers.enabled||alphaMode!=AlphaMode::Opaque))
+        throw std::invalid_argument("Parallax requires an opaque, non-layered PBR material");
     if(layers.enabled&&(advanced.surfaceTexture||advanced.coatNormalTexture||advanced.colorTexture||advanced.anisotropyTexture))
         throw std::invalid_argument("Layered and advanced material maps use the same texture slots");
     layers.validate();
@@ -96,6 +99,7 @@ std::shared_ptr<const Material> Material::standard() {
 Material Material::parameters() const {
     Material result;
 #define COPY(field) result.field=field
+    COPY(planarReflectionStrength);
     COPY(baseColor);COPY(baseColorTexture);COPY(baseColorSurface);COPY(opacity);COPY(roughness);COPY(metallic);COPY(normalScale);COPY(occlusionStrength);
     COPY(emissive);COPY(metallicRoughnessTexture);COPY(normalTexture);COPY(occlusionTexture);COPY(emissiveTexture);
     COPY(alphaMode);COPY(alphaCutoff);COPY(doubleSided);COPY(shader);COPY(water);COPY(layers);COPY(advanced);COPY(uvScale);COPY(uvOffset);
@@ -113,6 +117,7 @@ Material MaterialInstance::resolve(const std::shared_ptr<const Material>& fallba
     result.uvScale={result.uvScale.x*uvScale.x,result.uvScale.y*uvScale.y};
     if(!std::isfinite(opacity)||opacity<0||opacity>1) throw std::invalid_argument("Invalid material instance opacity");
 #define OVERRIDE(field) if(field) result.field=*field
+    OVERRIDE(planarReflectionStrength);
     OVERRIDE(roughness);OVERRIDE(metallic);OVERRIDE(normalScale);OVERRIDE(occlusionStrength);OVERRIDE(alphaCutoff);
     OVERRIDE(emissive);OVERRIDE(alphaMode);OVERRIDE(doubleSided);OVERRIDE(shader);OVERRIDE(water);OVERRIDE(layers);OVERRIDE(advanced);
     OVERRIDE(baseColorTexture);OVERRIDE(metallicRoughnessTexture);OVERRIDE(normalTexture);OVERRIDE(occlusionTexture);OVERRIDE(emissiveTexture);
@@ -123,7 +128,7 @@ Material MaterialInstance::resolve(const std::shared_ptr<const Material>& fallba
 bool sameMaterialBinding(const Material& a,const Material& b) {
     auto base=[](const Material& m) { return m.baseColorTexture ? m.baseColorTexture.get() : Texture::white().get(); };
     return base(a)==base(b)&&a.baseColorSurface==b.baseColorSurface&&a.metallicRoughnessTexture==b.metallicRoughnessTexture&&a.normalTexture==b.normalTexture
-        &&a.occlusionTexture==b.occlusionTexture&&a.emissiveTexture==b.emissiveTexture
+        &&a.occlusionTexture==b.occlusionTexture&&a.emissiveTexture==b.emissiveTexture&&a.planarReflectionStrength==b.planarReflectionStrength
         &&a.roughness==b.roughness&&a.metallic==b.metallic&&a.normalScale==b.normalScale&&a.occlusionStrength==b.occlusionStrength
         &&a.emissive.x==b.emissive.x&&a.emissive.y==b.emissive.y&&a.emissive.z==b.emissive.z
         &&a.uvScale.x==b.uvScale.x&&a.uvScale.y==b.uvScale.y&&a.uvOffset.x==b.uvOffset.x&&a.uvOffset.y==b.uvOffset.y
