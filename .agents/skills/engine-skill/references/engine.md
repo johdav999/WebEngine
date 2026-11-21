@@ -2,7 +2,7 @@
 
 This is the game-integration reference for the `engine-skill` Codex skill. It describes how to compose a game from WebEngine, not a requirement to enable every subsystem.
 
-Baseline inspected: 2026-10-25, WebEngine commit `3b7c0ad7ce56b955a31d0e5ef99f990b72a9a96a`. There were concurrent uncommitted RPG and simulator changes. Those changes are not a released capability promise. Consumer repositories may pin an older revision.
+Capability references checked at WebEngine `fb39a5c` (2026-11-20). Dated RPG and simulator sections describe their original milestones. Resolve the consumer’s engine pin and use the selected checkout’s source and validation records.
 
 ## Start with the game's actual dependency
 
@@ -89,6 +89,11 @@ Read only the rows relevant to the feature being built. These are routing hints,
 | Saves/checkpoints | Scene/Application archives, custom component codecs and platform byte storage; game owns its durable save envelope | `docs/persistence.md`, `docs/scene-archives.md` |
 | Cutscenes/replays | Sequencer and recorded poses/events; explicitly choose simulation and playback clock policies | `docs/cinematic-sequencer.md`, `docs/replay-recording.md` |
 | Multiplayer | Optional transport/session/scene adapters and bounded replication; server owns authority, game owns schemas and rules | `docs/multiplayer.md`, `docs/multiplayer-runtime.md`, `docs/multiplayer-components.md`, `docs/multiplayer-physics.md` |
+| Scripted scene editing, reimport and capture | Native scene CLI, versioned cook recipes, saved-ID and logical-asset rebind, and a portable archive validation harness | `docs/scene-pipeline.md`, `docs/asset-cooking.md` |
+| Actor and mesh query batches | Refresh `SceneSpatialIndex` on the owner thread; use authoritative actor origins for AI and presentation bounds for meshes | `docs/scene-spatial-index.md` |
+| Temporal upscaling and material upload budgeting | Renderer-owned motion history and opt-in coarse-first mips; measure the selected backend | `docs/rendering-quality.md`, `docs/mobile-assets.md` |
+| Speech-driven faces, imported MetaHuman heads and animated hair | Facial animation and optional MetaHuman and Hair targets; use compatible cooked character assets | `docs/facial-animation.md`, `docs/metahuman.md`, `docs/hair-strands.md` |
+| Spectral ocean and buoyant boats | Portable ocean simulation and Jolt buoyancy; game owns wave sampling and vehicle policy | `docs/ocean.md`, `docs/buoyancy-validation.md` |
 | Profiling and quality | Capability-aware quality, adaptive settings, LOD and timeline measurements; measure the actual target device | `docs/rendering-quality.md`, `docs/adaptive-quality.md`, `docs/profiling-timeline-validation.md` |
 
 ## Integration details that prevent common mistakes
@@ -534,8 +539,7 @@ Runtime snapshot v3 persists profiles; untracked saves still emit compatible
 v1/v2. Old saves do not invent profiles. Catalogue/combined envelopes unchanged.
 Both rendered sample hosts use typed health effects and vitality profiles.
 See docs/rpg-vitality.md and docs/rpg-l4-validation.md for contracts/evidence.
-Implementation currently remains local pending publication approval; do not
-assume consumer submodules contain L4. No fresh GPU acceptance is established.
+Verify the consumer’s engine pin. The linked validation records the GPU coverage.
 
 
 Simulator compatibility stage 16: read engine-root docs/simulator-compatibility.md.
@@ -576,7 +580,7 @@ may use. Game code owns enumeration, navigation, melee/ranged tactics and enemy
 content. Both rendered samples expose explicit AI step for opponent strike or
 end-turn fallback. API 1.11.0 retains L4 v1/v2/v3 saves; plans are transient.
 See docs/rpg-l5-validation.md for current checks and unverified rendering limits.
-Implementation remains local pending publication approval; game pins unchanged.
+Verify the game’s engine pin before adopting this API.
 
 ## RPG L6: loot and atomic rewards (API 1.12.0)
 
@@ -600,7 +604,7 @@ Coordinator prepareRpg/applyRpg accept GrantReward only outside its reserved que
 award source; direct RecordAward remains forbidden. Quest and encounter namespaces
 coexist in combined saves. Windows/browser shared samples expose Collect loot
 and parcel quest loot. See docs/rpg-rewards.md and docs/rpg-l6-validation.md.
-Implementation remains local pending publication approval; consumer pins unchanged.
+Verify the consumer’s engine pin before adopting this API.
 
 ## RPG L7: equipment requirements and progression choices (API 1.13.0)
 
@@ -630,7 +634,7 @@ Exact catalogue compatibility and restored prerequisites/occupancy/point ownersh
 are validated. Coordinator prepareRpg/applyRpg and combined saves support the same
 operations. Both hosts expose mastery, greatblade and respec with point feedback.
 See docs/rpg-builds.md and docs/rpg-l7-validation.md for limits and actual evidence.
-Implementation remains local pending publication approval; consumer pins unchanged.
+Verify the consumer’s engine pin before adopting this API.
 
 ## RPG L8: economy transactions and diagnostic replay (API 1.14.0)
 

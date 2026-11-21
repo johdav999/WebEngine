@@ -5,6 +5,11 @@ description: Build or extend games using WebEngine's public C++ APIs, applicatio
 
 # WebEngine game integration
 
+Feature guidance checked against WebEngine `fb39a5c` (2026-11-20). Resolve
+the game’s selected engine revision before applying these contracts. See
+[runtime rendering and scene queries](references/runtime-rendering-and-spatial.md)
+for temporal motion, material mip uploads and spatial query batches.
+
 For Codex-driven scene authoring, see the [scriptable scene pipeline](references/scene-pipeline.md). It covers recipe-backed asset import, saved-ID edits, reviewable archive transactions and browser/Windows capture.
 
 For local 720p gameplay video and game audio, see
@@ -144,7 +149,7 @@ not supplied. See docs/simulator-authoring.md and preserve native/browser parity
 
 RPG L4 (API 1.10.0) adds optional damage, defeat and revival; read
 docs/rpg-vitality.md and docs/rpg-l4-validation.md before adoption. Check the
-consumer pin: this implementation is local pending publication approval.
+consumer pin.
 
 
 Simulator compatibility stage 16: read engine-root docs/simulator-compatibility.md.
@@ -161,21 +166,18 @@ Core schema remains 1; this supersedes stage-15 future-migration guidance. GPU/m
 acceptance and arbitrary content migrations are not implied by portable tests.
 
 RPG L5 (API 1.11.0) adds bounded combat AI planning and cancellation; read
-docs/rpg-combat-ai.md and docs/rpg-l5-validation.md. L4/L5 remain local pending
-publication approval; check the consumer pin before adoption.
+docs/rpg-combat-ai.md and docs/rpg-l5-validation.md. Verify the consumer pin before adopting L4 or L5.
 
 RPG L6 (API 1.12.0) adds bounded weighted loot and atomic reward bundles; read
- docs/rpg-rewards.md and docs/rpg-l6-validation.md. L4-L6 remain local pending
-publication approval. Check the consumer pin before using these APIs.
+docs/rpg-rewards.md and docs/rpg-l6-validation.md. Check the consumer pin before using these APIs.
 
 RPG L7 (API 1.13.0) adds equipment prerequisites, multi-slot equipment and
 selectable progression/respec. Read docs/rpg-builds.md and docs/rpg-l7-validation.md.
-The implementation is local pending publication approval; verify consumer pins.
+Verify the consumer pin.
 
 RPG L8 (API 1.14.0) adds exact payments, receipt-backed trades/crafting and
 bounded detached exploration replay. Read docs/rpg-economy.md and the actual
-platform evidence in docs/rpg-l8-validation.md. Verify consumer pins: this
-implementation remains local pending publication approval.
+platform evidence in docs/rpg-l8-validation.md. Verify the consumer pin.
 
 
 For deterministic vegetation, bounded cell streaming, wind or saved harvesting,
