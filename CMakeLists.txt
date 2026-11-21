@@ -797,6 +797,7 @@ endif()
 # Optional portable compiled modules and host examples.
 include(cmake/modules.cmake)
 include(cmake/quests.cmake)
+include(cmake/platform2d.cmake)
 include(cmake/rpg.cmake)
 if(WEBENGINE_BUILD_RPG_TESTS)
   enable_testing()
@@ -806,6 +807,7 @@ include(cmake/network.cmake)
 include(cmake/planet.cmake)
 
 include(cmake/browser.cmake)
+include(cmake/platform2d_demo.cmake)
 include(cmake/rpg_hosts.cmake)
 include(cmake/host_integration.cmake)
 

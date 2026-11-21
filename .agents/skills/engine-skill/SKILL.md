@@ -5,6 +5,9 @@ description: Build or extend games using WebEngine's public C++ APIs, applicatio
 
 # WebEngine game integration
 
+For a side-view platformer, see the [Platform2D gameplay plugin](references/platform2d.md)
+for reusable movement, swept contacts, sprite atlases and the parts a game supplies.
+
 Feature guidance checked against WebEngine `fb39a5c` (2026-11-20). Resolve
 the game’s selected engine revision before applying these contracts. See
 [runtime rendering and scene queries](references/runtime-rendering-and-spatial.md)

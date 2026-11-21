@@ -2035,6 +2035,11 @@ movement gating and restore handoff. See [contracts](docs/region-streaming.md) a
 
 ## Optional compiled code modules
 
+For a side-view platformer, enable `WEBENGINE_BUILD_PLATFORM2D` and link
+`WebEngine::Platform2D`. The plugin supplies fixed-step movement, swept XY
+contact and sprite-atlas presentation. See the [Platform2D integration guide](docs/platform2d.md)
+for the plugin and game responsibilities, build commands and sample.
+
 Use `WebEngine::Modules` and the [external plugin template](examples/modules/README.md)
 for optional reusable C++ code plugins. The library has no rendering or platform
 dependency and supports native Windows and Wasm. Explicit typed registration,

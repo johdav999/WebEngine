@@ -3484,6 +3484,22 @@ coverage. Browser hosting supplies Application/renderer callbacks; Windows uses
 the existing DesktopHost. The portable quest kernel is delivered separately in M2; Paws migration remains future work.
 See [contracts](docs/modules.md) and [evidence](docs/modules-validation.md).
 
+### Optional Platform2D gameplay plugin
+
+`engine_platform2d` / `WebEngine::Platform2D` is a source-linked, opt-in
+module above `engine_core`, built with the static-module CMake helper.
+It composes the existing character motor and physics world. One
+caller-owned `Movement` per actor converts axis and jump edges into
+commands at a fixed-step boundary, exposes motion state and cues, and borrows
+the motor only for the call. The game retains the authority for lifecycle,
+input, geometry, checkpoint state and gameplay consequences.
+
+Swept 2D contact is a stateless XY segment test. `SpriteAtlas` owns ordinary
+immutable texture and mesh resources. It selects UV frames on an unlit,
+masked material through existing mesh components. The browser and Windows
+examples share the same level and behavior under `examples/platform2d`, which
+owns camera framing, assets, pickup rules and presentation. See [Platform2D](docs/platform2d.md).
+
 ### Optional quest kernel (M2)
 
 `engine_quests` / `WebEngine::Quests` depends only on Modules and standard C++20.
