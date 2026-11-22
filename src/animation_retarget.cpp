@@ -127,7 +127,7 @@ std::vector<AnimationClip> retargetAnimations(const Skeleton& source,const Skele
     const auto sb=bindWorlds(source),tb=bindWorlds(target);Worlds sa,ta;std::vector<AnimationClip> result;result.reserve(source.clips.size());
     const auto alignment=normalizedQ(profile.modelRotation),unalign=inverse(alignment);
     for(const auto& clip:source.clips){
-        AnimationClip out;out.name=clip.name;out.duration=clip.duration;out.frameCount=clip.frameCount;out.markers=clip.markers;out.frames.reserve(std::size_t(out.frameCount)*target.joints.size());
+        AnimationClip out;out.name=clip.name;out.duration=clip.duration;out.frameCount=clip.frameCount;out.markers=clip.markers;out.morphs=clip.morphs;out.frames.reserve(std::size_t(out.frameCount)*target.joints.size());
         for(std::size_t f=0;f<clip.frameCount;++f){
             for(std::size_t j=0;j<source.joints.size();++j){
                 const auto& p=clip.frames[f*source.joints.size()+j];const auto& b=source.joints[j];uniform(p.scale);

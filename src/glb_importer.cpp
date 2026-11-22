@@ -100,6 +100,7 @@ struct Import {
     const GlbImportOptions& o;cgltf_data& d;Mesh& mesh;
     std::shared_ptr<Skeleton> skeleton;
     std::unordered_map<const cgltf_node*,std::uint32_t> joints;
+    std::unordered_map<const cgltf_node*,std::size_t> morphBases;
     std::unordered_map<const cgltf_texture*,std::shared_ptr<const Texture>> textures;
     std::unordered_map<const cgltf_material*,std::uint32_t> materials;
     std::unordered_map<const cgltf_material*,std::size_t> remainingMaterialUses;
@@ -314,6 +315,7 @@ struct Import {
         }
         const auto morphBase=mesh.morphTargets.size();
         const auto targetCount=node.mesh->primitives_count?node.mesh->primitives[0].targets_count:0;
+        if(targetCount) morphBases.emplace(&node,morphBase);
         require(targetCount<=o.maxMorphTargets-morphBase,"morph target count exceeds limit");
         require(morphBase+targetCount==0||mesh.vertices.size()<=o.maxMorphBytes/sizeof(Vec3)/3/(morphBase+targetCount),"morph memory limit exceeded");
         for(std::size_t t=0;t<targetCount;++t) {
@@ -405,13 +407,44 @@ struct Import {
             const auto& a=d.animations[ai];
             struct Channel {std::uint32_t joint;cgltf_animation_path_type path;cgltf_interpolation_type interpolation;std::vector<float> times,values;std::size_t width;};
             std::vector<Channel> channels;double end=0;std::size_t decoded=0;
+            std::vector<MorphAnimationChannel> morphs;
+            std::unordered_set<const cgltf_node*> morphNodes;
             std::unordered_set<std::uint64_t> targets;
             for(std::size_t ci=0;ci<a.channels_count;++ci) {
                 const auto& c=a.channels[ci];require(c.target_node&&c.sampler,"invalid animation channel");
                 if(c.target_path==cgltf_animation_path_type_weights) {
-                    require(c.sampler->input&&c.sampler->input->type==cgltf_type_scalar&&c.sampler->output&&c.sampler->output->type==cgltf_type_scalar,
-                        "morph animation timestamps and weights must use scalar accessors");
-                    warn("Animated morph weights are unsupported; default morph weights retained");continue;
+                    const auto base=morphBases.find(c.target_node);
+                    if(base==morphBases.end()) continue; // Animation can also address nodes outside this scene.
+                    require(morphNodes.insert(c.target_node).second,"duplicate morph animation channel");
+                    const auto& sampler=*c.sampler;
+                    require(sampler.input&&sampler.output&&sampler.input->component_type==cgltf_component_type_r_32f,
+                        "morph animation time must use floating point seconds");
+                    const auto type=sampler.output->component_type;
+                    const bool normalizedInteger=sampler.output->normalized&&(type==cgltf_component_type_r_8||
+                        type==cgltf_component_type_r_8u||type==cgltf_component_type_r_16||type==cgltf_component_type_r_16u);
+                    require(type==cgltf_component_type_r_32f||normalizedInteger,"invalid morph weight component type");
+                    MorphAnimationChannel channel;
+                    switch(sampler.interpolation) {
+                    case cgltf_interpolation_type_step:channel.interpolation=MorphInterpolation::Step;break;
+                    case cgltf_interpolation_type_linear:break;
+                    case cgltf_interpolation_type_cubic_spline:channel.interpolation=MorphInterpolation::CubicSpline;break;
+                    default:require(false,"unsupported morph interpolation");
+                    }
+                    const auto count=c.target_node->mesh->primitives[0].targets_count;
+                    for(std::size_t i=0;i<count;++i) channel.targets.push_back(mesh.morphTargets[base->second+i].name);
+                    channel.times=unpack(sampler.input,cgltf_type_scalar,std::min(o.maxAnimationBytes-bytes,o.maxAnimationBytes-decoded));
+                    decoded+=channel.times.size()*sizeof(float);bytes+=channel.times.size()*sizeof(float);
+                    channel.values=unpack(sampler.output,cgltf_type_scalar,std::min(o.maxAnimationBytes-bytes,o.maxAnimationBytes-decoded));
+                    // cgltf divides signed normalized integers by the positive
+                    // maximum; both negative endpoint encodings denote -1.
+                    if(type==cgltf_component_type_r_8||type==cgltf_component_type_r_16)
+                        for(auto& value:channel.values) value=std::max(value,-1.f);
+                    decoded+=channel.values.size()*sizeof(float);bytes+=channel.values.size()*sizeof(float);
+                    require(!channel.times.empty(),"empty morph animation");
+                    end=std::max(end,double(channel.times.back()));
+                    channel.validate(end);
+                    morphs.push_back(std::move(channel));
+                    continue;
                 }
                 auto it=joints.find(c.target_node);if(it==joints.end()) continue;
                 require(!c.target_node->has_matrix,"animation targets a matrix node");
@@ -426,10 +459,11 @@ struct Import {
                 require(values.size()/width/(s.interpolation==cgltf_interpolation_type_cubic_spline?3:1)==times.size()&&values.size()==times.size()*width*(s.interpolation==cgltf_interpolation_type_cubic_spline?3:1),"animation output count mismatch");
                 end=std::max(end,double(times.back()));channels.push_back({it->second,c.target_path,s.interpolation,std::move(times),std::move(values),width});
             }
-            if(channels.empty()) continue;
+            if(channels.empty()&&morphs.empty()) continue;
             const double frameCount=std::max(1.0,std::ceil(end*o.animationSampleRate)+1);const auto frameBytes=skeleton->joints.size()*sizeof(JointPose);
             require(frameCount<=UINT32_MAX&&frameCount<=double((o.maxAnimationBytes-bytes)/frameBytes),"sampled animation exceeds memory limit");
             AnimationClip clip{a.name?a.name:"Animation",end,std::uint32_t(frameCount),{}};
+            clip.morphs=std::move(morphs);
             clip.frames.reserve(clip.frameCount*skeleton->joints.size());bytes+=clip.frameCount*frameBytes;
             for(std::uint32_t frame=0;frame<clip.frameCount;++frame) {
                 const auto offset=clip.frames.size();for(auto& j:skeleton->joints) clip.frames.push_back(j.bindPose);

@@ -35,7 +35,7 @@ std::uint32_t checksum(std::span<const std::byte> bytes) {
     return ~crc;
 }
 enum class Kind : std::uint32_t { Node,Scene,Actor,Component,Mesh,SkeletalMesh,Camera,Light,Skeleton,Animation,Emitter,Effect,Collider,Body,Motor,Interaction,Custom,Terrain,Decal,Vehicle,Route,RegionManifest,PrefabInstance };
-constexpr std::uint32_t archiveVersion=44;
+constexpr std::uint32_t archiveVersion=45;
 }
 
 // Field-by-field little-endian encoding; no struct padding, pointers, size_t ABI
@@ -236,7 +236,8 @@ public:
     void io(SkeletonJoint& v) { fields(v.name,v.parent,v.bindPose); }
     void io(SkinBinding& v) { fields(v.joint,v.inverseBind); }
     void io(AnimationMarker& v) { fields(v.time,v.name,v.payload); }
-    void io(AnimationClip& v) { fields(v.name,v.duration,v.frameCount,v.frames);if(version>=3) io(v.markers); }
+    void io(MorphAnimationChannel& v) { fields(v.interpolation,v.targets,v.times,v.values); }
+    void io(AnimationClip& v) { fields(v.name,v.duration,v.frameCount,v.frames);if(version>=3) io(v.markers);if(version>=45) io(v.morphs); }
     void io(AnimationParameterValue& v) {
         bool number=std::holds_alternative<double>(v);io(number);
         if(number) { double value=reading ? 0 : std::get<double>(v);io(value);if(reading) v=value; }
@@ -506,6 +507,7 @@ public:
     void index(std::size_t& value) {
         std::uint64_t encoded=value;io(encoded);require(encoded<=std::numeric_limits<std::size_t>::max(),"Archive index overflow");if(reading) value=static_cast<std::size_t>(encoded);
     }
+    void io(AnimationComponent::DrivenMorph& v) { index(v.index);fields(v.original,v.fadeStart); }
     void animationState(AnimationComponent& v) {
         fields(v.asset_,v.pose_,v.second_,v.fadeFrom_,v.state_,v.b_,v.time_,v.speed_,v.fadeTime_,v.fadeDuration_,v.weight_,v.loop_);
         index(v.a_);
@@ -540,6 +542,19 @@ public:
         }
         if(v.rootAsset_) require(v.rootAsset_==v.target_.skeleton()&&v.rootJoint_<v.rootAsset_->joints.size()&&v.stripped_.size()==v.rootAsset_->joints.size(),"Invalid archived root motion settings");
         require(v.state_<=AnimationState::Paused&&v.time_>=0&&v.speed_>0&&v.fadeTime_>=0&&v.fadeDuration_>=0&&v.weight_>=0&&v.weight_<=1&&v.b_>=-1,"Invalid saved animation state");
+        if(version>=45) {
+            io(v.drivenMorphs_);
+            if(!v.drivenMorphs_.empty()) {
+                const auto* body=dynamic_cast<const MeshComponent*>(v.target_.parent());
+                require(v.state_!=AnimationState::Stopped && body && body->mesh && body->mesh->skeleton==v.asset_,
+                        "Invalid archived morph playback target");
+                std::unordered_set<std::size_t> indices;
+                for(const auto& driven:v.drivenMorphs_)
+                    require(driven.index<body->mesh->morphTargets.size()&&indices.insert(driven.index).second,
+                            "Invalid archived morph playback channel");
+                if(reading) v.drivenMesh_=body->mesh;
+            }
+        }
         if(v.state_!=AnimationState::Stopped) {
             require(v.asset_&&v.asset_==v.target_.skeleton()&&v.a_<v.asset_->clips.size()&&(v.b_<0||std::size_t(v.b_)<v.asset_->clips.size()),"Invalid saved animation clip");
             require(v.pose_.size()==v.asset_->joints.size()&&v.second_.size()==v.pose_.size()&&(v.fadeDuration_==0||v.fadeFrom_.size()==v.pose_.size()),"Invalid animation pose size");
