@@ -89,6 +89,8 @@ struct CinematicRuntime::Impl {
         std::shared_ptr<const Skeleton> skeleton;
         std::vector<JointPose> pose;
         std::vector<BoneUniform> baseBones;
+        std::shared_ptr<const Mesh> baseMesh;
+        std::vector<std::pair<std::size_t,float>> baseMorphs;
         bool effect=false;
         std::size_t motionTrack=noTrack,animationTrack=noTrack,spriteTrack=noTrack,effectTrack=noTrack;
         Target(TargetRef ref,const Node& node)
@@ -171,6 +173,16 @@ struct CinematicRuntime::Impl {
             if(std::count_if(clips.begin(),clips.end(),matches)!=1)
                 throw std::invalid_argument("Missing or ambiguous cinematic animation clip: "+track.resource);
             binding.clip=std::size_t(std::find_if(clips.begin(),clips.end(),matches)-clips.begin());
+            target.baseMesh=mesh->mesh;
+            for(const auto& channel:clips[binding.clip].morphs) for(const auto& name:channel.targets) {
+                const auto& targets=mesh->mesh->morphTargets;
+                const auto found=std::ranges::find(targets,name,&MorphTarget::name);
+                if(found==targets.end()) continue;
+                const auto index=std::size_t(found-targets.begin());
+                if(std::none_of(target.baseMorphs.begin(),target.baseMorphs.end(),
+                    [&](const auto& entry){return entry.first==index;}))
+                    target.baseMorphs.emplace_back(index,mesh->morphWeight(index));
+            }
             target.pose.resize(target.skeleton->joints.size());
             break;
         }
@@ -277,19 +289,23 @@ struct CinematicRuntime::Impl {
         if(active==noTrack&&target.animationTrack==noTrack) return;
         auto& mesh=static_cast<SkeletalMeshComponent&>(node);
         auto& skeleton=mesh.skeleton();
-        if(skeleton.skeleton()!=target.skeleton||mesh.animation().state()!=AnimationState::Stopped||
+        if(mesh.mesh!=target.baseMesh||skeleton.skeleton()!=target.skeleton||mesh.animation().state()!=AnimationState::Stopped||
             mesh.animation().controller()||mesh.animation().rootMotionEnabled()) {
             throw std::runtime_error("A cinematic skeletal mesh lost presentation ownership");
         }
         target.animationTrack=active;
         if(active==noTrack) {
             restoreBones(skeleton,target);
+            for(const auto& [index,original]:target.baseMorphs) mesh.setMorphWeight(index,original);
             return;
         }
         const auto& track=clock.sequence()->data().tracks[active];
         const auto& clip=target.skeleton->clips[bindings[active].clip];
         const auto time=clipTime(track,clock.time());
-        clip.sample(track.loop&&clip.duration>0?std::fmod(time,clip.duration):time,target.pose);
+        const auto sourceTime=track.loop&&clip.duration>0?std::fmod(time,clip.duration):time;
+        clip.sample(sourceTime,target.pose);
+        for(const auto& [index,original]:target.baseMorphs)
+            mesh.setMorphWeight(index,clip.sampleMorph(mesh.mesh->morphTargets[index].name,sourceTime).value_or(original));
         skeleton.setPose(target.pose);
     }
 
@@ -386,8 +402,10 @@ struct CinematicRuntime::Impl {
             if(target.animationTrack!=noTrack) {
                 try {
                     auto& mesh=static_cast<SkeletalMeshComponent&>(*node);
-                    if(mesh.skeleton().skeleton()==target.skeleton&&mesh.animation().state()==AnimationState::Stopped)
+                    if(mesh.mesh==target.baseMesh&&mesh.skeleton().skeleton()==target.skeleton&&mesh.animation().state()==AnimationState::Stopped) {
                         restoreBones(mesh.skeleton(),target);
+                        for(const auto& [index,original]:target.baseMorphs) mesh.setMorphWeight(index,original);
+                    }
                 } catch(...) {}
             }
             if(target.spriteTrack!=noTrack) {

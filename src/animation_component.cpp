@@ -1,6 +1,7 @@
 #include "engine/actor.hpp"
 #include "engine/performance_timeline.hpp"
 #include "engine/animation_component.hpp"
+#include "engine/mesh_component.hpp"
 #include <tuple>
 
 namespace engine {
@@ -61,7 +62,7 @@ void AnimationComponent::configure(std::size_t clip,bool loop,double speed) {
     a_=clip;b_=-1;weight_=0;time_=fadeTime_=fadeDuration_=0;speed_=speed;loop_=loop;state_=AnimationState::Playing;
 }
 void AnimationComponent::play(std::size_t clip,bool loop,double speed) { configure(clip,loop,speed);clearController();evaluate(); }
-void AnimationComponent::stop() { contributions_.clear();contributionAsset_.reset();clearController();completed_=false;events_.clear();state_=AnimationState::Stopped;time_=fadeDuration_=fadeTime_=0;b_=-1;rootMotion_={};target_.resetPose();asset_.reset(); }
+void AnimationComponent::stop() { releaseMorphs();contributions_.clear();contributionAsset_.reset();clearController();completed_=false;events_.clear();state_=AnimationState::Stopped;time_=fadeDuration_=fadeTime_=0;b_=-1;rootMotion_={};target_.resetPose();asset_.reset(); }
 void AnimationComponent::pause() { completed_=false;if(state_==AnimationState::Playing) state_=AnimationState::Paused; }
 void AnimationComponent::resume() { if(state_==AnimationState::Paused) { state_=AnimationState::Playing;completed_=false; } }
 void AnimationComponent::seek(double seconds) {
@@ -94,6 +95,7 @@ void AnimationComponent::crossFade(std::size_t clip,double duration,bool loop) {
     }
     else if(controller_&&!controller_->layers.empty()){composed_=pose_;applyLayers();fadeFrom_=composed_;}
     else fadeFrom_=pose_;
+    captureMorphFade();
     configure(clip,loop,speed_);clearController();fadeDuration_=duration;evaluate();
 }
 void AnimationComponent::clearController() { controller_.reset();parameters_.clear();layerTimes_.clear();ikTargets_.clear();ikPose_.clear();ikResult_={};controllerState_=0;lastTransition_.reset();transitionCount_=0; }
@@ -121,6 +123,7 @@ void AnimationComponent::setController(std::shared_ptr<const AnimationController
     candidate.enterControllerState(candidate.controller_->initialState,0);
     target_.setPose(!candidate.controller_->ik.empty()?candidate.ikPose_:(!candidate.controller_->layers.empty()||!candidate.contributions_.empty())?candidate.composed_:candidate.rootAsset_?candidate.stripped_:candidate.pose_);
     swapPlayback(candidate);
+    evaluateMorphs();
 }
 void AnimationComponent::applyContributions(std::vector<JointPose>& poses) const {
     if(contributionAsset_!=target_.skeleton())return;
@@ -287,7 +290,7 @@ float AnimationComponent::controllerWeight(std::size_t state) const {
 void AnimationComponent::enterControllerState(std::size_t index,double duration) {
     const auto& state=controller_->states[index];
     const bool fade=duration>0 && asset_==target_.skeleton() && state_!=AnimationState::Stopped;
-    if(fade) fadeFrom_=pose_;
+    if(fade) { fadeFrom_=pose_;captureMorphFade(); }
     // Controller transitions preserve already queued output from prior ticks.
     auto pendingEvents=std::move(events_);const auto pendingMotion=rootMotion_;
     configure(state.clip,state.loop,state.speed);
@@ -420,6 +423,53 @@ RootMotionDelta AnimationComponent::extractRootMotion(double from,double to,doub
     }
     return result;
 }
+void AnimationComponent::releaseMorphs() {
+    auto* body=dynamic_cast<MeshComponent*>(target_.parent());
+    if(body && body->mesh && drivenMesh_.lock()==body->mesh)
+        for(const auto& driven:drivenMorphs_) body->setMorphWeight(driven.index,driven.original);
+    drivenMorphs_.clear();drivenMesh_.reset();
+}
+
+void AnimationComponent::captureMorphFade() {
+    if(drivenMorphs_.empty()) return;
+    auto* body=dynamic_cast<MeshComponent*>(target_.parent());
+    if(body && body->mesh && drivenMesh_.lock()==body->mesh)
+        for(auto& driven:drivenMorphs_) driven.fadeStart=body->morphWeight(driven.index);
+}
+
+void AnimationComponent::evaluateMorphs() {
+    const auto sources=baseSources();
+    if(drivenMorphs_.empty() && std::none_of(sources.values.begin(),sources.values.begin()+sources.count,
+        [&](const Source& source){return source.weight>0 && !asset_->clips[source.clip].morphs.empty();})) return;
+    auto* body=dynamic_cast<MeshComponent*>(target_.parent());
+    if(!body || !body->mesh || body->mesh->skeleton!=asset_) { releaseMorphs();return; }
+    if(drivenMesh_.lock()!=body->mesh) { drivenMorphs_.clear();drivenMesh_=body->mesh; }
+    const float fade=fadeDuration_>0?static_cast<float>(std::clamp(fadeTime_/fadeDuration_,0.,1.)):1.f;
+    for(std::size_t i=0;i<body->mesh->morphTargets.size();++i) {
+        const auto& name=body->mesh->morphTargets[i].name;
+        double value=0,coverage=0;
+        for(std::size_t n=0;n<sources.count;++n) {
+            const auto& source=sources.values[n];
+            if(source.weight<=0) continue;
+            const auto& clip=asset_->clips[source.clip];
+            const auto time=loop_&&clip.duration>0?std::fmod(time_*source.rate,clip.duration):time_*source.rate;
+            if(const auto sample=clip.sampleMorph(name,time)) {
+                value+=source.weight*double(*sample);coverage+=source.weight;
+            }
+        }
+        auto existing=std::ranges::find(drivenMorphs_,i,&DrivenMorph::index);
+        if(existing==drivenMorphs_.end()) {
+            if(coverage==0) continue;
+            const float original=body->morphWeight(i);
+            drivenMorphs_.push_back({i,original,original});
+            existing=std::prev(drivenMorphs_.end());
+        }
+        const double target=value+(1.-std::min(coverage,1.))*existing->original;
+        body->setMorphWeight(i,static_cast<float>(std::lerp(double(existing->fadeStart),target,double(fade))));
+        if(coverage==0 && fade>=1) drivenMorphs_.erase(existing);
+    }
+}
+
 void AnimationComponent::evaluate() {
     ProfileScope profile(ProfileCategory::Animation,"Sample and blend pose",name);
     const auto& clip=asset_->clips[a_];
@@ -453,6 +503,7 @@ void AnimationComponent::evaluate() {
         if(controller_&&!controller_->ik.empty()){ProfileScope ik(ProfileCategory::Animation,"Inverse kinematics",name);ikPose_.resize(composed_.size());const auto result=solveIk(*asset_,composed_,controller_->ik,ikTargets_,ikPose_);target_.setPose(ikPose_);ikResult_=result;}
         else target_.setPose(composed_);
     } else target_.setPose(rootAsset_==asset_?stripped_:pose_);
+    evaluateMorphs();
 }
 void AnimationComponent::update(double delta) {
     ProfileScope profile(ProfileCategory::Animation,"Animation update",owner()?owner()->name:name);

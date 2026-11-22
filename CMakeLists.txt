@@ -34,6 +34,8 @@ add_library(engine_core
   src/audio.cpp
   src/cinematic_sequence.cpp
   src/cinematic_runtime.cpp
+  src/character_direction.cpp
+  src/foot_plant.cpp
   src/replay.cpp
   src/replay_ghost.cpp
   src/application.cpp
@@ -648,6 +650,23 @@ else()
 endif()
 
 # Explicit portable Wasm regressions; building does not publish the playground.
+foreach(feature IN ITEMS foot_plant character_direction glb_morph_animation)
+  if(EMSCRIPTEN OR NOT BUILD_TESTING)
+    add_executable(${feature}_tests EXCLUDE_FROM_ALL tests/${feature}_tests.cpp)
+  else()
+    add_executable(${feature}_tests tests/${feature}_tests.cpp)
+    add_test(NAME ${feature} COMMAND ${feature}_tests)
+  endif()
+  target_link_libraries(${feature}_tests PRIVATE engine_core)
+  if(EMSCRIPTEN)
+    target_compile_options(${feature}_tests PRIVATE -fexceptions)
+    target_link_options(${feature}_tests PRIVATE -fexceptions -sALLOW_MEMORY_GROWTH=1
+      -sSTACK_SIZE=1048576 -sEXIT_RUNTIME=1 -sENVIRONMENT=web,node -sMODULARIZE=1
+      -sEXPORT_NAME=createDirectionTest)
+    set_target_properties(${feature}_tests PROPERTIES SUFFIX ".js")
+  endif()
+endforeach()
+
 if(EMSCRIPTEN)
   add_executable(physics_joint_wasm_tests EXCLUDE_FROM_ALL tests/physics_joint_tests.cpp)
   target_link_libraries(physics_joint_wasm_tests PRIVATE engine_core)

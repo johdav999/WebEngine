@@ -50,7 +50,7 @@ public:
     std::shared_ptr<const Material> cookedTerrainMaterial; // Write-side appearance for every level of one patch.
     std::uint32_t collisionDepth=0;
     bool referencesOnly=false; // In-memory duplication transport; never a persisted format.
-    std::uint32_t version=44;
+    std::uint32_t version=45;
     std::uint32_t effectDepth=0,prefabDepth=0;
     std::span<const std::byte> input;
     std::vector<std::byte> output;
@@ -260,7 +260,8 @@ public:
     void io(SkeletonJoint& v) { fields(v.name,v.parent,v.bindPose); }
     void io(SkinBinding& v) { fields(v.joint,v.inverseBind); }
     void io(AnimationMarker& v) { fields(v.time,v.name,v.payload); }
-    void io(AnimationClip& v) { fields(v.name,v.duration,v.frameCount,v.frames);if(version>=3) io(v.markers); }
+    void io(MorphAnimationChannel& v) { fields(v.interpolation,v.targets,v.times,v.values); }
+    void io(AnimationClip& v) { fields(v.name,v.duration,v.frameCount,v.frames);if(version>=3) io(v.markers);if(version>=45) io(v.morphs); }
     void io(AnimationParameterValue& v) {
         bool number=std::holds_alternative<double>(v);io(number);
         if(number) { double value=reading ? 0 : std::get<double>(v);io(value);if(reading) v=value; }
@@ -584,6 +585,7 @@ public:
     void index(std::size_t& value) {
         std::uint64_t encoded=value;io(encoded);require(encoded<=std::numeric_limits<std::size_t>::max(),"Archive index overflow");if(reading) value=static_cast<std::size_t>(encoded);
     }
+    void io(AnimationComponent::DrivenMorph& v) { index(v.index);fields(v.original,v.fadeStart); }
     void animationState(AnimationComponent& v) {
         fields(v.asset_,v.pose_,v.second_,v.fadeFrom_,v.state_,v.b_,v.time_,v.speed_,v.fadeTime_,v.fadeDuration_,v.weight_,v.loop_);
         index(v.a_);
@@ -618,6 +620,19 @@ public:
         }
         if(v.rootAsset_) require(v.rootAsset_==v.target_.skeleton()&&v.rootJoint_<v.rootAsset_->joints.size()&&v.stripped_.size()==v.rootAsset_->joints.size(),"Invalid archived root motion settings");
         require(v.state_<=AnimationState::Paused&&v.time_>=0&&v.speed_>0&&v.fadeTime_>=0&&v.fadeDuration_>=0&&v.weight_>=0&&v.weight_<=1&&v.b_>=-1,"Invalid saved animation state");
+        if(version>=45) {
+            io(v.drivenMorphs_);
+            if(!v.drivenMorphs_.empty()) {
+                const auto* body=dynamic_cast<const MeshComponent*>(v.target_.parent());
+                require(v.state_!=AnimationState::Stopped && body && body->mesh && body->mesh->skeleton==v.asset_,
+                        "Invalid archived morph playback target");
+                std::unordered_set<std::size_t> indices;
+                for(const auto& driven:v.drivenMorphs_)
+                    require(driven.index<body->mesh->morphTargets.size()&&indices.insert(driven.index).second,
+                            "Invalid archived morph playback channel");
+                if(reading) v.drivenMesh_=body->mesh;
+            }
+        }
         if(v.state_!=AnimationState::Stopped) {
             require(v.asset_&&v.asset_==v.target_.skeleton()&&v.a_<v.asset_->clips.size()&&(v.b_<0||std::size_t(v.b_)<v.asset_->clips.size()),"Invalid saved animation clip");
             require(v.pose_.size()==v.asset_->joints.size()&&v.second_.size()==v.pose_.size()&&(v.fadeDuration_==0||v.fadeFrom_.size()==v.pose_.size()),"Invalid animation pose size");
@@ -946,7 +961,7 @@ public:
 namespace {
 constexpr std::array<std::byte,8> magic={std::byte{'W'},std::byte{'E'},std::byte{'S'},std::byte{'C'},std::byte{'E'},std::byte{'N'},std::byte{'E'},std::byte{0}};
 constexpr std::array<std::byte,8> cookedMagic={std::byte{'W'},std::byte{'E'},std::byte{'C'},std::byte{'O'},std::byte{'O'},std::byte{'K'},std::byte{'0'},std::byte{'1'}};
-std::vector<std::byte> envelope(std::vector<std::byte> payload,const ArchiveLimits& limits,std::array<std::byte,8> signature=magic,std::uint32_t version=44) {
+std::vector<std::byte> envelope(std::vector<std::byte> payload,const ArchiveLimits& limits,std::array<std::byte,8> signature=magic,std::uint32_t version=45) {
     ArchiveCodec header(limits);header.bytes(signature.data(),signature.size());
     std::uint32_t crc=checksum(payload);std::uint64_t size=payload.size();header.fields(version,size,crc);header.bytes(payload.data(),payload.size());return std::move(header.output);
 }
@@ -954,11 +969,11 @@ std::span<const std::byte> open(std::span<const std::byte> bytes,const ArchiveLi
     require(bytes.size()<=limits.maxBytes,"Archive size limit exceeded");ArchiveCodec header(bytes,limits);
     std::array<std::byte,8> signature{};header.bytes(signature.data(),signature.size());require(signature==expected,"Unexpected WebEngine archive signature");
     std::uint32_t crc=0;std::uint64_t size=0;header.fields(version,size,crc);
-    require(version>=1&&version<=44,"Unsupported WebEngine archive version");require(size==bytes.size()-header.offset,"Truncated archive or trailing data");
+    require(version>=1&&version<=45,"Unsupported WebEngine archive version");require(size==bytes.size()-header.offset,"Truncated archive or trailing data");
     const auto payload=bytes.subspan(header.offset);require(checksum(payload)==crc,"Archive checksum mismatch");return payload;
 }
 
-// Cooked streams reuse the validated v44 fields and shared-resource table.
+// Cooked streams reuse the validated scene fields and shared-resource table.
 // Their distinct signature selects explicit derived records and prevents an
 // authoring archive reader from interpreting them as regeneration recipes.
 enum class CookedType : std::uint32_t { Mesh=1,Texture=2,Terrain=3 };
@@ -966,11 +981,11 @@ template<class T>
 std::vector<std::byte> saveCooked(const T& value,CookedType kind) {
     ArchiveLimits limits;
     ArchiveCodec codec(limits);
-    codec.version=44;
+    codec.version=45;
     codec.cooked=true;
     codec.io(kind);
     codec.writeResource(value);
-    return envelope(std::move(codec.output),limits,cookedMagic,44);
+    return envelope(std::move(codec.output),limits,cookedMagic,45);
 }
 template<class T>
 std::shared_ptr<const T> loadCooked(std::span<const std::byte> bytes,CookedType expected,std::size_t maxAllocatedBytes) {
@@ -978,7 +993,7 @@ std::shared_ptr<const T> loadCooked(std::span<const std::byte> bytes,CookedType 
     limits.maxAllocatedBytes=std::min(limits.maxAllocatedBytes,maxAllocatedBytes);
     std::uint32_t version=0;
     ArchiveCodec codec(open(bytes,limits,version,cookedMagic),limits);
-    require(version==44,"Unsupported cooked asset field version");
+    require(version>=44&&version<=45,"Unsupported cooked asset field version");
     codec.version=version;
     codec.cooked=true;
     CookedType kind{};

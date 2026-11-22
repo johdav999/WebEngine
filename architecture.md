@@ -3111,6 +3111,16 @@ manual-guard preview labels task execution as Actor Play only. See [contracts](d
 
 ### Animation composition (2026-10-20)
 
+For interactive character direction, `CharacterDirectionPlayer` binds an immutable
+score to game-supplied marks and motion curves. Each player retains its route
+phase through braking, a dialogue hold and resumption. The application supplies
+time, story events, attention targets and actor movement. `FootPlant` retains
+heel and ball contacts relative to their support and measures final skinned
+landmarks after the rig's IK solve. The GLB importer preserves named morph
+weight curves on animation clips and playback samples them alongside the
+skeletal performance. These mechanisms are shared by native and Wasm builds.
+See [character direction](docs/character-direction.md) and [foot plants](docs/foot-plants.md).
+
 `AnimationControllerDefinition` owns bounded 1D/Cartesian 2D sample trees and up to
 16 ordered local-pose layers, including masks, weights/Number bindings and additive
 reference poses. `AnimationComponent` remains the sole per-instance owner of base
