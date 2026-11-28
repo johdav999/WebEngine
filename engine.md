@@ -159,9 +159,9 @@ For input, rendering, host or scene changes, also exercise the affected game flo
 
 Documentation-only work needs skill validation, link/source-reference checks and preservation of local project guidance; it does not require rebuilding the engine. Report the commands actually run, their results and remaining limitations. Existing validation documents are historical evidence, not a fresh run. Desktop emulation does not establish physical-mobile acceptance.
 
-## Maintaining this skill
+## Maintaining this guide
 
-The canonical guide is WebEngine's root `engine.md`. The discoverable package is `.agents/skills/engine-skill/SKILL.md` with a bundled `references/engine.md` copy. When this guide changes, synchronize that reference into the requested consumer skill packages and preserve their `references/project-context.md` guidance. Keep the snapshot revision/status accurate; review new functionality against source before advertising it. Follow applicable repository instructions for any separately maintained skill copies when extending engine functionality.
+Maintain this guide and the feature contracts in the WebEngine repository. The personal `engine-skill` helps Codex choose and apply those contracts across projects. Keep its workflow and references current when consumer-facing behavior changes. Each consumer owns its dependency selection, build instructions, and acceptance checks. Check current source at the selected revision when using an older integration snapshot.
 
 ## Simulator production integration (local stages 2–3)
 
