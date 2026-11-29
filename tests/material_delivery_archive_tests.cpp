@@ -16,7 +16,9 @@ void maskedTint() {
     base->height=1;
     base->wrapU=TextureWrap::Clamp;
     base->pixels={93,145,191,117,255,200,128,63,255,200,128,101};
-    base->cookedMipTails[0].push_back({1,1,{255,255,255,255}});
+    CompressedTexture compressed;
+    compressed.levels={{3,1,std::vector<std::uint8_t>(16)},{1,1,std::vector<std::uint8_t>(16)}};
+    base->compressed.push_back(std::move(compressed));
     auto original=std::make_shared<Material>();
     original->baseColorTexture=base;
     original->normalTexture=Texture::flatNormal();
@@ -43,10 +45,10 @@ void maskedTint() {
         variant.emissiveTexture==base && variant.roughness==original->roughness &&
         variant.baseColor.x==original->baseColor.x && variant.alphaMode==AlphaMode::Mask,
         "Masked tint preserves PBR maps, base factor and alpha mode");
-    check(base->pixels[5]==200 && base->cookedMipTail(TextureSemantic::Color).size()==1 &&
-        variant.baseColorTexture->cookedMipTail(TextureSemantic::Color).empty() &&
+    check(base->pixels[5]==200 && base->compressed.size()==1 &&
+        variant.baseColorTexture->compressed.empty() &&
         variant.baseColorTexture->wrapU==base->wrapU,
-        "Derived color regenerates mips while retaining source pixels, mips and wrapping");
+        "Derived color drops stale compressed mips and retains source pixels and wrapping");
     check(!makeMaskedMaterialTint(original,mask,pigment,0).baseColorTexture &&
         !makeMaskedMaterialTint(original,mask,{1,1,1}).baseColorTexture,
         "Neutral tint retains the shared base-color map");
