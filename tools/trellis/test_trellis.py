@@ -80,7 +80,8 @@ def generate_fake(root: Path, image: Path, weights: Path, mode: str, timeout: st
     def command(exe, job, reference, models, settings):
         return [str(exe), str(THIS), "_fake", str(job / "candidate.glb"), mode]
 
-    with patch.object(trellis, "worker_command", command), patch.object(trellis, "supports_face_target", return_value=False):
+    options = {"--trellis2-mv", "--trellis2-mv-mode", "--output"} if len(args.image) > 1 else set()
+    with patch.object(trellis, "worker_command", command), patch.object(trellis, "worker_options", return_value=options):
         return trellis.generate(root, args)
 
 
@@ -131,12 +132,53 @@ class TrellisWorkflowTests(unittest.TestCase):
             with self.subTest(suffix=suffix):
                 help_result = subprocess.CompletedProcess([], 0, "", required_help + suffix)
                 with patch.object(trellis.subprocess, "run", return_value=help_result):
-                    supported = trellis.supports_face_target(exe)
+                    supported = "--faces" in trellis.worker_options(exe)
                 self.assertEqual(supported, expected)
                 settings = {"resolution": 512, "seed": 42, "faces": 20000, "atlas": 1024, "steps": 12,
                             "gpu": 0, "background": "auto", "face_target_supported": supported}
                 command = trellis.worker_command(exe, self.root, "reference.png", self.weights, settings)
                 self.assertEqual("--faces" in command, expected)
+
+    def test_multiview_archives_ordered_views_and_uses_native_pose_free_mode(self):
+        second = self.image.with_name("back profile.png")
+        second.write_bytes(PNG)
+        result = generate_fake(self.root, self.image, self.weights, "valid", "10",
+                               "--image", str(second), "--fusion", "multidiffusion")
+        self.assertEqual(result["state"], "succeeded", result)
+        self.assertEqual([record["file"] for record in result["references"]], ["views/01.png", "views/02.png"])
+        self.assertEqual([record["source"] for record in result["references"]], [str(self.image), str(second)])
+        self.assertEqual(result["reference"], result["references"][0])
+        job = Path(result["directory"])
+        for record in result["references"]:
+            self.assertEqual(trellis.sha256(job / record["file"]), record["sha256"])
+        command = trellis.worker_command(Path(sys.executable), job, result["reference"]["file"], self.weights,
+                                         result["settings"])
+        self.assertEqual(command[1:7], ["--trellis2-mv", str(job / "views"), "--trellis2-mv-mode",
+                                       "multidiffusion", "--output", str(job / "candidate.glb")])
+
+    def test_multiview_is_rejected_before_reserving_a_job_on_single_image_worker(self):
+        args = trellis.parser().parse_args([
+            "generate", "--image", str(self.image), "--image", str(self.image), "--name", "fixture",
+            "--exe", sys.executable, "--models", str(self.weights),
+        ])
+        with patch.object(trellis, "worker_options", return_value={"--view"}):
+            with self.assertRaisesRegex(ValueError, "pose-free multi-image mode is unavailable"):
+                trellis.generate(self.root, args)
+        self.assertFalse(self.root.exists())
+
+    def test_selects_alternate_configured_worker_only_for_multi_image(self):
+        alternate = self.image.with_name("multi-view.exe")
+        alternate.touch()
+        setup = self.image.with_name("setup.json")
+        setup.write_text(json.dumps({"exe": sys.executable, "models": str(self.weights),
+                                     "runtime_revision": "single", "multiview_exe": alternate.name,
+                                     "multiview_runtime_revision": "multi"}), encoding="utf-8")
+        for multi_image, worker, revision in ((False, Path(sys.executable), "single"), (True, alternate, "multi")):
+            args = trellis.parser().parse_args(["doctor", "--config", str(setup)])
+            exe, models = trellis.paths(args, multi_image)
+            self.assertEqual(exe, worker.resolve())
+            self.assertEqual(models, self.weights)
+            self.assertEqual(args.runtime_revision, revision)
 
     def test_failed_and_incompatible_exports_never_publish(self):
         for mode, detail in (("failure", "code 7"), ("invalid-index", "triangle index"), ("webp", "--webp off")):

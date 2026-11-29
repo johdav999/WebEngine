@@ -25,6 +25,7 @@ from worker import run_worker
 ROOT = Path(__file__).resolve().parents[2]
 MAX_REFERENCE_BYTES = 32 * 1024 * 1024
 MAX_REFERENCE_EDGE = 8192
+MAX_VIEWS = 8
 WEIGHTS = (
     "dinov3.gguf", "ss_flow.gguf", "ss_dec.gguf", "shape_flow_512.gguf",
     "shape_dec.gguf", "tex_flow_512.gguf", "tex_dec.gguf",
@@ -154,17 +155,22 @@ def cancel(root: Path, args: argparse.Namespace) -> dict:
     return {"job_id": args.job, "state": record["state"]}
 
 
-def paths(args: argparse.Namespace) -> tuple[Path, Path]:
+def paths(args: argparse.Namespace, multi_image: bool = False) -> tuple[Path, Path]:
     if args.config:
         config_path = Path(args.config).expanduser().resolve(strict=True)
         config = json.loads(config_path.read_text(encoding="utf-8-sig"))
         if not isinstance(config, dict):
             raise ValueError("expected a TRELLIS configuration object")
+        configured_multiview = multi_image and not args.exe and config.get("multiview_exe") is not None
+        explicit_multiview_exe = multi_image and bool(args.exe)
         for field in ("exe", "models", "runtime_revision", "model_revision"):
-            if getattr(args, field, None) is None and config.get(field) is not None:
-                value = config[field]
+            if field == "runtime_revision" and explicit_multiview_exe:
+                continue
+            key = f"multiview_{field}" if configured_multiview and field in ("exe", "runtime_revision") else field
+            if getattr(args, field, None) is None and config.get(key) is not None:
+                value = config[key]
                 if not isinstance(value, str) or not value:
-                    raise ValueError(f"invalid configuration value: {field}")
+                    raise ValueError(f"invalid configuration value: {key}")
                 if field in ("exe", "models"):
                     value = str(config_path.parent / value)
                 setattr(args, field, value)
@@ -220,17 +226,23 @@ def gpu_snapshot() -> list[str]:
     return result.stdout.splitlines() if result.returncode == 0 else []
 
 
-def supports_face_target(exe: Path) -> bool:
+def worker_options(exe: Path) -> set[str]:
     result = subprocess.run(
         [str(exe), "--help"], cwd=exe.parent, capture_output=True, encoding="utf-8",
         errors="replace", timeout=15, check=False,
     )
     help_text = result.stdout + result.stderr
     required = ("--models", "--seed", "--steps", "--res", "--atlas", "--gpu", "--webp", "--require-gpu", "--bg-removal")
-    options = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*\b", help_text))
+    options = set(re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*\b", help_text))
     if result.returncode != 0 or not options.issuperset(required):
         raise ValueError(f"trellis-cli is not runnable or lacks required options: {help_text[-500:]}")
-    return "--faces" in options
+    return options
+
+
+def require_multi_image(exe: Path, options: set[str]) -> None:
+    if not {"--trellis2-mv", "--trellis2-mv-mode", "--output"}.issubset(options):
+        raise ValueError(f"TRELLIS.2 pose-free multi-image mode is unavailable in {exe}. "
+                         "Set multiview_exe in the configuration or pass a compatible --exe.")
 
 
 def default_face_cap(face_target_supported: bool, resolution: int) -> int:
@@ -242,12 +254,16 @@ def default_face_cap(face_target_supported: bool, resolution: int) -> int:
 
 
 def doctor(root: Path, args: argparse.Namespace) -> dict:
-    exe, models = paths(args)
-    face_target_supported = supports_face_target(exe)
+    exe, models = paths(args, args.multi_image)
+    options = worker_options(exe)
+    if args.multi_image:
+        require_multi_image(exe, options)
+    face_target_supported = "--faces" in options
     return {
         "state": "configured",
         "jobs_root": str(root),
         "executable": str(exe),
+        "multi_image": args.multi_image,
         "models": str(models),
         "face_target_supported": face_target_supported,
         "default_face_cap": default_face_cap(face_target_supported, args.resolution),
@@ -274,8 +290,14 @@ def reference_image(path: Path) -> tuple[str, bytes, tuple[int, int]]:
 
 
 def worker_command(exe: Path, job: Path, reference: str, models: Path, settings: dict) -> list[str]:
+    candidate = str(job / "candidate.glb")
+    if "fusion" in settings:
+        inputs = ["--trellis2-mv", str(job / "views"), "--trellis2-mv-mode", settings["fusion"],
+                  "--output", candidate]
+    else:
+        inputs = [str(job / reference), candidate]
     command = [
-        str(exe), str(job / reference), str(job / "candidate.glb"),
+        str(exe), *inputs,
         "--models", str(models), "--res", str(settings["resolution"]), "--seed", str(settings["seed"]),
         "--atlas", str(settings["atlas"]), "--steps", str(settings["steps"]),
         "--gpu", str(settings["gpu"]), "--require-gpu", "--webp", "off",
@@ -290,15 +312,33 @@ def worker_command(exe: Path, job: Path, reference: str, models: Path, settings:
 def generate(root: Path, args: argparse.Namespace) -> dict:
     if not NAME.fullmatch(args.name):
         raise ValueError("name must use lowercase letters, digits, dashes or underscores (1–64 characters)")
-    exe, models = paths(args)
+    if len(args.image) > MAX_VIEWS:
+        raise ValueError(f"multi-image jobs take at most {MAX_VIEWS} references")
+    multi_image = len(args.image) > 1
+    if not multi_image and args.fusion is not None:
+        raise ValueError("--fusion requires at least two --image arguments")
+    fusion = args.fusion or "stochastic"
+    if multi_image and fusion == "stochastic" and args.steps < len(args.image):
+        raise ValueError("stochastic fusion needs at least one sampler step per reference image")
+    exe, models = paths(args, multi_image)
     weights = model_inventory(models, args.resolution, args.background)
-    face_target_supported = supports_face_target(exe)
-    image = Path(args.image).expanduser().resolve(strict=True)
-    suffix, data, dimensions = reference_image(image)
-    reference = f"reference{suffix}"
+    options = worker_options(exe)
+    if multi_image:
+        require_multi_image(exe, options)
+    face_target_supported = "--faces" in options
+    references, payloads = [], []
+    for index, filename in enumerate(args.image, start=1):
+        image = Path(filename).expanduser().resolve(strict=True)
+        suffix, data, dimensions = reference_image(image)
+        reference = f"views/{index:02d}{suffix}" if multi_image else f"reference{suffix}"
+        references.append({"file": reference, "source": str(image), "sha256": hashlib.sha256(data).hexdigest(),
+                           "width": dimensions[0], "height": dimensions[1]})
+        payloads.append(data)
     settings = {key: getattr(args, key) for key in
                 ("seed", "resolution", "faces", "atlas", "steps", "gpu", "background", "timeout", "standalone")}
     settings["face_target_supported"] = face_target_supported
+    if multi_image:
+        settings["fusion"] = fusion
     if settings["faces"] is None:
         settings["faces"] = default_face_cap(face_target_supported, settings["resolution"])
 
@@ -310,17 +350,17 @@ def generate(root: Path, args: argparse.Namespace) -> dict:
         job.mkdir()
         with try_lock(job / ".owner.lock") as owner:
             assert owner
-            (job / reference).write_bytes(data)
+            if multi_image:
+                (job / "views").mkdir()
+            for reference, data in zip(references, payloads):
+                (job / reference["file"]).write_bytes(data)
             record = {
                 "schema": 1,
                 "job_id": job.name,
                 "name": args.name,
                 "state": "running",
                 "started_at": utc_now(),
-                "reference": {
-                    "file": reference, "source": str(image), "sha256": hashlib.sha256(data).hexdigest(),
-                    "width": dimensions[0], "height": dimensions[1],
-                },
+                "reference": references[0],
                 "backend": {
                     "name": "trellis.cpp", "executable": str(exe), "executable_sha256": sha256(exe),
                     "runtime_revision": args.runtime_revision or None,
@@ -329,6 +369,8 @@ def generate(root: Path, args: argparse.Namespace) -> dict:
                 "settings": settings,
                 "log": "worker.log",
             }
+            if multi_image:
+                record["references"] = references
             with state_lock(job):
                 write_manifest(job, record)
             print(f"TRELLIS job {job.name}", file=sys.stderr, flush=True)
@@ -434,7 +476,12 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--background", choices=("auto", "threshold", "birefnet"), default="auto")
     generate_args = commands.choices["generate"]
     generate_args.add_argument("--name", required=True)
-    generate_args.add_argument("--image", required=True)
+    commands.choices["doctor"].add_argument("--multi-image", action="store_true",
+                                           help="check the experimental TRELLIS.2 multi-image worker")
+    generate_args.add_argument("--image", required=True, action="append",
+                               help="PNG or JPEG reference; repeat in order for 2–8 views of one subject")
+    generate_args.add_argument("--fusion", choices=("stochastic", "multidiffusion"),
+                               help="multi-image sampler fusion (default: stochastic)")
     generate_args.add_argument("--seed", type=bounded(0, 2147483647), default=42)
     generate_args.add_argument(
         "--faces", type=bounded(1000, 500000),

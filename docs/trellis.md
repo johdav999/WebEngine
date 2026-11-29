@@ -1,7 +1,7 @@
 # Local 3D asset generation with TRELLIS.2
 
 The Codex skill `$trellis-local` runs the [TRELLIS CLI](../tools/trellis/trellis.py)
-as an offline authoring tool. A native CUDA subprocess turns one local image
+as an offline authoring tool. A native CUDA subprocess turns local reference images
 into a textured GLB. WebEngine loads compatible exports through its existing
 importer on Windows and in the browser. Model weights, job storage and inference process
 ownership belong to the tool, outside the engine build.
@@ -86,6 +86,33 @@ staged model digest before promotion and refuses to overwrite a destination.
 Use `$trellis-local` with an existing image, the target game and the intended
 asset scale. For a prompt without an image, choose how to make a reference
 first. The TRELLIS step stays local regardless of how the reference was made.
+
+## Experimental multi-image generation
+
+Open a separate `doctor --multi-image` check to verify the pose-free worker and
+the weights at the requested resolution. With the updated local `setup.json`,
+repeat `--image` for two to eight ordered references of the same object. Use
+consistent framing, scale and object details. The native multiview worker uses
+the same TRELLIS.2 Q4 weights and needs no camera pose file.
+
+```powershell
+python tools/trellis/trellis.py --jobs-root H:/TrellisLocal/jobs doctor --config H:/TrellisLocal/setup.json --multi-image --resolution 1024
+python tools/trellis/trellis.py --jobs-root H:/TrellisLocal/jobs generate --config H:/TrellisLocal/setup.json --name lantern-multiview --image C:/Art/lantern-front.png --image C:/Art/lantern-side.png --image C:/Art/lantern-back.png --resolution 1024 --atlas 4096 --standalone
+```
+
+`stochastic` is the default and cycles through the supplied views at each
+sampling stage. Set at least one step per view. `--fusion multidiffusion`
+evaluates all views at every step and blends their predictions, which takes
+longer. Inspect the GLB against the view set before publishing it. Each job
+archives the exact files in numbered order with one digest and dimension record
+per image. Both modes share the same GPU lock, cancellation and GLB validation.
+
+The original CUDA 12 worker is selected for one image. A multi-image job uses
+`multiview_exe` and `multiview_runtime_revision` from `setup.json`, or an explicit
+compatible `--exe` and `--runtime-revision`. This local installation uses the
+[experimental native sampler](https://github.com/raven38/pixal3d.cpp/tree/d1b4926452f9e09702b891db5f05acc845e153ed)
+built for Windows CUDA. The pinned single-image setup can be rerun and will
+preserve the two multiview configuration fields.
 
 ## Capture preview evidence
 
