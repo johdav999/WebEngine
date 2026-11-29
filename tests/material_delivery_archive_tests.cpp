@@ -9,8 +9,78 @@ namespace {
 int checks=0;
 void check(bool value,const char* message) { ++checks;if(!value)throw std::runtime_error(message); }
 template<class F>void rejects(F&& action,const char* message){bool rejected=false;try{action();}catch(const std::exception&){rejected=true;}check(rejected,message);}
+
+void maskedTint() {
+    auto base=std::make_shared<Texture>();
+    base->width=3;
+    base->height=1;
+    base->wrapU=TextureWrap::Clamp;
+    base->pixels={93,145,191,117,255,200,128,63,255,200,128,101};
+    base->cookedMipTails[0].push_back({1,1,{255,255,255,255}});
+    auto original=std::make_shared<Material>();
+    original->baseColorTexture=base;
+    original->normalTexture=Texture::flatNormal();
+    original->metallicRoughnessTexture=Texture::white();
+    original->emissiveTexture=base;
+    original->baseColor={.8f,.7f,.6f};
+    original->roughness=.41f;
+    original->alphaMode=AlphaMode::Mask;
+    Texture mask;
+    mask.width=3;
+    mask.height=1;
+    mask.pixels={0,255,255,255,255,0,0,0,128,0,0,255};
+    const Vec3 pigment{1,0,.25f};
+    const auto tint=makeMaskedMaterialTint(original,mask,pigment);
+    const auto variant=tint.resolve();
+    check(variant.baseColorTexture && variant.baseColorTexture!=base,
+        "Masked tint creates a separate base-color map");
+    const auto& pixels=variant.baseColorTexture->pixels;
+    check(std::equal(pixels.begin(),pixels.begin()+4,base->pixels.begin()) &&
+        pixels[4]==255 && pixels[5]==0 && pixels[7]==63 && pixels[9]==146 && pixels[11]==101,
+        "Mask red controls linear-space tint and preserves unmasked RGBA and tinted alpha");
+    check(variant.normalTexture==original->normalTexture &&
+        variant.metallicRoughnessTexture==original->metallicRoughnessTexture &&
+        variant.emissiveTexture==base && variant.roughness==original->roughness &&
+        variant.baseColor.x==original->baseColor.x && variant.alphaMode==AlphaMode::Mask,
+        "Masked tint preserves PBR maps, base factor and alpha mode");
+    check(base->pixels[5]==200 && base->cookedMipTail(TextureSemantic::Color).size()==1 &&
+        variant.baseColorTexture->cookedMipTail(TextureSemantic::Color).empty() &&
+        variant.baseColorTexture->wrapU==base->wrapU,
+        "Derived color regenerates mips while retaining source pixels, mips and wrapping");
+    check(!makeMaskedMaterialTint(original,mask,pigment,0).baseColorTexture &&
+        !makeMaskedMaterialTint(original,mask,{1,1,1}).baseColorTexture,
+        "Neutral tint retains the shared base-color map");
+    rejects([&]{makeMaskedMaterialTint(nullptr,mask,pigment);},"Null source is rejected");
+    rejects([&]{makeMaskedMaterialTint(original,mask,pigment,1.5f);},"Invalid strength is rejected");
+    auto wrongSize=mask;
+    wrongSize.width=1;
+    wrongSize.height=3;
+    rejects([&]{makeMaskedMaterialTint(original,wrongSize,pigment);},"Misaligned mask is rejected");
+    const auto untextured=makeMaskedMaterialTint(Material::standard(),mask,pigment).resolve();
+    check(untextured.baseColorTexture->pixels[0]==255 && untextured.baseColorTexture->pixels[5]==0,
+        "Untextured materials use white as the texture input");
+
+    auto geometry=std::make_shared<Mesh>(*Mesh::cube());
+    geometry->materials={original};
+    Scene scene;
+    auto& painted=scene.addChild<MeshComponent>("Painted panel",geometry);
+    auto& plain=scene.addChild<MeshComponent>("Original panel",geometry);
+    painted.setMaterial(0,tint);
+    const auto frame=scene.collect();
+    check(frame.meshes.size()==2 && frame.meshes[0].material.baseColorTexture==variant.baseColorTexture &&
+        frame.meshes[1].material.baseColorTexture==base,"Only the tinted instance submits the new map");
+    auto restored=SceneArchive::load(SceneArchive::save(scene));
+    const auto* restoredPainted=dynamic_cast<const MeshComponent*>(restored.scene->findSavedNode(painted.savedId()));
+    const auto* restoredPlain=dynamic_cast<const MeshComponent*>(restored.scene->findSavedNode(plain.savedId()));
+    check(restoredPainted && restoredPlain && restoredPainted->resolvedMaterial(0).baseColorTexture->pixels==pixels &&
+        restoredPlain->resolvedMaterial(0).baseColorTexture->pixels==base->pixels,
+        "Scene archives retain original and derived base colors independently");
+    painted.clearMaterial(0);
+    check(painted.resolvedMaterial(0).baseColorTexture==base,"Clearing the slot restores the authored map");
+}
 }
 int main() {try {
+    maskedTint();
     MaterialAdvanced values;
     values.clearcoat=.7f;values.clearcoatRoughness=.23f;values.transmission=.65f;values.ior=1.7f;
     values.thickness=.2f;values.attenuationDistance=3;values.attenuationColor={.8f,.9f,1};
