@@ -102,6 +102,11 @@ struct MaterialInstance {
     std::optional<float> planarReflectionStrength;
     Material resolve(const std::shared_ptr<const Material>& fallback=Material::standard(),bool metadata=true) const;
 };
+// Prepare a reusable per-slot variant. The mask's linear red channel is the
+// tint weight in base-color UV space and must match a textured source's dimensions.
+// Tint is a linear RGB multiplier in [0,1]. Alpha and all other maps are preserved.
+MaterialInstance makeMaskedMaterialTint(std::shared_ptr<const Material> source,
+    const Texture& mask, Vec3 tint, float strength=1);
 // By-value effective binding. Names/import paths are excluded from GPU identity.
 bool sameMaterialBinding(const Material& a,const Material& b);
 std::array<float,56> materialLayerParameters(const MaterialLayers& layers);
