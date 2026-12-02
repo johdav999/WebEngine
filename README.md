@@ -718,6 +718,11 @@ snapshot and reuse its box, radius or frustum queries. See [scene spatial querie
 
 ## Reflective animated water
 
+Open `?scene=waterfall` or run `webengine_water_windows --waterfall` to see the
+reusable waterfall in the water gallery. Import the [default prefab](assets/prefabs/waterfall.weprefab)
+or generate a definition with a custom width, drop height, flow speed and spray
+intensity. See [waterfall placement and settings](docs/waterfall.md).
+
 Open `?scene=water&renderer=webgpu` or `?scene=water&renderer=webgl2`, or choose
 **Open water demo** in the inspector. Drag to orbit, scroll to zoom and use
 **Pause motion**, **Reset camera**, surface presets and **Return to demo**.

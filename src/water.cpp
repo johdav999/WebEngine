@@ -1,4 +1,5 @@
 #include "engine/water.hpp"
+#include "engine/water_ripple_source.hpp"
 #include "engine/water_region.hpp"
 #include "engine/mesh_component.hpp"
 #include "engine/scene.hpp"
@@ -18,17 +19,41 @@ void WaterInteractions::set(std::span<const WaterInteraction> values) {
     for(const auto& value:values) value.validate();
     std::copy(values.begin(),values.end(),values_.begin());count_=values.size();
 }
-WaterInteractionParameters waterInteractionParameters(const WaterInteractions& interactions,double time,std::uint32_t mask) {
+namespace {
+void validateRippleTiming(float interval,float phase,const WaterInteraction& ripple) {
+    if(!std::isfinite(interval)||interval<.01f||interval>60 ||
+       !std::isfinite(phase)||phase<0||phase>=interval || ripple.wakeLength!=0 || ripple.startTime!=0)
+        throw std::invalid_argument("Invalid periodic water ripple");
+}
+}
+void WaterRippleSourceComponent::validate() const {
+    Component::validate();
+    ripple.validate();
+    validateRippleTiming(interval,phase,ripple);
+}
+PeriodicWaterRipple WaterRippleSourceComponent::worldRipple(const Mat4& world) const {
+    PeriodicWaterRipple source{ripple,interval,phase};
+    source.ripple.position=transformPoint(world,ripple.position);
+    source.ripple.validate();
+    return source;
+}
+WaterInteractionParameters waterInteractionParameters(const WaterInteractions& interactions,double time,std::uint32_t mask,
+        std::span<const PeriodicWaterRipple> sources) {
     validateWaterTime(time);WaterInteractionParameters result;
     std::size_t count=0;
-    for(const auto& value:interactions.values()) {
-        const auto age=time-value.startTime;
-        if(!(value.visibilityMask&mask)||value.strength==0||age<0||age>=value.lifetime) continue;
+    auto append=[&](const WaterInteraction& value,double age) {
+        if(!(value.visibilityMask&mask)||value.strength==0||age<0||age>=value.lifetime) return;
         const auto direction=normalized(value.direction);
         result.data[count*4]={value.position.x,value.position.y,value.position.z,float(age)};
         result.data[count*4+1]={direction.x,direction.y,direction.z,value.wakeLength};
         result.data[count*4+2]={value.strength,value.radius,value.wavelength,value.speed};
         result.data[count*4+3]={value.lifetime,0,0,0};++count;
+    };
+    for(const auto& value:interactions.values()) append(value,time-value.startTime);
+    for(const auto& source:sources) {
+        if(count==maxWaterInteractions) break;
+        validateRippleTiming(source.interval,source.phase,source.ripple);
+        if(time>=source.phase) append(source.ripple,std::fmod(time-source.phase,source.interval));
     }
     result.options[0]=float(count);return result;
 }

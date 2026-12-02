@@ -1121,10 +1121,16 @@ EMSCRIPTEN_KEEPALIVE int engine_water_interactions(int mode) {
     try {waterDemo.interactions(mode);waterDemo.update(scene,*renderer,renderer->waterTime(),true);return 1;} catch(const std::exception&) {return 0;}
 }
 EMSCRIPTEN_KEEPALIVE int engine_water_preset(int preset) {
-    try {waterDemo.appearance(scene,preset);waterDemo.update(scene,*renderer,renderer->waterTime(),true);return 1;} catch(const std::exception&) {return 0;}
+    try {
+        const bool wasWaterfall=waterDemo.showingWaterfall();
+        waterDemo.appearance(scene,preset);
+        if(wasWaterfall||waterDemo.showingWaterfall()) waterDemo.view(scene,*orbit,*camera,0);
+        waterDemo.update(scene,*renderer,renderer->waterTime(),true);
+        return 1;
+    } catch(const std::exception& e) {emscripten_log(EM_LOG_WARN,"Water preset: %s",e.what());return 0;}
 }
 EMSCRIPTEN_KEEPALIVE int engine_water_view(int mode) {
-    if(mode>2&&!EM_ASM_INT({return new URLSearchParams(location.search).get('waterTest')==='1';})) return 0;
+    if(mode>2&&mode!=8&&!EM_ASM_INT({return new URLSearchParams(location.search).get('waterTest')==='1';})) return 0;
     try {waterDemo.view(scene,*orbit,*camera,mode);return 1;} catch(const std::exception&) {return 0;}
 }
 EMSCRIPTEN_KEEPALIVE double engine_water_time() { return renderer->waterTime(); }

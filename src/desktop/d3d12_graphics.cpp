@@ -680,7 +680,7 @@ public:
                 constants.waterClock={float(waterTime_),0,0,0};constants.inverseViewProjection=aaFrame_.jitter.x==0||surface?camera.inverseViewProjection(aspect):inverse(constants.viewProjection);
                 constants.viewport={resolved.viewport.x,resolved.viewport.y,resolved.viewport.width,resolved.viewport.height};
                 constants.extent={float(surface?view.target->width():width_),float(surface?view.target->height():height_),0,0};
-                constants.interactions=waterInteractionParameters(waterInteractions_,waterTime_,camera.visibilityMask());
+                constants.interactions=waterInteractionParameters(waterInteractions_,waterTime_,camera.visibilityMask(),scene.waterRipples);
                 const bool splitWater=!surface&&waterCapture_&&std::any_of(scene.meshes.begin(),scene.meshes.end(),[](const MeshDraw& d){return d.cameraVisible&&d.layer==RenderLayer::World&&(d.material.shader==MaterialShader::Water&&d.material.water.usesSceneInputs()||d.material.advanced.usesSceneInputs());});
                 const bool screenReflection=!surface&&hdr_&&quality_.screenSpaceReflections&&camera.projectionMode()==ProjectionMode::Perspective&&hasScreenReflectionReceivers(scene);
                 constants.extent[2]=splitWater?1.f:0.f;

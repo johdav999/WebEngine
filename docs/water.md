@@ -112,7 +112,7 @@ This mode works for ordinary and spectral water. Spectral crest coverage can
 share the map in **red** with its own `spectralFoamStrength`. Both use the same
 `foamColor`. Mask-only foam needs no opaque capture. Refraction can still request
 one independently. The game owns coverage, for example from terrain depth or an
-authored coast map. Scene archive format 44 saves the mode and existing texture
+authored coast map. Greywake scene archive format 48 saves the mode and existing texture
 references. Upstream archives through format 43 retain the Contact default.
 The earlier local shoreline branch used an experimental format 43 layout.
 
@@ -246,6 +246,11 @@ Underwater settings survive archives and recovery; camera and clock policy
 remain application-owned.
 
 ## Interaction ripples and moving-object wakes
+
+For a repeating scene-owned contact, use `WaterRippleSourceComponent`. The
+[waterfall prefab](waterfall.md) includes these sources along its impact line.
+Each view fills the existing 16 slots with active manual inputs first, then
+active scene sources in traversal order.
 
 Both backends accept up to 16 copied, transient `WaterInteraction` values through
 `Renderer::setWaterInteractions(span)`. Empty input clears them. This is an optional

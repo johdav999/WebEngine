@@ -1,4 +1,5 @@
 #include "engine/prefab_asset.hpp"
+#include "prefab_hierarchy.hpp"
 #include "engine/scene_archive.hpp"
 #include "engine/vehicle_component.hpp"
 #include <set>
@@ -8,7 +9,11 @@ namespace engine {
 namespace {
 void require(bool v,const char* m){if(!v)throw std::invalid_argument(m);}
 ArchiveLimits limits(){ArchiveLimits l;l.maxBytes=64*1024*1024;l.maxAllocatedBytes=128*1024*1024;l.maxNodes=1024;l.maxDepth=64;return l;}
-std::vector<Node*> nodes(Node& root){std::vector<Node*> out;root.visit([&](const Node& n,const Mat4&){out.push_back(const_cast<Node*>(&n));});return out;}
+std::vector<Node*> nodes(Node& root){
+    std::vector<Node*> out;
+    detail::visitPrefabNodes(root,[&](const Node& node){out.push_back(const_cast<Node*>(&node));});
+    return out;
+}
 void remap(Node& root){
     auto all=nodes(root);for(auto* n:all){Node temporary;n->setSavedId(temporary.savedId());}
     // Caller supplies all node identities in traversal order through the saved map below.
@@ -63,14 +68,14 @@ std::shared_ptr<const PrefabAsset> PrefabAsset::create(std::unique_ptr<Actor> de
         for(const auto& dependency:asset->dependencies())self(self,dependency,depth+1);path.erase(asset->id());
     };
     if(base)visit(visit,base,1);
-    definition->visit([&](const Node& node,const Mat4&){if(auto* link=dynamic_cast<const PrefabInstanceComponent*>(&node))visit(visit,link->asset(),1);});
+    detail::visitPrefabNodes(*definition,[&](const Node& node){if(auto* link=dynamic_cast<const PrefabInstanceComponent*>(&node))visit(visit,link->asset(),1);});
     auto checked=SceneArchive::cloneSubtree(*definition,limits());
     std::set<std::string> chain{id};std::size_t depth=0;for(auto a=base;a;a=a->base())require(++depth<=8&&chain.insert(a->id()).second,"Prefab variant ancestry cycle or depth limit");
     auto result=std::shared_ptr<PrefabAsset>(new PrefabAsset);result->definition_=std::move(definition);result->id_=std::move(id);result->name_=std::move(name);result->revision_=revision;result->base_=std::move(base);return result;
 }
 std::vector<std::shared_ptr<const PrefabAsset>> PrefabAsset::dependencies() const {
     std::vector<std::shared_ptr<const PrefabAsset>> out;if(base_)out.push_back(base_);
-    definition_->visit([&](const Node& n,const Mat4&){if(auto* link=dynamic_cast<const PrefabInstanceComponent*>(&n))if(std::find(out.begin(),out.end(),link->asset())==out.end())out.push_back(link->asset());});return out;
+    detail::visitPrefabNodes(*definition_,[&](const Node& n){if(auto* link=dynamic_cast<const PrefabInstanceComponent*>(&n))if(std::find(out.begin(),out.end(),link->asset())==out.end())out.push_back(link->asset());});return out;
 }
 std::shared_ptr<const PrefabAsset> PrefabAsset::capture(const Actor& source,std::string name,std::string id,std::uint32_t revision,std::shared_ptr<const PrefabAsset> base){return create(prefabDefinition(source),std::move(name),std::move(id),revision,std::move(base));}
 std::unique_ptr<Actor> PrefabAsset::instantiate(std::span<const PrefabBinding> existing) const {

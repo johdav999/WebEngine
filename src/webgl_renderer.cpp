@@ -2005,7 +2005,6 @@ void WebGlRenderer::render(double updateMs,double intervalMs) {
         std::size_t ordinal=0;
         for(const auto& resolved:resolved_) {
             const auto& view=views_.views()[resolved.index];auto& camera=*view.camera;const float aspect=resolved.viewport.width/resolved.viewport.height;
-            interactionParameters_=waterInteractionParameters(waterInteractions_,waterTime_,camera.visibilityMask());
             auto fog=prepareRenderFog(scene_->fog(),camera,view.fogEnabled,quality_);
             activeCloud_=prepareRenderClouds(scene_->sky(),camera,quality_,view.skyEnabled,
                 std::min(quality_.shadowResolution,capabilities_.maxTextureDimension2D),shadowsEnabled_&&shadowReceiving_);
@@ -2031,6 +2030,7 @@ void WebGlRenderer::render(double updateMs,double intervalMs) {
             frame_.collect(*scene_,instancing_,camera.visibilityMask(),culling_ ? &camera.frustum(aspect) : nullptr,quality_.lod ? &detail : nullptr,uploadCluster);
             prepareObjects();
             const auto& scene=frame_.sceneFrame();fx_.prepare(scene,camera.view());timing.collectMs+=emscripten_get_now()-collectStart;
+            interactionParameters_=waterInteractionParameters(waterInteractions_,waterTime_,camera.visibilityMask(),scene.waterRipples);
             textureMipRequests_.observe(scene,detail.viewProjection,resolved.viewport.width,resolved.viewport.height,quality_.textureMipResidency);
             const auto shadowResolution=std::min(quality_.shadowResolution,capabilities_.maxTextureDimension2D);
             activeLighting_=lightSelection_[resolved.index].prepare(scene.lights,camera,aspect,quality_,shadowResolution,shadowsEnabled_);
