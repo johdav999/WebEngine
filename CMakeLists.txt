@@ -97,6 +97,7 @@ add_library(engine_core
   src/shadow.cpp
   src/orbit_controller.cpp
   src/scene.cpp
+  src/scene_spatial_index.cpp
   src/render_frame.cpp
   src/cluster_lod.cpp
   src/cluster_stream.cpp
@@ -158,7 +159,7 @@ if(EMSCRIPTEN)
   target_link_options(asset_decode_worker PRIVATE -fexceptions -sALLOW_MEMORY_GROWTH=1
     -sSTACK_SIZE=1048576 -sENVIRONMENT=worker -sFILESYSTEM=0 --no-entry
     -sMODULARIZE=1 -sEXPORT_NAME=createAssetDecoder
-    "-sEXPORTED_FUNCTIONS=['_malloc','_free','_engine_decode_asset','_engine_build_terrain_page','_engine_decode_size','_engine_decode_error']"
+    "-sEXPORTED_FUNCTIONS=['_malloc','_free','_engine_decode_asset','_engine_verify_cooked_object','_engine_build_terrain_page','_engine_decode_size','_engine_decode_error']"
     "-sEXPORTED_RUNTIME_METHODS=['HEAPU8','UTF8ToString']")
   set_target_properties(asset_decode_worker PROPERTIES SUFFIX ".js" OUTPUT_NAME "asset_decode"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/site")
@@ -815,6 +816,7 @@ endif()
 # Optional portable compiled modules and host examples.
 include(cmake/modules.cmake)
 include(cmake/quests.cmake)
+include(cmake/platform2d.cmake)
 include(cmake/rpg.cmake)
 if(WEBENGINE_BUILD_RPG_TESTS)
   enable_testing()
@@ -824,6 +826,7 @@ include(cmake/network.cmake)
 include(cmake/planet.cmake)
 
 include(cmake/browser.cmake)
+include(cmake/platform2d_demo.cmake)
 include(cmake/rpg_hosts.cmake)
 include(cmake/host_integration.cmake)
 
@@ -833,3 +836,29 @@ include(cmake/foliage.cmake)
 include(cmake/facial.cmake)
 include(cmake/metahuman.cmake)
 include(cmake/hair.cmake)
+include(cmake/cooking.cmake)
+include(cmake/cooked_render_tests.cmake)
+include(cmake/texture_mip_render_tests.cmake)
+
+if(BUILD_TESTING)
+  add_executable(scene_spatial_index_tests tests/scene_spatial_index_tests.cpp)
+  target_link_libraries(scene_spatial_index_tests PRIVATE engine_ai)
+  if(EMSCRIPTEN)
+    enable_testing()
+    target_compile_options(scene_spatial_index_tests PRIVATE -fexceptions)
+    target_link_options(scene_spatial_index_tests PRIVATE -fexceptions
+      -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 -sENVIRONMENT=node -sEXIT_RUNTIME=1)
+    set_target_properties(scene_spatial_index_tests PROPERTIES SUFFIX ".cjs")
+  endif()
+  add_test(NAME scene_spatial_index COMMAND scene_spatial_index_tests)
+endif()
+include(cmake/scene_tool.cmake)
+include(cmake/scene_validation.cmake)
+
+if(EMSCRIPTEN)
+  add_executable(instancing_wasm_tests EXCLUDE_FROM_ALL tests/instancing_tests.cpp)
+  target_link_libraries(instancing_wasm_tests PRIVATE engine_core)
+  target_compile_options(instancing_wasm_tests PRIVATE -fexceptions)
+  target_link_options(instancing_wasm_tests PRIVATE -fexceptions -sALLOW_MEMORY_GROWTH=1 -sENVIRONMENT=node -sEXIT_RUNTIME=1)
+  set_target_properties(instancing_wasm_tests PROPERTIES SUFFIX ".cjs")
+endif()

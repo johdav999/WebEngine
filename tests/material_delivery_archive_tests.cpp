@@ -2,8 +2,7 @@
 #include "engine/asset_decode.hpp"
 #include "engine/mesh_component.hpp"
 #include "engine/actor.hpp"
-#include <algorithm>
-#include <bit>
+#include "archive_fixture_helpers.hpp"
 #include <iostream>
 #include <limits>
 using namespace engine;
@@ -12,34 +11,77 @@ int checks=0;
 void check(bool value,const char* message) { ++checks;if(!value)throw std::runtime_error(message); }
 template<class F>void rejects(F&& action,const char* message){bool rejected=false;try{action();}catch(const std::exception&){rejected=true;}check(rejected,message);}
 
-std::vector<std::byte> legacyMaterialArchive(MaterialShader shader, std::uint8_t version) {
-    auto material=std::make_shared<Material>();
-    material->shader=shader;
-    material->water.spectralFoamStrength=std::bit_cast<float>(0x3f5abcdeu);
-    material->water.foamMode=WaterFoamMode::ShorelineMask;
-    AssetLibrary assets;assets.materials={material};
-    auto bytes=SceneArchive::saveAssets(assets);
-    // Formats 42 and 43 store spectral strength without the following foam mode.
-    constexpr std::byte field[]{std::byte{0xde},std::byte{0xbc},std::byte{0x5a},std::byte{0x3f},
-        std::byte{1},std::byte{0},std::byte{0},std::byte{0}};
-    constexpr std::size_t payloadOffset=24;
-    auto match=std::search(bytes.begin()+payloadOffset,bytes.end(),std::begin(field),std::end(field));
-    check(match!=bytes.end(),"Foam field is missing from the archive fixture");
-    bytes.erase(match+4,match+8);
-    bytes[8]=std::byte{version};
-    const std::uint64_t size=bytes.size()-payloadOffset;
-    for(std::size_t i=0;i<8;++i)bytes[12+i]=std::byte((size>>(8*i))&255);
-    std::uint32_t crc=0xffffffffu;
-    for(const auto byte:std::span(bytes).subspan(payloadOffset)) {
-        crc^=std::to_integer<std::uint32_t>(byte);
-        for(int bit=0;bit<8;++bit)crc=(crc>>1)^((crc&1)?0xedb88320u:0u);
-    }
-    crc^=0xffffffffu;
-    for(std::size_t i=0;i<4;++i)bytes[20+i]=std::byte((crc>>(8*i))&255);
-    return bytes;
+void maskedTint() {
+    auto base=std::make_shared<Texture>();
+    base->width=3;
+    base->height=1;
+    base->wrapU=TextureWrap::Clamp;
+    base->pixels={93,145,191,117,255,200,128,63,255,200,128,101};
+    base->cookedMipTails[0].push_back({1,1,{255,255,255,255}});
+    auto original=std::make_shared<Material>();
+    original->baseColorTexture=base;
+    original->normalTexture=Texture::flatNormal();
+    original->metallicRoughnessTexture=Texture::white();
+    original->emissiveTexture=base;
+    original->baseColor={.8f,.7f,.6f};
+    original->roughness=.41f;
+    original->alphaMode=AlphaMode::Mask;
+    Texture mask;
+    mask.width=3;
+    mask.height=1;
+    mask.pixels={0,255,255,255,255,0,0,0,128,0,0,255};
+    const Vec3 pigment{1,0,.25f};
+    const auto tint=makeMaskedMaterialTint(original,mask,pigment);
+    const auto variant=tint.resolve();
+    check(variant.baseColorTexture && variant.baseColorTexture!=base,
+        "Masked tint creates a separate base-color map");
+    const auto& pixels=variant.baseColorTexture->pixels;
+    check(std::equal(pixels.begin(),pixels.begin()+4,base->pixels.begin()) &&
+        pixels[4]==255 && pixels[5]==0 && pixels[7]==63 && pixels[9]==146 && pixels[11]==101,
+        "Mask red controls linear-space tint and preserves unmasked RGBA and tinted alpha");
+    check(variant.normalTexture==original->normalTexture &&
+        variant.metallicRoughnessTexture==original->metallicRoughnessTexture &&
+        variant.emissiveTexture==base && variant.roughness==original->roughness &&
+        variant.baseColor.x==original->baseColor.x && variant.alphaMode==AlphaMode::Mask,
+        "Masked tint preserves PBR maps, base factor and alpha mode");
+    check(base->pixels[5]==200 && base->cookedMipTail(TextureSemantic::Color).size()==1 &&
+        variant.baseColorTexture->cookedMipTail(TextureSemantic::Color).empty() &&
+        variant.baseColorTexture->wrapU==base->wrapU,
+        "Derived color regenerates mips while retaining source pixels, mips and wrapping");
+    check(!makeMaskedMaterialTint(original,mask,pigment,0).baseColorTexture &&
+        !makeMaskedMaterialTint(original,mask,{1,1,1}).baseColorTexture,
+        "Neutral tint retains the shared base-color map");
+    rejects([&]{makeMaskedMaterialTint(nullptr,mask,pigment);},"Null source is rejected");
+    rejects([&]{makeMaskedMaterialTint(original,mask,pigment,1.5f);},"Invalid strength is rejected");
+    auto wrongSize=mask;
+    wrongSize.width=1;
+    wrongSize.height=3;
+    rejects([&]{makeMaskedMaterialTint(original,wrongSize,pigment);},"Misaligned mask is rejected");
+    const auto untextured=makeMaskedMaterialTint(Material::standard(),mask,pigment).resolve();
+    check(untextured.baseColorTexture->pixels[0]==255 && untextured.baseColorTexture->pixels[5]==0,
+        "Untextured materials use white as the texture input");
+
+    auto geometry=std::make_shared<Mesh>(*Mesh::cube());
+    geometry->materials={original};
+    Scene scene;
+    auto& painted=scene.addChild<MeshComponent>("Painted panel",geometry);
+    auto& plain=scene.addChild<MeshComponent>("Original panel",geometry);
+    painted.setMaterial(0,tint);
+    const auto frame=scene.collect();
+    check(frame.meshes.size()==2 && frame.meshes[0].material.baseColorTexture==variant.baseColorTexture &&
+        frame.meshes[1].material.baseColorTexture==base,"Only the tinted instance submits the new map");
+    auto restored=SceneArchive::load(SceneArchive::save(scene));
+    const auto* restoredPainted=dynamic_cast<const MeshComponent*>(restored.scene->findSavedNode(painted.savedId()));
+    const auto* restoredPlain=dynamic_cast<const MeshComponent*>(restored.scene->findSavedNode(plain.savedId()));
+    check(restoredPainted && restoredPlain && restoredPainted->resolvedMaterial(0).baseColorTexture->pixels==pixels &&
+        restoredPlain->resolvedMaterial(0).baseColorTexture->pixels==base->pixels,
+        "Scene archives retain original and derived base colors independently");
+    painted.clearMaterial(0);
+    check(painted.resolvedMaterial(0).baseColorTexture==base,"Clearing the slot restores the authored map");
 }
 }
 int main() {try {
+    maskedTint();
     MaterialAdvanced values;
     values.clearcoat=.7f;values.clearcoatRoughness=.23f;values.transmission=.65f;values.ior=1.7f;
     values.thickness=.2f;values.attenuationDistance=3;values.attenuationColor={.8f,.9f,1};
@@ -67,7 +109,15 @@ int main() {try {
     check(expanded.valid&&expanded.minimum.x<=base.minimum.x-.79f&&expanded.maximum.y>=base.maximum.y+.79f,"Wind expands rendering bounds without altering geometry");
     MaterialInstance instance(material);auto changed=values;changed.clearcoat=.1f;changed.windAmplitude=1.2f;instance.advanced=changed;
     component.setMaterial(0,instance);
+    auto& camera=scene.spawn("Lens camera").addComponent<CameraComponent>();
+    auto lens=CameraLens::dreamscape();lens.focusDistance=3;lens.focusBlur=6;
+    lens.program={{LensOp::Constant,2,0,0,{.2f,.4f,.7f,1}},{LensOp::Multiply,0,0,2,{}}};
+    camera.setLens(lens);auto invalidLens=lens;invalidLens.program[0].destination=8;
+    rejects([&]{camera.setLens(invalidLens);},"Lens rejects invalid shader register");
+    check(camera.lens().program.front().destination==2,"Failed lens edit preserves published program");
     auto saved=SceneArchive::save(scene);auto restored=SceneArchive::load(saved);
+    auto* restoredCamera=dynamic_cast<CameraComponent*>(restored.scene->findSavedNode(camera.savedId()));
+    check(restoredCamera&&restoredCamera->lens().focusBlur==6&&restoredCamera->lens().diffusion==lens.diffusion&&restoredCamera->lens().program[1].op==LensOp::Multiply,"Camera lens and fragment program survive archive 44");
     const auto* actor=dynamic_cast<const Actor*>(restored.scene->children().at(0).get());
     check(actor!=nullptr,"Actor restored");
     const auto* mesh=dynamic_cast<const MeshComponent*>(actor->children().at(0).get());
@@ -81,11 +131,21 @@ int main() {try {
     check(hairLoaded.materials.at(0)->shader==MaterialShader::Hair&&hairLoaded.materials.at(0)->roughness==.6f&&hairLoaded.materials.at(0)->advanced.specular==.35f,"Hair factors survive archive round trip");
     const auto legacyHair=legacyMaterialArchive(MaterialShader::Hair,42);
     rejects([&]{SceneArchive::loadAssets(legacyHair);},"Archive 42 cannot introduce a new hair shader enum");
-    const auto legacyPbr=legacyMaterialArchive(MaterialShader::Pbr,42);
-    check(SceneArchive::loadAssets(legacyPbr).materials.at(0)->shader==MaterialShader::Pbr,"Existing archive 42 materials remain readable");
-    const auto upstream=SceneArchive::loadAssets(legacyMaterialArchive(MaterialShader::Hair,43)).materials.at(0);
-    check(upstream->shader==MaterialShader::Hair&&upstream->water.foamMode==WaterFoamMode::Contact,
-        "Upstream archive 43 hair loads with the default foam mode");
+    auto relief=std::make_shared<Material>();relief->normalTexture=packed;
+    relief->advanced.parallaxDepth=.127123f;relief->planarReflectionStrength=.734567f;
+    AssetLibrary reliefLibrary;reliefLibrary.materials={relief};
+    auto legacyPbr=SceneArchive::saveAssets(reliefLibrary);
+    const auto restoredRelief=SceneArchive::loadAssets(legacyPbr).materials.at(0);
+    check(restoredRelief->advanced.parallaxDepth==relief->advanced.parallaxDepth&&restoredRelief->planarReflectionStrength==relief->planarReflectionStrength&&restoredRelief->normalTexture->pixels==packed->pixels,"Archive 44 retains normal-height assets, depth and mirror strength");
+    const auto extension=std::bit_cast<std::array<std::byte,8>>(std::array{relief->advanced.parallaxDepth,relief->planarReflectionStrength});
+    const auto fields=std::search(legacyPbr.begin()+24,legacyPbr.end(),extension.begin(),extension.end());
+    check(fields!=legacyPbr.end(),"Expected v44 material extension in fixture");
+    legacyPbr.erase(fields,fields+extension.size());
+    for(auto version:{42u,43u}) {
+        repairFixture(legacyPbr,version);
+        const auto previous=SceneArchive::loadAssets(legacyPbr).materials.at(0);
+        check(previous->shader==MaterialShader::Pbr&&previous->advanced.parallaxDepth==0&&previous->planarReflectionStrength==0,"Existing PBR archives load with relief and planar capture disabled");
+    }
     MaterialInstance hairInstance(material);hairInstance.shader=MaterialShader::Hair;component.setMaterial(0,hairInstance);
     auto hairScene=SceneArchive::load(SceneArchive::save(scene));
     const auto* hairActor=dynamic_cast<const Actor*>(hairScene.scene->children().at(0).get());

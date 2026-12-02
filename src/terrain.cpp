@@ -37,8 +37,20 @@ TerrainOverrides paintedOverrides(const TerrainComponent& part,const TerrainAsse
 }
 // Compact coarse interiors retain EVERY full-resolution perimeter sample. Adjacent
 // chunks therefore have identical edge segments at any pair of LOD levels.
-std::shared_ptr<Mesh> coarseChunk(const TerrainData& d,std::uint32_t x0,std::uint32_t z0,std::uint32_t nx,std::uint32_t nz,std::uint32_t step,std::uint32_t offsetX=0,std::uint32_t offsetZ=0,bool holeAware=false) {
-    auto mesh=std::make_shared<Mesh>();std::map<std::uint64_t,std::uint32_t> vertices;
+std::shared_ptr<Mesh> coarseChunk(const TerrainData& d,std::uint32_t x0,std::uint32_t z0,std::uint32_t nx,std::uint32_t nz,std::uint32_t step,std::uint32_t offsetX=0,std::uint32_t offsetZ=0,bool holeAware=false,const Mesh* verify=nullptr) {
+    // A cut page must agree exactly with the hole-aware topology. Compare the
+    // canonical stream in place when validating; keep the supplied CPU buffers.
+    auto mesh=verify ? nullptr : std::make_shared<Mesh>();
+    std::map<std::uint64_t,std::uint32_t> vertices;
+    std::size_t nextIndex=0;
+    auto triangle=[&](std::uint32_t a,std::uint32_t b,std::uint32_t c) {
+        if(verify) {
+            for(auto index:{a,b,c}) {
+                require(nextIndex<verify->indices.size()&&verify->indices[nextIndex]==index,"Prepared LOD disagrees with hole topology");
+                ++nextIndex;
+            }
+        } else mesh->indices.insert(mesh->indices.end(),{a,b,c});
+    };
     auto sample=[&](float x,float z) {
         x=std::clamp(x,0.f,float(d.samplesX-1));z=std::clamp(z,0.f,float(d.samplesZ-1));
         const auto ix=std::min(std::uint32_t(x),d.samplesX-2),iz=std::min(std::uint32_t(z),d.samplesZ-2);
@@ -52,8 +64,12 @@ std::shared_ptr<Mesh> coarseChunk(const TerrainData& d,std::uint32_t x0,std::uin
         const float xl=std::max(gx-1,0.f),xr=std::min(gx+1,float(d.samplesX-1)),zl=std::max(gz-1,0.f),zr=std::min(gz+1,float(d.samplesZ-1));
         const Vec3 dx{(xr+offsetX)*d.spacing.x-(xl+offsetX)*d.spacing.x,sample(xr,gz)-sample(xl,gz),0},dz{0,sample(gx,zr)-sample(gx,zl),(zr+offsetZ)*d.spacing.y-(zl+offsetZ)*d.spacing.y};
         const Vec3 p{(gx+offsetX)*d.spacing.x,sample(gx,gz),(gz+offsetZ)*d.spacing.y};const auto t=unit(dx);
-        const auto index=std::uint32_t(mesh->vertices.size());vertices.emplace(key,index);
-        mesh->vertices.push_back({p,unit(cross(dz,dx)),{p.x/d.textureMeters,p.z/d.textureMeters},{t.x,t.y,t.z,-1}});return index;
+        const auto index=std::uint32_t(vertices.size());vertices.emplace(key,index);
+        const Vertex value{p,unit(cross(dz,dx)),{p.x/d.textureMeters,p.z/d.textureMeters},{t.x,t.y,t.z,-1}};
+        if(verify) {
+            require(index<verify->vertices.size()&&std::memcmp(&value,&verify->vertices[index],sizeof(Vertex))==0,"Prepared hole LOD vertex mismatch");
+        } else mesh->vertices.push_back(value);
+        return index;
     };
     auto tile=[&](auto&& self,std::uint32_t x,std::uint32_t z,std::uint32_t right,std::uint32_t bottom)->void {
         if(holeAware){
@@ -61,7 +77,7 @@ std::shared_ptr<Mesh> coarseChunk(const TerrainData& d,std::uint32_t x0,std::uin
             for(auto b=z;b<bottom;++b)for(auto a=x;a<right;++a){if(d.hole(x0+a,z0+b))cut=true;else solid=true;}
             if(!solid)return;
             if(right-x==1&&bottom-z==1){const auto a=vertex(float(x),float(z)),b=vertex(float(right),float(z)),c=vertex(float(x),float(bottom)),e=vertex(float(right),float(bottom));
-                mesh->indices.insert(mesh->indices.end(),{a,c,b,b,c,e});return;}
+                triangle(a,c,b);triangle(b,c,e);return;}
             bool curved=false;
             if(!cut){
                 const float h=point(d,x0+x,z0+z).y,dx=(point(d,x0+right,z0+z).y-h)/float(right-x),dz=(point(d,x0+x,z0+bottom).y-h)/float(bottom-z);
@@ -83,11 +99,14 @@ std::shared_ptr<Mesh> coarseChunk(const TerrainData& d,std::uint32_t x0,std::uin
         for(auto a=x;a<right;a+=(holeAware||bottom==nz) ? 1 : right-x) edge.push_back(vertex(float(a),float(bottom)));
         for(auto y=bottom;y>z;y-=(holeAware||right==nx) ? 1 : bottom-z) edge.push_back(vertex(float(right),float(y)));
         for(auto a=right;a>x;a-=(holeAware||z==0) ? 1 : right-x) edge.push_back(vertex(float(a),float(z)));
-        for(std::size_t i=0;i<edge.size();++i) mesh->indices.insert(mesh->indices.end(),{center,edge[i],edge[(i+1)%edge.size()]});
+        for(std::size_t i=0;i<edge.size();++i) triangle(center,edge[i],edge[(i+1)%edge.size()]);
     };
     for(std::uint32_t z=0;z<nz;z+=step)for(std::uint32_t x=0;x<nx;x+=step)
         tile(tile,x,z,std::min(x+step,nx),std::min(z+step,nz));
-    mesh->materials={d.material};mesh->parts={{0,std::uint32_t(mesh->indices.size()),0}};return mesh;
+    if(verify) {
+        require(verify->vertices.size()==vertices.size()&&verify->indices.size()==nextIndex,"Extra prepared hole LOD data");
+    } else {mesh->materials={d.material};mesh->parts={{0,std::uint32_t(mesh->indices.size()),0}};}
+    return mesh;
 }
 std::shared_ptr<const Mesh> generateChunk(const TerrainData& d,std::uint32_t x0,std::uint32_t z0,std::uint32_t nx,std::uint32_t nz,std::uint32_t offsetX=0,std::uint32_t offsetZ=0) {
         auto mesh=std::make_shared<Mesh>();mesh->vertices.reserve(std::size_t(nx+1)*(nz+1));mesh->indices.reserve(std::size_t(nx)*nz*6);
@@ -204,11 +223,12 @@ std::shared_ptr<const TerrainAsset> TerrainAsset::createPatch(TerrainData data,T
         if(solidCells!=std::size_t(patch.cellsX)*patch.cellsZ&&!prepared->lods.empty()){
             // A prepared cut patch must carry canonical hole-aware topology. Bounds
             // checks alone cannot reject a triangle that bridges a missing cell.
-            auto expected=generateChunk(data,patch.x,patch.z,patch.cellsX,patch.cellsZ,patch.offsetX,patch.offsetZ);
             for(const auto& lod:prepared->lods){
-                const auto match=std::find_if(expected->lods.begin(),expected->lods.end(),[&](const MeshLod& candidate){return candidate.maxPixels==lod.maxPixels;});
-                require(match!=expected->lods.end()&&match->mesh->indices==lod.mesh->indices&&match->mesh->vertices.size()==lod.mesh->vertices.size(),"Prepared LOD disagrees with hole topology");
-                for(std::size_t i=0;i<lod.mesh->vertices.size();++i)require(std::memcmp(&match->mesh->vertices[i],&lod.mesh->vertices[i],sizeof(Vertex))==0,"Prepared hole LOD vertex mismatch");
+                const auto end=data.lodPixels.begin()+data.lodLevels;
+                const auto match=std::find(data.lodPixels.begin(),end,lod.maxPixels);
+                require(match!=end,"Prepared cut LOD threshold disagrees with source");
+                const auto step=2u<<std::distance(data.lodPixels.begin(),match);
+                coarseChunk(data,patch.x,patch.z,patch.cellsX,patch.cellsZ,step,patch.offsetX,patch.offsetZ,true,lod.mesh.get());
             }
         }
     }
@@ -343,6 +363,8 @@ TerrainEdit TerrainAsset::edit(const TerrainBrush& brush) const {
         auto material=std::make_shared<Material>(*d.material);auto& layers=material->layers;
         require(material->uvScale.x>0&&material->uvScale.y>0,"Terrain painting requires positive material UV scale");
         auto weights=layers.weights ? std::make_shared<Texture>(*layers.weights) : std::make_shared<Texture>();
+        weights->cookedMipTails={};
+        weights->compressed.clear();
         if(!layers.weights) {
             weights->width=std::min(d.samplesX,4096u);weights->height=std::min(d.samplesZ,4096u);
             weights->pixels.resize(std::size_t(weights->width)*weights->height*4);

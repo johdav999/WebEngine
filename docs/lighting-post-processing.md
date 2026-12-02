@@ -94,6 +94,14 @@ threshold1, saturation1, contrast1, cascades1, distance80. Settings are renderer
 policy, not scene/archive preferences. Existing spotlight shadow booleans persist
 through normal scene saves, duplication and Play without a new archive version.
 
+## Automatic exposure
+
+Enable `quality.post.autoExposure` with HDR post enabled. A GPU pass measures the geometric mean luminance of a fixed 16×16 sample grid across the resolved scene, excluding GUI. Its target maps that mean to linear 0.18 with a correction limited to ±8 EV. The first metered frame uses the measured correction immediately. Two one-pixel floating-point targets carry adapted exposure across frames. `exposureHalfLife` is the time in seconds to move halfway to the target in EV space (default 0.5, range 0–60). Zero gives instantaneous metering. The existing manual exposure value provides additional EV compensation. Bloom extraction still uses scene-linear radiance.
+
+The meter is shared across window views. The browser lighting panel exposes **Automatic exposure**, and the Windows lighting gallery accepts `--auto-exposure`. Camera-local lens settings and custom pixel programs are described in [Camera lens effects](camera-lens.md).
+
+Window cameras can apply vignette, film grain, color separation, focus blur and portable custom pixel programs within their viewport during HDR composition. [Camera settings and examples](camera-lens.md)
+
 ## Authoring and validation
 
 Open `?scene=lighting` for shadow-casting headlights, a warm torch and three-cascade

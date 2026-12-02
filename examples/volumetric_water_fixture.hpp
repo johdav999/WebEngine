@@ -8,7 +8,8 @@ namespace engine::volumetric_water_example {
 enum Case {
     BedClear, RefractionClear, BedFog, RefractionFog, RefractionOff, BedFrontFog, RefractionFrontFog,
     ReflectionClear, ReflectionFirstLeg, ReflectionSecondLeg, ReflectionVirtualLeg,
-    ReflectionDistanceLimit, ReflectionOff, ReflectionBothLegs, ReflectionScatter, Count
+    ReflectionDistanceLimit, ReflectionOff, ReflectionBothLegs, ReflectionScatter,
+    PbrFloor, PbrFloorOff, PbrBehindPlane, PbrWallMirror, PbrWetFloor, Count
 };
 
 inline void configure(Scene& scene,Actor& root,CameraComponent& camera,Case mode,bool orthographic) {
@@ -21,6 +22,33 @@ inline void configure(Scene& scene,Actor& root,CameraComponent& camera,Case mode
     if(orthographic)camera.setOrthographic(6,.1f,40);
     else camera.setPerspective(pi/4,.1f,40);
     camera.setViewport({});
+
+    if(mode>=PbrFloor) {
+        // The red landmark is outside the main frustum but lies on the reflected center ray.
+        const bool wall=mode==PbrWallMirror;
+        auto& mirror=root.addComponent<MeshComponent>("Planar PBR receiver",Mesh::plane(12));
+        mirror.color={1,1,1};
+        auto finish=std::make_shared<Material>();
+        finish->metallic=mode==PbrWetFloor?0.f:1.f;
+        finish->roughness=mode==PbrWetFloor?.2f:.05f;
+        finish->planarReflectionStrength=mode==PbrFloorOff?0.f:1.f;
+        mirror.setMaterial(0,MaterialInstance{finish});
+        auto& marker=root.addComponent<MeshComponent>("Reflected red landmark",Mesh::cube());
+        marker.color={1,0,0};
+        marker.transform.position=mode==PbrBehindPlane?Vec3{0,-2,2}:Vec3{0,9,-9};
+        MaterialInstance unlit;
+        unlit.shader=MaterialShader::Unlit;
+        marker.setMaterial(0,unlit);
+        if(wall) {
+            mirror.transform.rotation.z=pi/2;
+            marker.transform.position={-9,0,-9};
+            camera.transform.position={-6,0,6};
+            camera.lookAt({});
+        }
+        scene.setFog(std::nullopt);
+        scene.synchronize();
+        return;
+    }
 
     auto& water=root.addComponent<MeshComponent>("Flat water",Mesh::plane(12));
     water.enabled=mode!=BedClear&&mode!=BedFog&&mode!=BedFrontFog;

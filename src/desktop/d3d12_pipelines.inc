@@ -1,6 +1,6 @@
 // Private D3D12Graphics root signature and PSO construction.
 void pipelines() {
-    std::array<D3D12_ROOT_PARAMETER,23> params{};
+    std::array<D3D12_ROOT_PARAMETER,25> params{};
     params[0].ParameterType=params[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;params[0].Descriptor.ShaderRegister=0;params[1].Descriptor.ShaderRegister=1;
     std::array<D3D12_DESCRIPTOR_RANGE,3> ranges{{
         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,5,0,0,D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND},
@@ -31,6 +31,11 @@ void pipelines() {
     params[20].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;params[20].DescriptorTable={1,&cloudNoiseRange};params[20].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
     params[21].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;params[21].Descriptor.ShaderRegister=24;params[21].ShaderVisibility=D3D12_SHADER_VISIBILITY_VERTEX;
     params[22].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;params[22].Descriptor.ShaderRegister=8;params[22].ShaderVisibility=D3D12_SHADER_VISIBILITY_VERTEX;
+    params[23].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;params[23].Descriptor.ShaderRegister=28;
+    params[23].ShaderVisibility=D3D12_SHADER_VISIBILITY_VERTEX;
+    const D3D12_DESCRIPTOR_RANGE motionRange{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,29,0,D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
+    params[24].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;params[24].DescriptorTable={1,&motionRange};
+    params[24].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
     std::array<D3D12_STATIC_SAMPLER_DESC,10> samplers{};
     for(UINT i=0;i<6;++i){auto& s=samplers[i];s.Filter=D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         s.AddressU=(i>=4||(i&1))?D3D12_TEXTURE_ADDRESS_MODE_CLAMP:D3D12_TEXTURE_ADDRESS_MODE_WRAP;

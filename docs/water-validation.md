@@ -347,3 +347,24 @@ Other evidence: `interactions-water`, `interactions-caustics`,
 historical build and acceptance scope. Fluid simulation, automatic physics contact
 subscriptions, geometric wake displacement, physical Android/iOS acceptance and
 sustained mobile performance remain outside this delivery.
+
+## PBR planar reflections, 2026-11-19
+
+The shared water fixture renders a mirror floor and a vertical wall mirror
+with a red landmark outside the main camera frustum. Other cases disable the
+capture, place the landmark behind the plane, and use a dielectric wet floor.
+Its existing 15 refraction, reflection and volumetric cases ran with these
+five PBR cases under perspective, orthographic and perspective 4× MSAA.
+
+Desktop Edge passed all 60 captures on WebGPU and all 60 on WebGL2.
+Windows passed 60 framebuffer captures on Dawn and 60 on direct D3D12.
+All four perspective paths measured center RGB (255,0,0) on the silver floor
+and vertical mirror and (0,0,0) with capture off or behind-plane geometry.
+The wet-floor red channel averaged 57 on WebGPU, Dawn and D3D12 and 59 on
+WebGL2. The native `water_tests` executable also passed plane selection,
+transformation, mask, invalid override, legacy and archive round-trip checks.
+
+Run `node scripts/volumetric-water-smoke.cjs browser` against the built site
+and `node scripts/volumetric-water-smoke.cjs windows build/windows-desktop/Release/webengine_water_windows.exe`
+against the native gallery. Screenshots and result JSON for this run are in
+`build/evidence/pbr-planar-20261119/`.

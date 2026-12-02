@@ -7,8 +7,10 @@
 #include "fog_milestones.hpp"
 #include "fog_profile.hpp"
 #include "stone_arch.hpp"
+#include "temporal_motion_fixture.hpp"
 #include "engine/desktop.hpp"
 #include "engine/asset_desktop.hpp"
+#include "engine/glb_importer.hpp"
 #include <iostream>
 #include <cstdlib>
 #include <fstream>
@@ -23,10 +25,15 @@ static int runGallery(DesktopHost& host,const ApplicationFrameCallbacks& callbac
     const auto deadline=host.nowSeconds()+60;
     std::optional<double> firstPresented;
     bool queued=false;
-    while(host.step(callbacks)){
+    while(true){
+        // A hidden capture window may receive focus-loss events. Keep presenting
+        // the requested capture while respecting the host's separate paused state.
+        host.application().setSuspended(false);
+        if(!host.step(callbacks))break;
         const auto now=host.nowSeconds();
-        if(now>deadline)throw std::runtime_error("Gallery capture timed out");
         const auto diagnostics=host.diagnostics();
+        if(!diagnostics.error.empty())throw std::runtime_error(diagnostics.error);
+        if(now>deadline)throw std::runtime_error("Gallery capture timed out after "+std::to_string(diagnostics.presentedFrames)+" presented frames: "+diagnostics.renderState);
         if(diagnostics.ready&&diagnostics.presentedFrames&&!firstPresented)firstPresented=now;
         if(diagnostics.presentedFrames>8&&firstPresented&&now-*firstPresented>=warmupSeconds&&!queued){host.captureFrame(capture);queued=true;}
         if(queued&&!host.capturePending()){
@@ -38,9 +45,41 @@ static int runGallery(DesktopHost& host,const ApplicationFrameCallbacks& callbac
     return 0;
 }
 
-static int runMaterialDelivery(DesktopHost& host,const std::filesystem::path& capture,bool enabled,double time,bool maps) {
-    auto gallery=material_delivery_example::build(enabled,maps);const auto id=host.application().loadScene(std::move(gallery.scene));
-    const DesktopView view{gallery.camera->id()};host.setViews(id,{&view,1});host.application().start(id);host.setPaused(true);host.setWaterTime(time);host.setShadowsEnabled(false);
+static int runTemporalMotion(DesktopHost& host,const std::filesystem::path& capture,bool replace) {
+    if(capture.empty())throw std::invalid_argument("Temporal motion fixture requires --capture");
+    auto scene=std::make_unique<Scene>("Temporal motion");
+    auto& camera=scene->addChild<CameraComponent>("Motion camera");
+    temporal_motion_example::Fixture fixture(scene->spawn("Rigid and skinned draws"),camera);
+    const auto id=host.application().loadScene(std::move(scene));
+    const DesktopView view{camera.id(),std::array<float,4>{.02f,.02f,.02f,1},false,false};
+    host.setViews(id,{&view,1});host.application().start(id);host.setPaused(true);host.setShadowsEnabled(false);
+    const auto deadline=host.nowSeconds()+60;
+    auto step=[&] {
+        host.application().setSuspended(false);
+        if(!host.step())throw std::runtime_error("Motion fixture closed before capture");
+        auto diagnostics=host.diagnostics();
+        if(!diagnostics.error.empty())throw std::runtime_error(diagnostics.error);
+        if(host.nowSeconds()>deadline)throw std::runtime_error("Motion fixture capture timed out");
+        return diagnostics;
+    };
+    while(step().presentedFrames<16) {}
+    fixture.setPosition(true,replace);
+    host.captureFrame(capture);
+    auto diagnostics=step();
+    while(host.capturePending())diagnostics=step();
+    if(!host.captureError().empty())throw std::runtime_error(host.captureError());
+    std::cout<<"{\"state\":"<<diagnostics.renderState<<"}\n";
+    return 0;
+}
+
+static int runMaterialDelivery(DesktopHost& host,const std::filesystem::path& capture,int mode,double time,bool maps) {
+    const bool enabled=mode!=0;
+    auto gallery=material_delivery_example::build(static_cast<material_delivery_example::Mode>(mode),maps);
+    std::vector<DesktopView> views{{gallery.camera->id()}};
+    if(mode>=int(material_delivery_example::Mode::LensNeutral)&&maps)
+        views.push_back({material_delivery_example::lensInset(*gallery.scene,*gallery.camera).id()});
+    const auto id=host.application().loadScene(std::move(gallery.scene));
+    host.setViews(id,views);host.application().start(id);host.setPaused(true);host.setWaterTime(time);host.setShadowsEnabled(false);
     host.setEventHandler([&](const DesktopEvent& e){if(e.type==DesktopEventType::Control&&e.down&&e.control==DesktopControl::Escape){host.requestClose();return true;}return false;});
     DesktopDiagnostics d;const auto result=runGallery(host,{},capture,.3,&d);
     if(!capture.empty())std::cout<<"{\"materialDelivery\":true,\"enabled\":"<<(enabled?"true":"false")<<",\"time\":"<<time<<",\"state\":"<<d.renderState<<"}\n";
@@ -662,6 +701,7 @@ static int runStoneArch(DesktopHost& host,const std::filesystem::path& capture,i
 int main(int argc,char** argv){try{
     DesktopSettings settings;settings.title="WebEngine | Lighting, environment and post-processing";settings.quality.post.enabled=true;
     std::optional<lighting_zone_example::Stop> lightingZoneStop;
+    std::filesystem::path bakedLightmap;
     std::string dynamicGiMode;
     unsigned dynamicGiBounces=1;
     bool dynamicOffscreen=false;
@@ -670,6 +710,7 @@ int main(int argc,char** argv){try{
     int doorway=-1,arch=-1,archShot=0,fogProfileFrames=0;std::filesystem::path capture,fogShadowSmoke,fogProfile,fogCacheSmoke;
     bool fogMilestones=false,rankedLighting=false,archGpu=false,archOccluder=false,archHierarchy=false,archShadows=true;
     int materialDelivery=-1;double materialTime=0;bool materialMaps=false;
+    std::optional<bool> temporalMotion;
     for(int i=1;i<argc;++i){const std::string key=argv[i];
         if(key=="--backend"&&i+1<argc){const std::string value=argv[++i];if(value=="d3d12")settings.backend=DesktopBackend::Direct3D12;else if(value=="dawn")settings.backend=DesktopBackend::Dawn;else throw std::invalid_argument("Backend must be dawn or d3d12");}
         else if(key=="--capture"&&i+1<argc){capture=argv[++i];hidden=true;}
@@ -687,7 +728,21 @@ int main(int argc,char** argv){try{
             if(dynamicGiMode!="open"&&dynamicGiMode!="closed"&&dynamicGiMode!="baked")
                 throw std::invalid_argument("Dynamic GI mode must be open, closed or baked");
         }
+        else if(key=="--lightmap"&&i+1<argc)bakedLightmap=argv[++i];
+        else if(key=="--auto-exposure")settings.quality.post.autoExposure=true;
         else if(key=="--screen-space-reflections")settings.quality.screenSpaceReflections=true;
+        else if(key=="--temporal-motion"&&i+1<argc) {
+            const std::string mode=argv[++i];
+            if(mode!="tracked"&&mode!="new")throw std::invalid_argument("Expected tracked or new");
+            temporalMotion=mode=="new";
+        }
+        else if(key=="--screen-aa"&&i+1<argc){
+            const std::string mode=argv[++i];
+            if(mode=="fxaa")settings.quality.screenAntiAliasing=ScreenAntiAliasing::Fxaa;
+            else if(mode=="taa")settings.quality.screenAntiAliasing=ScreenAntiAliasing::Taa;
+            else if(mode=="taau")settings.quality.screenAntiAliasing=ScreenAntiAliasing::Taau;
+            else if(mode!="off")throw std::invalid_argument("Expected off, fxaa, taa or taau");
+        }
         else if(key=="--offscreen-reflections")dynamicOffscreen=true;
         else if(key=="--bounces"&&i+1<argc) {
             const std::string value=argv[++i];
@@ -699,7 +754,12 @@ int main(int argc,char** argv){try{
         else if(key=="--fog-profile"&&i+1<argc){fogProfile=argv[++i];hidden=true;}
         else if(key=="--fog-profile-frames"&&i+1<argc)fogProfileFrames=profileInteger(argv[++i],1,100000);
         else if(key=="--fog-cache-smoke"&&i+1<argc){fogCacheSmoke=argv[++i];hidden=true;}
-        else if(key=="--material-delivery"&&i+1<argc){const std::string value=argv[++i];if(value!="enabled"&&value!="disabled")throw std::invalid_argument("Material delivery must be enabled or disabled");materialDelivery=value=="enabled"?1:0;}
+        else if(key=="--material-delivery"&&i+1<argc) {
+            constexpr std::array<std::string_view,10> modes={"disabled","enabled","flat","bump","parallax","lens-neutral","camcorder","dreamscape","focus","custom-lens"};
+            const auto found=std::find(modes.begin(),modes.end(),argv[++i]);
+            if(found==modes.end())throw std::invalid_argument("Unknown material delivery mode");
+            materialDelivery=int(found-modes.begin());
+        }
         else if(key=="--material-maps")materialMaps=true;
         else if(key=="--material-time"&&i+1<argc){std::size_t used=0;const std::string value=argv[++i];materialTime=std::stod(value,&used);if(used!=value.size()||!std::isfinite(materialTime)||std::abs(materialTime)>1000000)throw std::invalid_argument("Invalid material time");}
         else if(key=="--ranked-lighting")rankedLighting=true;
@@ -734,12 +794,38 @@ int main(int argc,char** argv){try{
         else if(key=="--arch-gpu-hierarchy"){archHierarchy=true;archGpu=true;}
         else if(key=="--arch-no-shadows")archShadows=false;
         else if(key=="--arch-occluder")archOccluder=true;
-        else {std::cout<<"webengine_lighting_windows [--backend dawn|d3d12] [--capture image.ppm] [--ranked-lighting] [--dynamic-gi open|closed|baked] [--screen-space-reflections] [--bounces 1|2|3|4] [--offscreen-reflections] [--lighting-zone outside|threshold|inside] [--global-lighting] [--fog-doorway off|analytic|volumetric|direct] [--fog-shadow-smoke output-directory] [--fog-milestone-smoke output-directory] [--fog-profile output-directory] [--fog-profile-frames count] [--fog-cache-smoke output-directory] [--no-doorway-shadows] [--doorway-hdr] [--doorway-msaa] [--doorway-ortho] [--stone-arch full|whole|clustered|streamed] [--arch-camera near|middle|far] [--arch-gpu] [--arch-occluder]\n";return key=="--help"?0:1;}
+        else {std::cout<<"webengine_lighting_windows [--backend dawn|d3d12] [--capture image.ppm] [--lightmap baked.glb] [--auto-exposure] [--screen-aa off|fxaa|taa|taau] [--ranked-lighting] [--dynamic-gi open|closed|baked] [--screen-space-reflections] [--bounces 1|2|3|4] [--offscreen-reflections] [--lighting-zone outside|threshold|inside] [--global-lighting] [--fog-doorway off|analytic|volumetric|direct] [--fog-shadow-smoke output-directory] [--fog-milestone-smoke output-directory] [--fog-profile output-directory] [--fog-profile-frames count] [--fog-cache-smoke output-directory] [--no-doorway-shadows] [--doorway-hdr] [--doorway-msaa] [--doorway-ortho] [--stone-arch full|whole|clustered|streamed] [--arch-camera near|middle|far] [--arch-gpu] [--arch-occluder]\n";return key=="--help"?0:1;}
     }
     settings.hidden=hidden;
+    if(temporalMotion) {
+        settings.title="WebEngine | Temporal motion fixture";
+        settings.width=480;settings.height=320;
+        settings.quality.post.enabled=false;settings.quality.msaaSamples=1;
+        DesktopHost host(settings);return runTemporalMotion(host,capture,*temporalMotion);
+    }
+    if(!bakedLightmap.empty()) {
+        auto mesh=GlbImporter::loadFile(bakedLightmap);
+        auto scene=std::make_unique<Scene>("Baked diffuse lightmap");
+        scene->ambient={};scene->environmentIntensity=0;
+        const auto& bounds=mesh->localBounds();
+        if(!bounds.valid)throw std::invalid_argument("Lightmap gallery needs a nonempty mesh");
+        const auto center=(bounds.minimum+bounds.maximum)*.5f;
+        const auto extent=bounds.maximum-bounds.minimum;
+        const auto size=std::max({extent.x,extent.y,extent.z,.1f});
+        auto& camera=scene->addChild<CameraComponent>("Lightmap camera");
+        camera.transform.position=center+Vec3{.8f,.6f,1.3f}*size;
+        camera.setOrthographic(size*1.6f,.01f,10*size);camera.lookAt(center);
+        scene->spawn("Static geometry").addComponent<MeshComponent>("Baked mesh",mesh);
+        DesktopHost host(settings);const auto id=host.application().loadScene(std::move(scene));
+        const DesktopView view{camera.id(),std::array<float,4>{0,0,0,1},false,false};
+        host.setViews(id,{&view,1});host.application().start(id);host.setPaused(true);
+        return runGallery(host,{},capture,.3);
+    }
     if(materialDelivery>=0) {
-        settings.title="WebEngine | Material delivery";settings.width=1024;settings.height=640;settings.quality.post.enabled=false;
-        DesktopHost host(settings);return runMaterialDelivery(host,capture,materialDelivery!=0,materialTime,materialMaps);
+        settings.title="WebEngine | Material delivery";settings.width=1024;settings.height=640;
+        settings.quality.post.enabled=materialDelivery>=int(material_delivery_example::Mode::LensNeutral);
+        settings.quality.post.bloomStrength=0;
+        DesktopHost host(settings);return runMaterialDelivery(host,capture,materialDelivery,materialTime,materialMaps);
     }
     if(!fogCacheSmoke.empty()) {
         settings.title="WebEngine | Fog cache acceptance";

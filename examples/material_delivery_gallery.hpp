@@ -17,13 +17,54 @@ inline std::shared_ptr<const Texture> packedMap(unsigned kind) {
         t->pixels.insert(t->pixels.end(),p.begin(),p.end());
     }return t;
 }
-inline Gallery build(bool enabled,bool maps=false) {
+enum class Mode { Disabled, Enabled, Flat, Bump, Parallax, LensNeutral, Camcorder, Dreamscape, Focus, CustomLens };
+inline CameraComponent& lensInset(Node& parent,const CameraComponent& camera) {
+    auto& inset=parent.addChild<CameraComponent>("Neutral inset");
+    inset.transform=camera.transform;inset.setOrthographic(9,.1f,50);inset.setViewport({.5f,0,.5f,1});
+    return inset;
+}
+inline Gallery build(Mode mode,bool maps=false) {
+    const bool enabled=mode==Mode::Enabled;
     Gallery g;auto& s=*g.world;s.ambient={.075f,.085f,.1f};s.environmentIntensity=.8f;
     g.camera=&s.spawn("Material camera").addComponent<CameraComponent>();
     g.camera->transform.position={0,1.8f,15};g.camera->lookAt({0,0,0});g.camera->setOrthographic(9,.1f,50);
     auto& sun=s.spawn("Key").addComponent<LightComponent>("Key",LightType::Directional);sun.direction={-.4f,-.6f,-1};sun.intensity=3;
     auto& rim=s.spawn("Rim").addComponent<LightComponent>("Rim",LightType::Directional);rim.direction={.7f,.1f,1};rim.color={.8f,.6f,.4f};rim.intensity=2;
     using lighting_example::object;
+    if(mode>=Mode::LensNeutral) {
+        g.camera->transform.position={0,0,15};g.camera->lookAt({});
+        CameraLens lens;
+        if(mode==Mode::Camcorder)lens=CameraLens::camcorder();
+        if(mode==Mode::Dreamscape)lens=CameraLens::dreamscape();
+        if(mode==Mode::Focus){lens.focusDistance=10;lens.focusBlur=20;}
+        if(mode==Mode::CustomLens) {
+            lens.program={{LensOp::Constant,2,0,0,{1,1,1,1}},{LensOp::Subtract,0,2,0,{}}};
+        }
+        g.camera->setLens(std::move(lens));
+        auto stripes=std::make_shared<Material>();stripes->shader=MaterialShader::Unlit;
+        stripes->baseColorTexture=lighting_example::checker("Focus target",1);stripes->uvScale={5,5};
+        object(s,"Focal plane",lighting_example::panelMesh(),{-3,0,5},{2.5f,2.5f,1},stripes);
+        object(s,"Far plane",lighting_example::panelMesh(),{3,0,-15},{2.5f,2.5f,1},stripes);
+        return g;
+    }
+    if(mode==Mode::Flat||mode==Mode::Bump||mode==Mode::Parallax) {
+        g.camera->transform.position={10,2,10};g.camera->lookAt({0,0,0});
+        Texture height;height.name="Inset tile";height.width=height.height=64;
+        auto albedo=std::make_shared<Texture>();albedo->width=albedo->height=64;
+        for(unsigned y=0;y<64;++y)for(unsigned x=0;x<64;++x) {
+            const unsigned edge=std::min({x,y,63-x,63-y});
+            const auto h=std::uint8_t(std::min(edge,8u)*255/8);
+            height.pixels.insert(height.pixels.end(),{h,h,h,255});
+            const std::uint8_t color=edge<6?55:190;
+            albedo->pixels.insert(albedo->pixels.end(),{color,color,color,255});
+        }
+        auto tile=std::make_shared<Material>();tile->baseColorTexture=albedo;
+        tile->uvScale={4,3};tile->roughness=.65f;
+        if(mode!=Mode::Flat)tile->normalTexture=Texture::normalHeightFromBump(height,.12f);
+        if(mode==Mode::Parallax)tile->advanced.parallaxDepth=.12f;
+        object(s,"Relief tiles",lighting_example::panelMesh(),{0,0,0},{5,3,1},tile);
+        return g;
+    }
     auto backdrop=std::make_shared<Material>();backdrop->shader=MaterialShader::Unlit;backdrop->baseColorTexture=lighting_example::checker("Background",1);
     object(s,"Backdrop",lighting_example::panelMesh(),{0,0,-2},{10,5,1},backdrop).castsShadow=false;
     for(unsigned i=0;i<8;++i) {

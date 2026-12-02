@@ -1,4 +1,5 @@
 #include "engine/asset_decode.hpp"
+#include "asset_sha256.hpp"
 #include "engine/terrain_paging.hpp"
 #include <emscripten.h>
 #include <string>
@@ -7,6 +8,12 @@ std::vector<std::byte> output;
 std::string error;
 }
 extern "C" {
+// The caller supplies exactly 64 ASCII hex digits. Verification runs on the
+// isolated worker, including on HTTP origins without Web Crypto.
+EMSCRIPTEN_KEEPALIVE int engine_verify_cooked_object(const std::byte* bytes,int size,const char* digest) {
+    if(!bytes || size<=0 || !digest) return 0;
+    return engine::asset_detail::sha256({bytes,static_cast<std::size_t>(size)})==std::string_view(digest,64);
+}
 EMSCRIPTEN_KEEPALIVE const void* engine_decode_asset(const void* bytes,int size,int kind,int maxResultBytes) {
     output.clear();error.clear();
     try {

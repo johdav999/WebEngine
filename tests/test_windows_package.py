@@ -28,7 +28,7 @@ class WindowsPackageTests(unittest.TestCase):
                     package.pe_imports(path)
 
     def test_windows_only_allowlist_does_not_hide_vc_runtime(self):
-        for name in ('kernel32.dll', 'd3d12.dll', 'api-ms-win-crt-runtime-l1-1-0.dll'):
+        for name in ('kernel32.dll', 'd3d12.dll', 'uiautomationcore.dll', 'api-ms-win-crt-runtime-l1-1-0.dll'):
             self.assertTrue(package.system_dll(name))
         for name in ('vcruntime140.dll', 'msvcp140.dll', 'SDL3.dll', 'dxcompiler.dll', 'unknown.dll'):
             self.assertFalse(package.system_dll(name))

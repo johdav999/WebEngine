@@ -120,9 +120,15 @@ void RenderFrame::collect(const Scene& scene,bool instancing,std::uint32_t visib
         auto end=begin+1;
         while(end<instanceSources_.size() && scene_.meshes[end].allowInstanceReordering
             && scene_.meshes[end].blend==BlendMode::Opaque && scene_.meshes[end].layer==first.layer) ++end;
-        std::sort(instanceSources_.begin()+begin,instanceSources_.begin()+end,[&](auto a,auto b) {
-            const auto ka=key(a),kb=key(b);return ka==kb ? a<b : ka<kb;
-        });
+        const auto before=[&](auto a,auto b) {
+            const auto order=key(a)<=>key(b);
+            return order==0 ? a<b : order<0;
+        };
+        const auto firstSlot=instanceSources_.begin()+begin;
+        const auto pastRun=instanceSources_.begin()+end;
+        // Dense runs with a shared binding already have the required order.
+        if(!std::is_sorted(firstSlot,pastRun,before))
+            std::sort(firstSlot,pastRun,before);
         begin=end;
     }
     for(std::size_t layer=0;layer<batches_.size();++layer) {

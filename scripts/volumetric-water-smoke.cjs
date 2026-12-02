@@ -9,7 +9,8 @@ const cases = [
   'bed-clear', 'refraction-clear', 'bed-fog', 'refraction-fog', 'refraction-off',
   'bed-front-fog', 'refraction-front-fog',
   'reflection-clear', 'first-leg', 'second-leg', 'virtual-leg', 'distance-limit',
-  'reflection-off', 'both-legs', 'reflected-scattering'
+  'reflection-off', 'both-legs', 'reflected-scattering',
+  'pbr-floor', 'pbr-off', 'pbr-clipped', 'pbr-wall', 'pbr-wet-floor'
 ];
 const profiles = [
   { name: 'perspective', ortho: 0, samples: 1 },
@@ -79,6 +80,12 @@ function validate(images, backend, profile) {
   }
   near(red('reflected-scattering'), red('second-leg'), 4, 'scattering preserves red extinction');
   assert(green('reflected-scattering') > green('second-leg') + 12, `${label} missing scattering from reflected leg`);
+  for (const name of ['pbr-floor', 'pbr-wall']) {
+    assert(red(name) > 180 && green(name) < 10, `${label} missing offscreen landmark in ${name}: ${samples[name]}`);
+  }
+  assert(red('pbr-off') < 10 && red('pbr-clipped') < 10, `${label} PBR capture opt-out or clipping failed`);
+  assert(red('pbr-wet-floor') > 35 && red('pbr-wet-floor') < 90 && green('pbr-wet-floor') < 10,
+    `${label} dielectric reflection should be dimmer than the silver mirror: ${samples['pbr-wet-floor']}`);
   return { samples, ratios };
 }
 
@@ -94,7 +101,8 @@ async function browserTests() {
       page.on('pageerror', error => errors.push(String(error)));
       page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
       await page.goto(`${process.env.DEMO_URL || 'http://localhost:8167'}/?scene=fog-water-test&renderer=${backend}`);
-      await page.waitForFunction(() => document.body.dataset.defaultModel === 'ready' && document.body.dataset.engine === 'ready');
+      await page.waitForFunction(() => document.body.dataset.defaultModel === 'ready' &&
+        document.body.dataset.engine === 'ready' && Number(document.body.dataset.frames) >= 3);
       await page.addStyleTag({ content: '.scene-title,.view-footer,.camera-touch-controls{display:none!important}' });
       result[backend] = {};
       for (const profile of profiles) {

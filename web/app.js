@@ -80,6 +80,46 @@ let paused = false;
 let frames = 0;
 let totalFrames = 0;
 let statsTime = performance.now();
+const clipToggle = document.querySelector('#clip-toggle');
+const clipDownload = document.querySelector('#clip-download');
+const clipStatus = document.querySelector('#clip-status');
+const clipRecorder = new EngineClipRecorder.Recorder(canvas, {
+  createAudioMix: () => EngineAudioDevices.captureMix(),
+  onChange: snapshot => updateClipControls(snapshot),
+});
+let clipAvailable = false, clipUrl = '', linkedClip = null;
+
+function updateClipControls({phase, message} = clipRecorder.snapshot()) {
+  clipToggle.disabled = phase !== 'recording' && (!clipAvailable || phase === 'finishing');
+  clipToggle.textContent = phase === 'recording' ? 'Stop Recording' : 'Record Clip';
+  clipStatus.dataset.phase = phase;
+  clipStatus.textContent = message;
+  clipStatus.hidden = !message;
+  const clip = clipRecorder.clip;
+  if (clip === linkedClip) return;
+  if (clipUrl) URL.revokeObjectURL(clipUrl);
+  linkedClip = clip;
+  clipUrl = clip ? URL.createObjectURL(clip.blob) : '';
+  clipDownload.hidden = !clip;
+  if (clip) {
+    clipDownload.href = clipUrl;
+    clipDownload.download = clip.filename;
+  } else {
+    clipDownload.removeAttribute('href');
+  }
+}
+
+clipToggle.addEventListener('click', () => {
+  if (clipRecorder.stop()) return;
+  if (clipAvailable && clipRecorder.start()) canvas.focus({preventScroll: true});
+});
+const finishHiddenClip = () => clipRecorder.stop('Recording ended when the page was hidden.');
+document.addEventListener('visibilitychange', () => { if (document.hidden) finishHiddenClip(); });
+document.addEventListener('freeze', finishHiddenClip);
+window.addEventListener('pagehide', finishHiddenClip);
+canvas.addEventListener('webglcontextlost', () => clipRecorder.stop('Recording ended when graphics were interrupted.'));
+window.EngineRecordClip = {snapshot: () => clipRecorder.snapshot()};
+
 window.EngineQuality.installLifecycle(() => {
   statsTime = performance.now(); frames = 0;
 });
@@ -92,9 +132,12 @@ window.engineLifecycle = snapshot => {
   button.setAttribute('aria-pressed', String(paused));
   if (snapshot.state === 3) {
     runtimeReady = false;
+    clipAvailable = false;
+    clipRecorder.stop('Recording ended when the engine shut down.');
+    updateClipControls();
     document.body.dataset.engine = 'stopped';
     for (const control of document.querySelectorAll('button,input,select')) {
-      if (!control.hasAttribute('data-preview-control')) control.disabled = true;
+      if (!control.matches('[data-preview-control], [data-clip-control]')) control.disabled = true;
     }
     statusText.textContent = 'Engine shut down';
   }
@@ -108,11 +151,15 @@ window.engineStatus = (text, error = false) => {
   if (document.body.dataset.applicationState === 'stopped') return;
   fatal = error;
   const gpuReady = window.EngineQuality?.snapshot()?.state === 'ready';
+  clipAvailable = !error && runtimeReady && gpuReady && clipRecorder.supported;
+  clipToggle.title = clipRecorder.supported ? '' : 'This browser has no supported clip encoder.';
+  if (error || !gpuReady) clipRecorder.stop('Recording ended when graphics were interrupted.');
+  updateClipControls();
   statusText.textContent = text;
   statusDot.className = `dot ${error ? 'error' : 'ready'}`;
   document.body.dataset.engine = error ? 'error' : gpuReady ? 'ready' : 'recovering';
   for (const control of document.querySelectorAll('button:not([data-audio-control]):not(#retry-gpu), input:not([data-audio-control]), select')) {
-    if (!control.hasAttribute('data-preview-control')) control.disabled = error || !runtimeReady || !gpuReady;
+    if (!control.matches('[data-preview-control], [data-clip-control]')) control.disabled = error || !runtimeReady || !gpuReady;
   }
   const capabilities = window.EngineQuality?.snapshot();
   if (capabilities?.shadows === false) {
@@ -131,6 +178,7 @@ window.engineStatus = (text, error = false) => {
 window.engineStats = (meshes, lights, layers) => {
   frames++;
   const now = performance.now();
+  clipRecorder.frame(now);
   document.body.dataset.frames = String(++totalFrames);
   document.body.dataset.layers = String(layers);
   if (now - statsTime >= 1000) {

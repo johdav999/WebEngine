@@ -1,0 +1,15 @@
+if(NOT EMSCRIPTEN AND NOT TARGET WebEngine::Desktop)
+  return()
+endif()
+add_executable(texture_mip_render_tests EXCLUDE_FROM_ALL tests/texture_mip_render_tests.cpp)
+set_target_properties(texture_mip_render_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/texture-mip-render")
+if(EMSCRIPTEN)
+  target_link_libraries(texture_mip_render_tests PRIVATE WebEngine::Browser)
+  set_target_properties(texture_mip_render_tests PROPERTIES SUFFIX ".js")
+  target_link_options(texture_mip_render_tests PRIVATE -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 -sENVIRONMENT=web)
+else()
+  target_link_libraries(texture_mip_render_tests PRIVATE WebEngine::Desktop)
+  add_custom_command(TARGET texture_mip_render_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "$<TARGET_FILE:SDL3::SDL3-shared>" "${WEBENGINE_DXC_DIR}/bin/x64/dxcompiler.dll" "${WEBENGINE_DXC_DIR}/bin/x64/dxil.dll"
+    "$<TARGET_FILE_DIR:texture_mip_render_tests>" VERBATIM)
+endif()

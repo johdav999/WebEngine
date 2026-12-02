@@ -52,6 +52,10 @@ binds, translation/rotation/STEP/cubic clips, sparse morphs, mirrored instances,
 UV sets/transforms, and intentionally malformed files. No third-party model
 license is required. Regenerate with `python scripts/generate-glb-fixtures.py`.
 
+`cook-grid.glb` is a static grid of 128 triangles with an external reference
+to `uv-colors.png`. The [cooking recipe](cooking.json) uses it to exercise
+offline LOD generation, companion-file tracking and budgeted texture uploads.
+
 ## Legacy spatial-query archives
 
 `spatial-legacy-v1.wescene` and `spatial-legacy-v1.weassets` were saved with the

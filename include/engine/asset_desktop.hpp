@@ -1,5 +1,6 @@
 #pragma once
 #include "engine/asset_decode.hpp"
+#include "engine/cooked_manifest.hpp"
 #include "engine/desktop_services.hpp"
 
 namespace engine {
@@ -23,6 +24,8 @@ public:
     DesktopAssetExecutorDiagnostics diagnostics() const;
     AssetLoader decodedFileLoader(std::filesystem::path,AssetDecodeKind,AssetDecodeOptions={}) const;
     AssetLoader decodedAssetLoader(const DesktopFiles&,std::filesystem::path relative,AssetDecodeKind,AssetDecodeOptions={}) const;
+    AssetLoader cookedAssetLoader(const DesktopFiles&,std::filesystem::path relativePackageRoot,
+        const CookedAssetEntry&,AssetDecodeOptions={}) const;
     AssetLoader fingerprintFileLoader(std::filesystem::path path,AssetSourceOptions options={}) const {
         return decodedFileLoader(std::move(path),AssetDecodeKind::Fingerprint,{options,4096});
     }

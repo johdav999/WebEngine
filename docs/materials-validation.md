@@ -1,5 +1,33 @@
 # Material implementation and validation
 
+## Masked material tint
+
+Use `MaterialInstance::tint` for an RGB multiplier across an entire material slot.
+Use `makeMaskedMaterialTint` when only selected areas of an atlas should change.
+The mask is RGBA8 data aligned to the base-color image's texels and UVs. Its red
+channel is a linear weight. Black leaves texels intact, white uses the supplied
+strength, and intermediate values blend the multiplier in linear color space.
+Tint channels and strength are in the range 0–1.
+
+```cpp
+const auto variant = engine::makeMaskedMaterialTint(
+    importedMesh->materials.at(0), *paintMask, {.23f, .65f, .58f}, .85f);
+mesh.setMaterial(0, variant);
+```
+
+The source material, its textures, and other instances remain shared. The variant
+retains the authored alpha and all PBR maps. Its only new resource is an RGBA8
+base-color map when the tint changes a texel. Backends use their usual mip
+generation and upload path. A scene archive stores the resulting map with the
+rest of the instance. Clear the slot to restore the imported material.
+
+Prepare and reuse a variant for each palette choice. Masked tint processes the
+image on the CPU, so use whole-slot tint for per-frame color animation. It
+accepts conventional static-base-color PBR and unlit materials up to 4096 × 4096.
+Use a mask of the desired resolution when the source material has no base map.
+
+## Earlier material validation
+
 Validated locally on 2026-10-09 in the existing WebEngine checkout. Changes are
 uncommitted; the checkout already contained untracked project files before this
 work. The published `dist/` is the Release build, using pinned Emscripten 4.3.2.

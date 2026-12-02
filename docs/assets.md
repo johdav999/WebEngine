@@ -6,6 +6,9 @@ retry and explicit eviction. `AssetPreparation` groups scene dependencies;
 `Application::prepareScene` gates binding and activation on those dependencies and
 a successful preparation callback.
 
+Games can mount a cooked manifest and prepare a dependency closure of finished
+meshes, textures and terrain patches. [Asset cooking and release packages](asset-cooking.md)
+
 ## Register and load
 
 An `AssetId` is an opaque case-sensitive logical key, not a URL or scene handle.

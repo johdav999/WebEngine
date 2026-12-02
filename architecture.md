@@ -2,6 +2,45 @@
 
 ## Purpose and scope
 
+### Scriptable scene pipeline
+
+The host-only `scene_tool` composes the existing `SceneArchive`, `EditorSession`
+property registry, prefab assets and cooked mesh decoder. Its Python driver
+translates versioned edit documents into narrowly typed operations. The CLI
+loads a detached candidate, validates it through the existing engine contracts
+and publishes a new archive only after the whole patch succeeds. Saved IDs are
+the authoring identities. Runtime handles, asset providers and arbitrary game
+code stay outside the patch format. The immutable source archive is the undo
+checkpoint. Neither renderer needs a new archive format.
+
+The native asset cooker prepares static source transforms and material factors
+before deriving LODs, using the same content-addressed package on both hosts.
+Source provenance belongs to the authoring recipe. Games own asset selection,
+logical IDs and collision policy. The optional validation example loads the
+resulting archive through the public browser renderer or Windows desktop host
+and reports a fixed-view audit, screenshots and diagnostics. It freezes
+simulation and adds no ownership path to the scene or renderers.
+
+Shared render-frame preparation skips sorting contiguous, reorderable draws
+whose existing order already matches the material and geometry sort keys.
+Unsorted runs use the same ordering and tie-break, so camera and shadow batch
+ordering and object slots retain their existing contracts. See the
+[scene pipeline and dense benchmark](docs/scene-pipeline.md).
+
+### Rendering extensions (2026-11-19)
+
+Window renderers own optional screen-space anti-aliasing and output-resolution history. Camera jitter is applied to submitted projections and leaves simulation and camera queries unchanged. Window cameras can own a bounded lens program evaluated during HDR composition. The optional GPU exposure meter keeps two one-pixel targets per renderer and uses the presentation interval. GUI follows window composition. Material relief and reflected-camera receivers extend existing immutable material and capture contracts. Scene archive v44 carries the new authored parameters.
+
+For single-view, single-sample temporal AA, window renderers retain the last
+presented model transform and unique skin palettes by runtime draw identity.
+Before window resolution, a depth-tested World pass writes UV motion at scene
+resolution. The output-resolution resolve reads these vectors and retains
+image correspondence for pixels without eligible geometry. Previous poses and
+color history are renderer-owned transient data. Offscreen captures do not
+contribute to the history. See [temporal upscaling](docs/rendering-quality.md#screen-anti-aliasing-and-temporal-upscaling).
+
+The offline Cycles lightmap baker produces ordinary GLB PBR materials with baked diffuse radiance in an emissive map. Blender is a build-time tool. The runtime imports these outputs through existing asset, scene and renderer ownership. See [render quality](docs/rendering-quality.md), [camera effects](docs/camera-lens.md), [material relief](docs/material-relief.md), [reflection planes](docs/water.md#planar-reflections) and [baked lightmaps](docs/baked-lightmaps.md).
+
 ### Optional MetaHuman head import and presentation (2026-11-16)
 
 `engine_metahuman` / `WebEngine::MetaHuman` layers above engine_core and engine_hair and privately
@@ -1043,6 +1082,28 @@ opposite angle convention; this preserves the existing public command contract.
 Race progress is transient and this demo does not support editor Play/save of
 race rules. See [Formula demo](docs/formula-demo.md).
 
+### Gameplay video recording
+
+Video recording is an opt-in presentation service. Host applications own the
+recording control and output destination. The fixed clip profile fits the
+composed viewport inside 1280×720 at a 30 FPS target and caps a session at
+120 seconds. It follows presentation even when simulation is paused.
+
+The browser host samples its game canvas after a rendered frame and uses a
+fixed-size capture canvas. Web Audio can branch the game device's master output
+into the media stream. The browser owns compression and chunks through
+`MediaRecorder`. The shell downloads the completed Blob locally.
+
+`DesktopHost` owns recording state and schedules native frame capture alongside
+its existing render call. Dawn and direct D3D12 privately copy the final window
+color after GUI composition and before presentation. Bounded GPU readbacks
+publish borrowed pixels on the owner thread. The encoder queues owned samples
+and writes H.264/AAC MP4 on a Windows worker through Media Foundation. The
+optional SDL mixer tap hands off the selected game device's PCM independently
+of render cadence. Media time is monotonic. Cancellation and graphics retirement
+invalidate pending frame callbacks, and a completed clip is published only after
+the writer finalizes. See [recording contracts](docs/clip-recording.md).
+
 ### Recorded poses, diagnostic events and visual ghosts
 
 Optional engine_core replay values and immutable ReplayRecording assets capture
@@ -1579,6 +1640,8 @@ Mesh components share geometry through `shared_ptr<const Mesh>`; textures, mater
 
 FBX and GLB importers convert source assets into engine representations, validate input and report unsupported arrangements. Texture decoding uses stb_image; mesh optimization uses meshoptimizer. The material system supplies PBR maps/factors, material overrides and environment lighting. The material graph authoring tool bakes output into material data; editable graph source has its own JSON persistence.
 
+Asset cooking runs on the build host. The native `asset_cook` compiler owns GLB/image/terrain conversion, and the Python recipe driver owns local content-addressed caching and atomic release publication. An application supplies the recipe, logical dependencies and world partition. Release distributions carry a manifest and immutable objects. The portable cooked codec uses the shared archive field serializers with explicit conventional LOD buffers, semantic mip tails, and one prepared mesh per terrain patch. A validated `CookedManifest` installs typed loaders and dependency edges together in the owner registry. Games pass the selected dependency closure to scene preparation. Windows workers verify and hydrate objects, while browser workers verify and transfer bytes for owner-side hydration. GPU submission continues through the existing renderer. See [asset cooking](docs/asset-cooking.md).
+
 [AssetManager](include/engine/assets.hpp) supplies a portable owner-thread registry
 of logical typed asset IDs, shared in-flight operations and immutable resource caches.
 Loader completion endpoints accept synchronized worker reports and publish only at
@@ -1640,6 +1703,16 @@ last-transition/count diagnostics without adding callbacks or changing tick owne
 See [animation authoring contracts](docs/animation-authoring.md).
 
 ### Physics and spatial queries
+
+`SceneSpatialIndex` is an optional owner-thread cache in `engine_core`. The
+application controls publication through `refresh(scene)`. It retains scene-scoped
+handles and copied bounds, rebuilds tree topology when membership changes and
+refits on stable membership. Its actor tree uses simulation origins. Its
+independent mesh tree uses presentation poses and transformed mesh bounds.
+Queries reject stale handles and use caller-owned result storage. The existing
+collect and physics paths remain independently scheduled. `engine_ai` can
+query the actor tree for sight candidates before game filtering and
+`observeActor`. See [scene spatial queries](docs/scene-spatial-index.md).
 
 The optional portable [terrain module](docs/terrain.md) in `engine_core` owns
 validated immutable heightfield source data and derived chunk LOD chains.
@@ -1955,6 +2028,15 @@ are reconstructed by applications after archive loading. See
 
 ### Rendering and presentation
 
+Optional material texture mip residency adds a coarse-first upload policy to
+`RenderQuality`. Each backend texture cache tracks its finest uploaded level
+and publishes a contiguous sampleable range. The renderer aggregates demand
+from projected mesh bounds and spends a separate promotion budget on whole
+finer levels. CPU textures retain immutable source data and prepared or
+compressed mip chains. GPU recovery reinitializes the ranges. The rendering
+cache, views and budgets own all residency state. See
+[material texture mip residency](docs/mobile-assets.md#material-texture-mip-residency).
+
 `RenderQuality::anisotropicMaterialFiltering` is a host-selected material sampler
 policy. Direct D3D12 selects one of two sampler sets through view constants.
 WebGPU and Dawn rebuild material bindings on a policy switch. WebGL 2 caps the
@@ -2073,7 +2155,9 @@ before GUI. Single-sample water scenes use an accumulation target and presentati
 pass. Backend resources are recreated on resize/recovery; scratch memory and
 capture/continuation World timing are observable. Optional planar reflection adds
 one single-sample mirrored-camera World pass per affected view, sharing the first
-visible requesting water plane among coplanar surfaces. The transformed local-Y=0
+visible requesting water or PBR plane among coplanar surfaces. Ordinary World
+PBR materials and their instances opt in with a strength stored in archive v44.
+Their reflected sample uses the material Fresnel response and roughness. The transformed local-Y=0
 plane clips submerged geometry and reverses winding; retained opaque/masked
 batches include off-camera objects with existing poses/LODs and masks. Water,
 transparent/particle geometry, sky and GUI are excluded. Clear-alpha samples retain
@@ -3415,6 +3499,22 @@ counter sessions, optional browser/Windows rendered hosts and disabled-module
 coverage. Browser hosting supplies Application/renderer callbacks; Windows uses
 the existing DesktopHost. The portable quest kernel is delivered separately in M2; Paws migration remains future work.
 See [contracts](docs/modules.md) and [evidence](docs/modules-validation.md).
+
+### Optional Platform2D gameplay plugin
+
+`engine_platform2d` / `WebEngine::Platform2D` is a source-linked, opt-in
+module above `engine_core`, built with the static-module CMake helper.
+It composes the existing character motor and physics world. One
+caller-owned `Movement` per actor converts axis and jump edges into
+commands at a fixed-step boundary, exposes motion state and cues, and borrows
+the motor only for the call. The game retains the authority for lifecycle,
+input, geometry, checkpoint state and gameplay consequences.
+
+Swept 2D contact is a stateless XY segment test. `SpriteAtlas` owns ordinary
+immutable texture and mesh resources. It selects UV frames on an unlit,
+masked material through existing mesh components. The browser and Windows
+examples share the same level and behavior under `examples/platform2d`, which
+owns camera framing, assets, pickup rules and presentation. See [Platform2D](docs/platform2d.md).
 
 ### Optional quest kernel (M2)
 

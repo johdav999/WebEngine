@@ -86,9 +86,19 @@ def install(root, cascade):
         config = {"exe": str(executables[0]), "models": str(models),
                   "runtime_revision": RUNTIME, "model_revision": f"{MODEL}:q4",
                   "cascade": all((models / name).is_file() for name in WEIGHTS)}
+        config_path = root / "setup.json"
+        if config_path.is_file():
+            try:
+                existing = json.loads(config_path.read_text(encoding="utf-8-sig"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                existing = {}
+            if isinstance(existing, dict):
+                for key in ("multiview_exe", "multiview_runtime_revision"):
+                    if isinstance(existing.get(key), str) and existing[key]:
+                        config[key] = existing[key]
         pending_config = root / "setup.json.partial"
         pending_config.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-        pending_config.replace(root / "setup.json")
+        pending_config.replace(config_path)
         return config
     finally:
         lock.unlink()

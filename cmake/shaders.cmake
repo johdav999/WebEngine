@@ -1,7 +1,22 @@
 # Shared shader embedding for browser and native WebGPU targets.
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_aa.wgsl" SCREEN_AA_WGSL)
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_aa.frag.glsl" SCREEN_AA_GLSL)
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_aa.inc" SCREEN_AA_EQUATIONS)
+  string(REPLACE "// SCREEN_AA_EQUATIONS" "${SCREEN_AA_EQUATIONS}" SCREEN_AA_GLSL "${SCREEN_AA_GLSL}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_aa.wgsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_aa.frag.glsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_aa.inc")
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/post.wgsl" POST_SHADER)
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/post.vert.glsl" POST_VERTEX_GLSL)
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/post.frag.glsl" POST_FRAGMENT_GLSL)
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/camera_lens.inc" CAMERA_LENS_GLSL)
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/camera_lens.wgsl" CAMERA_LENS_WGSL)
+  string(REPLACE "// CAMERA_LENS" "${CAMERA_LENS_GLSL}" POST_FRAGMENT_GLSL "${POST_FRAGMENT_GLSL}")
+  string(REPLACE "// CAMERA_LENS" "${CAMERA_LENS_WGSL}" POST_SHADER "${POST_SHADER}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/post.wgsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/post.frag.glsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/camera_lens.inc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/camera_lens.wgsl")
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/mesh.wgsl" MESH_SHADER)
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/diffuse_gi.wgsl" DIFFUSE_GI_WGSL)
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/diffuse_gi.glsl" DIFFUSE_GI_GLSL)

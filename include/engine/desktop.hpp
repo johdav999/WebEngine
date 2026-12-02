@@ -1,5 +1,6 @@
 #pragma once
 #include "engine/application.hpp"
+#include "engine/clip_recording.hpp"
 #include "engine/gui.hpp"
 #include "engine/render_quality.hpp"
 #include "engine/render_view.hpp"
@@ -11,6 +12,7 @@
 #include <vector>
 
 namespace engine {
+class DesktopAudioBackend;
 // Stable engine control IDs, independent of SDL scancodes and Windows messages.
 enum class DesktopControl : InputControlId {
     Unknown=0,A=1,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,
@@ -127,6 +129,13 @@ public:
     void captureFrame(const std::filesystem::path& path);
     bool capturePending() const;
     std::string captureError() const;
+    // Optional local 720p clip of the composed window. Supply the game's audio
+    // device for a stereo track, or nullptr for a silent video-only clip.
+    // Destination is a new .mp4 file. These methods run on the owner thread.
+    void startClipRecording(const std::filesystem::path& destination,DesktopAudioBackend* audio=nullptr);
+    void stopClipRecording(); // Finish asynchronously. Poll clipRecordingStatus().
+    void cancelClipRecording();
+    ClipRecordingStatus clipRecordingStatus() const;
     std::filesystem::path baseDirectory() const;
     // Owner-thread native modal dialog, callable at idle or from a GUI event callback.
     // Cancels input and suspends clocks for the blocking OS dialog; prior pause is retained.

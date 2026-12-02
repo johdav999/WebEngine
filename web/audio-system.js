@@ -306,5 +306,61 @@ window.EngineAudioDevices={
   next:1,devices:new Map(),
   create() { const id=this.next++;this.devices.set(id,new EngineAudioDevice());return id; },
   get(id) { return this.devices.get(id); },
-  dispose(id) { this.devices.get(id)?.dispose();this.devices.delete(id); }
+  dispose(id) { this.devices.get(id)?.dispose();this.devices.delete(id); },
+  captureMix() {
+    const Context = window.AudioContext || window.webkitAudioContext;
+    if (!Context) throw new Error('Game audio recording is unavailable in this browser.');
+    const mixer = new Context();
+    const sources = new Map();
+    let output, silence;
+    const detach = ({input, tap, device}) => {
+      input.disconnect();
+      if (!device.disposed) device.output.disconnect(tap);
+      for (const track of tap.stream.getTracks()) track.stop();
+    };
+    const release = () => {
+      for (const source of sources.values()) detach(source);
+      sources.clear();
+      for (const track of output?.stream.getTracks() ?? []) track.stop();
+      silence?.disconnect();
+      void mixer.close().catch(() => {});
+    };
+    try {
+      output = mixer.createMediaStreamDestination();
+      // Keep the recording track active before any game audio joins.
+      silence = mixer.createConstantSource();
+      silence.offset.value = 0;
+      silence.connect(output);
+      silence.start();
+      const ready = mixer.resume().then(() => {
+        if (mixer.state !== 'running') throw new Error('Game audio recording could not start.');
+      });
+      const sync = () => {
+        for (const [id, source] of sources) {
+          if (!source.device.disposed) continue;
+          detach(source);
+          sources.delete(id);
+        }
+        for (const [id, device] of this.devices) {
+          if (!device.output || !device.context || sources.has(id)) continue;
+          const tap = device.context.createMediaStreamDestination();
+          let input;
+          try {
+            input = mixer.createMediaStreamSource(tap.stream);
+            input.connect(output);
+            device.output.connect(tap);
+          } catch (error) {
+            input?.disconnect();
+            for (const track of tap.stream.getTracks()) track.stop();
+            throw error;
+          }
+          sources.set(id, {device, tap, input});
+        }
+      };
+      return {stream: output.stream, ready, sync, release};
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
 };

@@ -2,6 +2,7 @@
 #include "shaders.hpp"
 #include "hdr_shader.hpp"
 #include "underwater_render.hpp"
+#include "camera_lens_render.hpp"
 #include <cstring>
 
 namespace engine {
@@ -60,6 +61,8 @@ void WebGpuRenderer::captureWater(wgpu::CommandEncoder& encoder,int sampleSlot,s
     std::array<wgpu::RenderPassColorAttachment,2> colors{};
     colors[0].view=waterColorView_;colors[1].view=waterDepthView_;colors[1].clearValue={1,0,0,1};
     for(auto& color:colors) {color.loadOp=wgpu::LoadOp::Clear;color.storeOp=wgpu::StoreOp::Store;}
+    // Keep the World depth of earlier, disjoint lens viewports.
+    colors[1].loadOp=wgpu::LoadOp::Load;
     wgpu::RenderPassDescriptor d{};
     d.label=use==SnapshotUse::ScreenReflection ? "Screen reflection opaque snapshot" : "Water opaque snapshot / depth resolve";
     d.colorAttachmentCount=2;d.colorAttachments=colors.data();
@@ -129,38 +132,73 @@ void WebGpuRenderer::drawUnderwater(wgpu::CommandEncoder& encoder,wgpu::TextureV
     ++counters_.passes;++counters_.drawCalls;++counters_.triangles;
 }
 
-void WebGpuRenderer::drawPost(wgpu::CommandEncoder& encoder,wgpu::TextureView target) {
+void WebGpuRenderer::drawPost(wgpu::CommandEncoder& encoder,wgpu::TextureView target,double intervalMs) {
     if(!postLayout_) {
-        std::array<wgpu::BindGroupLayoutEntry,4> e{};
+        std::array<wgpu::BindGroupLayoutEntry,6> e{};
         for(unsigned i=0;i<2;++i){e[i].binding=i;e[i].visibility=wgpu::ShaderStage::Fragment;e[i].texture.sampleType=wgpu::TextureSampleType::Float;e[i].texture.viewDimension=wgpu::TextureViewDimension::e2D;}
         e[2].binding=2;e[2].visibility=wgpu::ShaderStage::Fragment;e[2].sampler.type=wgpu::SamplerBindingType::Filtering;
         e[3].binding=3;e[3].visibility=wgpu::ShaderStage::Fragment;e[3].buffer.type=wgpu::BufferBindingType::Uniform;e[3].buffer.minBindingSize=32;
+        e[4]=e[3];e[4].binding=4;e[4].buffer.minBindingSize=sizeof(LensUniform);
+        e[5]=e[0];e[5].binding=5;e[5].texture.sampleType=wgpu::TextureSampleType::UnfilterableFloat;
         wgpu::BindGroupLayoutDescriptor d{};d.entryCount=e.size();d.entries=e.data();postLayout_=device_.CreateBindGroupLayout(&d);
         wgpu::BufferDescriptor b{};b.size=32;b.usage=wgpu::BufferUsage::Uniform|wgpu::BufferUsage::CopyDst;postBuffer_=device_.CreateBuffer(&b);
-        wgpu::ShaderSourceWGSL code{};code.code=post_shader;wgpu::ShaderModuleDescriptor m{};m.nextInChain=&code;auto shader=device_.CreateShaderModule(&m);
-        wgpu::PipelineLayoutDescriptor l{};l.bindGroupLayoutCount=1;l.bindGroupLayouts=&postLayout_;auto layout=device_.CreatePipelineLayout(&l);
-        wgpu::ColorTargetState color{};color.format=wgpu::TextureFormat::RGBA16Float;
-        wgpu::FragmentState f{};f.module=shader;f.entryPoint="extractMain";f.targetCount=1;f.targets=&color;
-        wgpu::RenderPipelineDescriptor r{};r.label="HDR bloom extraction";r.layout=layout;r.vertex.module=shader;r.vertex.entryPoint="vertexMain";r.fragment=&f;
-        bloomPipeline_=device_.CreateRenderPipeline(&r);color.format=format_;f.entryPoint="compositeMain";r.label="HDR bloom and color grading";postPipeline_=device_.CreateRenderPipeline(&r);
+        b.size=sizeof(LensUniform);neutralLensBuffer_=device_.CreateBuffer(&b);
+        wgpu::ShaderSourceWGSL code{};code.code=post_shader;wgpu::ShaderModuleDescriptor m{};m.nextInChain=&code;postShader_=device_.CreateShaderModule(&m);
+        wgpu::PipelineLayoutDescriptor l{};l.bindGroupLayoutCount=1;l.bindGroupLayouts=&postLayout_;postPipelineLayout_=device_.CreatePipelineLayout(&l);
     }
+    auto pipeline=[&](wgpu::RenderPipeline& cached,const char* entry,wgpu::TextureFormat format,unsigned lensMode=0) {
+        if(cached)return cached;
+        wgpu::ColorTargetState color{};color.format=format;
+        wgpu::FragmentState fragment{};fragment.module=postShader_;fragment.entryPoint=entry;fragment.targetCount=1;fragment.targets=&color;
+        const wgpu::ConstantEntry mode{nullptr,"cameraLensMode",double(lensMode)};
+        if(lensMode){fragment.constantCount=1;fragment.constants=&mode;}
+        wgpu::RenderPipelineDescriptor r{};r.label=entry;r.layout=postPipelineLayout_;r.vertex.module=postShader_;r.vertex.entryPoint="vertexMain";r.fragment=&fragment;
+        cached=device_.CreateRenderPipeline(&r);return cached;
+    };
+    const auto hdrFormat=wgpu::TextureFormat::RGBA16Float;
     const auto w=std::max(1u,(width_+3)/4),h=std::max(1u,(height_+3)/4);
     if(postWidth_!=w||postHeight_!=h) {
         if(bloomTexture_)bloomTexture_.Destroy();
         wgpu::TextureDescriptor d{};d.size={w,h,1};d.format=wgpu::TextureFormat::RGBA16Float;d.usage=wgpu::TextureUsage::TextureBinding|wgpu::TextureUsage::RenderAttachment;
         bloomTexture_=device_.CreateTexture(&d);bloomView_=bloomTexture_.CreateView();postWidth_=w;postHeight_=h;
     }
-    const auto& p=quality_.post;const std::array<float,8> values={std::exp2(p.exposure),p.bloomStrength,p.bloomThreshold,0,p.saturation,p.contrast,float(p.toneMapper),0};
+    const auto& p=quality_.post;const std::array<float,8> values={std::exp2(p.exposure),p.bloomStrength,p.bloomThreshold,float(p.autoExposure),p.saturation,p.contrast,float(p.toneMapper),p.exposureBlend(intervalMs,meterValid_)};
     if(values!=postValues_){device_.GetQueue().WriteBuffer(postBuffer_,0,values.data(),32);postValues_=values;++counters_.uploadCalls;counters_.uploadBytes+=32;}
-    auto binding=[&](wgpu::TextureView bloom){std::array<wgpu::BindGroupEntry,4> e{};
+    auto binding=[&](wgpu::TextureView bloom,wgpu::Buffer lens=nullptr){std::array<wgpu::BindGroupEntry,6> e{};
         e[0].binding=0;e[0].textureView=sceneColorView_;e[1].binding=1;e[1].textureView=bloom;e[2].binding=2;e[2].sampler=waterSampler_;e[3].binding=3;e[3].buffer=postBuffer_;e[3].size=32;
+        e[4].binding=4;e[4].buffer=lens?lens:neutralLensBuffer_;e[4].size=sizeof(LensUniform);e[5].binding=5;e[5].textureView=waterDepthView_;
         wgpu::BindGroupDescriptor d{};d.layout=postLayout_;d.entryCount=e.size();d.entries=e.data();return device_.CreateBindGroup(&d);};
-    auto pass=[&](wgpu::TextureView view,wgpu::RenderPipeline pipeline,wgpu::BindGroup group){
-        wgpu::RenderPassColorAttachment c{};c.view=view;c.loadOp=wgpu::LoadOp::Clear;c.storeOp=wgpu::StoreOp::Store;
+    auto pass=[&](wgpu::TextureView view,wgpu::RenderPipeline pipeline,wgpu::BindGroup group,const ResolvedRenderView* scissor=nullptr){
+        wgpu::RenderPassColorAttachment c{};c.view=view;c.loadOp=scissor?wgpu::LoadOp::Load:wgpu::LoadOp::Clear;c.storeOp=wgpu::StoreOp::Store;
         wgpu::RenderPassDescriptor d{};d.colorAttachmentCount=1;d.colorAttachments=&c;
-        auto r=encoder.BeginRenderPass(&d);r.SetPipeline(pipeline);r.SetBindGroup(0,group);r.Draw(3);r.End();++counters_.passes;++counters_.drawCalls;++counters_.triangles;};
-    if(p.bloomStrength>0)pass(bloomView_,bloomPipeline_,binding(sceneColorView_));
-    pass(target,postPipeline_,binding(bloomView_));
+        auto r=encoder.BeginRenderPass(&d);r.SetPipeline(pipeline);r.SetBindGroup(0,group);
+        if(scissor)r.SetScissorRect(scissor->x,scissor->y,scissor->width,scissor->height);
+        r.Draw(3);r.End();++counters_.passes;++counters_.drawCalls;++counters_.triangles;};
+    auto metered=sceneColorView_;
+    if(p.autoExposure) {
+        if(!meterTextures_[0]) {
+            wgpu::TextureDescriptor desc{};desc.size={1,1,1};desc.format=wgpu::TextureFormat::RGBA16Float;
+            desc.usage=wgpu::TextureUsage::RenderAttachment|wgpu::TextureUsage::TextureBinding;
+            for(unsigned i=0;i<2;++i){meterTextures_[i]=device_.CreateTexture(&desc);meterViews_[i]=meterTextures_[i].CreateView();}
+        }
+        const auto next=1u-meterIndex_;
+        pass(meterViews_[next],pipeline(meterPipeline_,"meterMain",hdrFormat),binding(meterValid_?meterViews_[meterIndex_]:sceneColorView_));
+        meterIndex_=next;metered=meterViews_[next];
+    }
+    meterValid_=p.autoExposure;
+    if(p.bloomStrength>0)pass(bloomView_,pipeline(bloomPipeline_,"extractMain",hdrFormat),binding(metered));
+    pass(target,pipeline(postPipeline_,"compositeMain",format_),binding(p.bloomStrength>0?bloomView_:metered));
+    forLensViews(views_,resolvedViews_,waterTime_,[&](const auto& view,const LensUniform& lens) {
+        auto& buffer=viewResources_[view.index]->lensBuffer;
+        if(!buffer) {
+            wgpu::BufferDescriptor d{};d.size=sizeof(lens);d.usage=wgpu::BufferUsage::Uniform|wgpu::BufferUsage::CopyDst;
+            buffer=device_.CreateBuffer(&d);
+        }
+        device_.GetQueue().WriteBuffer(buffer,0,&lens,sizeof(lens));++counters_.uploadCalls;counters_.uploadBytes+=sizeof(lens);
+        const unsigned mode=lens.options[2]>0?2:1;
+        auto selected=lens.rect[2]>0?pipeline(lensPipelines_[mode-1],"compositeMain",format_,mode):postPipeline_;
+        pass(target,selected,binding(p.bloomStrength>0?bloomView_:metered,buffer),&view);
+    });
     counters_.gpuTextureBytes+=std::uint64_t(w)*h*8;counters_.gpuBufferBytes+=32;
 }
 } // namespace engine

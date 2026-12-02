@@ -1,5 +1,9 @@
 # Scene and asset archives
 
+For shipping finished mesh LODs, texture mip chains and individually addressable
+terrain chunks, use the [cooked package format](asset-cooking.md). It reuses the
+archive resource serializers and explicitly stores the derived buffers.
+
 Use **Save scene / Open scene** in the inspector for `.wescene` files. The file owns
 all required CPU asset data; original model/image files and external URLs are never
 read during loading. Edits to materials and environments survive reopening. A saved
@@ -15,6 +19,8 @@ The [scene editor](scene-editor.md) reuses this format and staged open/save work
 Authored transforms persist; editor selection, gizmos and undo history do not.
 
 ## Saved data
+
+Version 44 adds camera-local lens settings and validated pixel instructions, PBR planar reflection strength and parallax depth. Older scenes load with these effects disabled. Baked GLB lighting uses the existing emissive texture and factor fields. The GPU's exposure and temporal AA history are transient.
 
 Format 38 introduced authored light priorities and scene lighting zones. Older
 files restore priority zero and an empty zone list. Zone environments share the
@@ -134,12 +140,17 @@ This permits native 64-bit and WebAssembly 32-bit interchange. Arrays use uint32
 counts; resources use typed IDs and backward references. Texture pixels and baked
 assets are lossless and uncompressed, so saves can exceed the source model size.
 
-Readers accept versions 1 through 23. Version 2 adds the sensor boolean to body
+Current readers accept versions 1 through 44. Version 44 stores PBR planar reflection
+strength, parallax depth and per-camera lens settings including custom pixel programs.
+Earlier records retain neutral defaults for these fields. [Material relief](material-relief.md)
+and [camera lenses](camera-lens.md) describe their runtime behavior.
+
+Version 2 adds the sensor boolean to body
 settings; version-1 bodies load with `isSensor=false`. Version 3 adds clip markers,
 shared animation controller definitions, typed instance state and queued output;
 versions 1/2 load with empty markers and no controller. Version 4 adds saved node
 identities, custom component codecs and application-state envelopes. New scene and
-asset saves write version 23. Version 5 adds optional sky backgrounds, shared
+asset saves write version 44. Version 5 adds optional sky backgrounds, shared
 panorama pixels and per-view sky flags; older scenes load with sky off. See
 [sky contracts](sky.md). Version 6 adds sphere geometry selection, atmosphere,
 cloud wind phase and day/night settings. Version-5 skies load with weather and

@@ -100,6 +100,11 @@ std::string PerformanceMonitor::json(double nowMs,const char* gpuState) const {
     out<<",\"shadowTriangles\":"<<latest_.shadowTriangles<<",\"cameraLodParts\":"<<latest_.cameraLodParts
        <<",\"shadowLodParts\":"<<latest_.shadowLodParts<<",\"shadowCulledParts\":"<<latest_.shadowCulledParts
        <<",\"shadowMapResolution\":"<<latest_.shadowMapResolution<<",\"shadowFilterTaps\":"<<latest_.shadowFilterTaps;
+    out<<",\"partialMipTextures\":"<<latest_.partialMipTextures
+       <<",\"textureMipResidentBytes\":"<<latest_.textureMipResidentBytes
+       <<",\"textureMipFullBytes\":"<<latest_.textureMipFullBytes
+       <<",\"textureMipPromotions\":"<<latest_.textureMipPromotions
+       <<",\"textureMipPromotionBytes\":"<<latest_.textureMipPromotionBytes;
     out<<",\"width\":"<<latest_.width<<",\"height\":"<<latest_.height<<",\"gpuPayloadBytes\":"<<(latest_.gpuMeshBytes+latest_.gpuTextureBytes+latest_.gpuBufferBytes+latest_.gpuDepthBytes);
     out<<"},\"gpu\":"<<gpuJson(nowMs,gpuState)<<'}';return out.str();
 }
