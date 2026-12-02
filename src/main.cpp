@@ -12,6 +12,7 @@
 #include "../examples/stone_arch.hpp"
 #include "../examples/ranked_lighting.hpp"
 #include "../examples/volumetric_water_fixture.hpp"
+#include "../examples/temporal_motion_fixture.hpp"
 #include <set>
 #include <sstream>
 #include <iomanip>
@@ -1117,10 +1118,10 @@ EMSCRIPTEN_KEEPALIVE int engine_terrain_probe(float x,float z,int mark) {
 }
 EMSCRIPTEN_KEEPALIVE int engine_water_interactions(int mode) {
     if(mode>3&&!EM_ASM_INT({return new URLSearchParams(location.search).get('waterTest')==='1';})) return 0;
-    try {waterDemo.interactions(mode);waterDemo.update(scene,*renderer,renderer->waterTime());return 1;} catch(const std::exception&) {return 0;}
+    try {waterDemo.interactions(mode);waterDemo.update(scene,*renderer,renderer->waterTime(),true);return 1;} catch(const std::exception&) {return 0;}
 }
 EMSCRIPTEN_KEEPALIVE int engine_water_preset(int preset) {
-    try {waterDemo.appearance(scene,preset);return 1;} catch(const std::exception&) {return 0;}
+    try {waterDemo.appearance(scene,preset);waterDemo.update(scene,*renderer,renderer->waterTime(),true);return 1;} catch(const std::exception&) {return 0;}
 }
 EMSCRIPTEN_KEEPALIVE int engine_water_view(int mode) {
     if(mode>2&&!EM_ASM_INT({return new URLSearchParams(location.search).get('waterTest')==='1';})) return 0;
@@ -1133,7 +1134,18 @@ EMSCRIPTEN_KEEPALIVE int engine_water_depth_fixture(int mode) {
 }
 EMSCRIPTEN_KEEPALIVE int engine_water_time_set(double seconds) {
     if(!EM_ASM_INT({return new URLSearchParams(location.search).get('waterTest')==='1';})) return 0;
-    try {renderer->setWaterTime(seconds);waterSeconds=seconds;return 1;} catch(const std::exception&) {return 0;}
+    try {waterDemo.seekOcean(scene,seconds);renderer->setWaterTime(seconds);waterSeconds=seconds;waterDemo.update(scene,*renderer,seconds,true);return 1;} catch(const std::exception&) {return 0;}
+}
+EMSCRIPTEN_KEEPALIVE double engine_ocean_revision() {return waterDemo.oceanRevision();}
+EMSCRIPTEN_KEEPALIVE double engine_ocean_max_foam() {return waterDemo.oceanMaxFoam();}
+EMSCRIPTEN_KEEPALIVE double engine_ocean_height(double x,double z) {return waterDemo.oceanHeight(float(x),float(z));}
+// Demo diagnostics use authoritative rigid-body state, independent of render interpolation.
+EMSCRIPTEN_KEEPALIVE void engine_ocean_propulsion(int enabled){waterDemo.propulsion(scene,enabled!=0);}
+EMSCRIPTEN_KEEPALIVE double engine_ocean_boat_state(int field) {
+    const auto* boat=waterDemo.floatingBoat(scene);if(!boat)return 0;
+    const auto p=boat->transform.position;
+    switch(field){case 0:return p.x;case 1:return p.y;case 2:return p.z;case 3:return boat->pitch();case 4:return boat->roll();
+        case 5:return boat->seconds;case 6:return double(boat->wetSteps);case 7:return boat->surfaceHeight;case 8:return double(boat->queryMisses);default:return 0;}
 }
 EMSCRIPTEN_KEEPALIVE int engine_material_scene(int showcase) {
     try {
@@ -1286,14 +1298,22 @@ EMSCRIPTEN_KEEPALIVE int engine_material_delivery_fixture(int enabled,double sec
     if(!material_delivery_fixture_enabled()||!renderer||openedScene||!std::isfinite(seconds)||seconds<0||seconds>1000000)return 0;
     try {
         static Actor* retained=nullptr;
-        auto pending=material_delivery_example::build(enabled!=0,maps!=0);
+        if(enabled<0||enabled>int(material_delivery_example::Mode::CustomLens))return 0;
+        auto pending=material_delivery_example::build(static_cast<material_delivery_example::Mode>(enabled),maps!=0);
+        renderer->setViews(std::array{RenderView{camera}});
         if(retained){retained->destroy();scene.flushPendingDestroy();retained=nullptr;}
         for(const auto& child:scene.children())child->enabled=false;
         camera->enabled=true;camera->transform=pending.camera->transform;
-        camera->setOrthographic(9,.1f,50);orbit->adoptCamera(15);
+        camera->setOrthographic(9,.1f,50);camera->setLens(pending.camera->lens());orbit->adoptCamera(15);
+        auto quality=renderer->quality();quality.post.enabled=enabled>=int(material_delivery_example::Mode::LensNeutral);
+        quality.post.bloomStrength=0;renderer->setQuality(quality);
         scene.ambient=pending.world->ambient;scene.environment=pending.world->environment;
         scene.environmentIntensity=pending.world->environmentIntensity;scene.setSky(std::nullopt);scene.setFog(std::nullopt);
         retained=&scene.spawn("Material delivery acceptance");
+        if(enabled>=int(material_delivery_example::Mode::LensNeutral)&&maps) {
+            auto& inset=material_delivery_example::lensInset(*retained,*camera);
+            renderer->setViews(std::array{RenderView{camera},RenderView{&inset}});
+        }
         while(!pending.world->children().empty()) {
             auto node=pending.world->detachChild(*pending.world->children().back());
             if(node->findSavedNode(pending.camera->savedId())==pending.camera||node.get()==pending.camera)continue;
@@ -1339,6 +1359,26 @@ EMSCRIPTEN_KEEPALIVE int engine_compositing_fixture(int mode) {
     if(!compositing_fixture_enabled()) return 0;
     try { setPaused(true);setCompositingFixture(scene,*camera,*renderer,mode);return 1; }
     catch(const std::exception&) { return 0; }
+}
+EMSCRIPTEN_KEEPALIVE int engine_temporal_motion_fixture(int mode) {
+    if(!compositing_fixture_enabled()||!renderer||!camera||mode<0||mode>2)return 0;
+    try {
+        static std::unique_ptr<temporal_motion_example::Fixture> fixture;
+        if(mode==0) {
+            for(const auto& child:scene.children())child->enabled=false;
+            camera->enabled=true;
+            fixture=std::make_unique<temporal_motion_example::Fixture>(scene.spawn("Motion vectors"),*camera);
+            const RenderView view{camera,std::array<float,4>{.02f,.02f,.02f,1},false,false};
+            renderer->setViews({&view,1});renderer->setShadowsEnabled(false);setPaused(true);
+            auto q=manualQuality();q.post.enabled=false;q.msaaSamples=1;applyManualQuality(q);
+        } else {
+            if(!fixture)return 0;
+            fixture->setPosition(true,mode==2);
+        }
+        scene.synchronize();return 1;
+    } catch(const std::exception& error) {
+        emscripten_log(EM_LOG_ERROR,"Motion fixture: %s",error.what());return 0;
+    }
 }
 EM_JS(int, render_surface_fixture_enabled, (), {
     const params=new URLSearchParams(location.search);
@@ -1539,7 +1579,8 @@ static int applyLighting(int enabled,float exposure,float bloom,float threshold,
     if(!renderer)return 0;
     try {
         auto q=manualQuality();
-        q.post={enabled!=0,exposure,bloom,threshold,saturation,contrast,toneMapper.value_or(q.post.toneMapper)};
+        q.post.enabled=enabled!=0;q.post.exposure=exposure;q.post.bloomStrength=bloom;q.post.bloomThreshold=threshold;
+        q.post.saturation=saturation;q.post.contrast=contrast;q.post.toneMapper=toneMapper.value_or(q.post.toneMapper);
         q.directionalCascades=std::uint32_t(cascades);q.shadowDistance=distance;
         applyManualQuality(q);return 1;
     }
@@ -1551,6 +1592,13 @@ EMSCRIPTEN_KEEPALIVE int engine_lighting(int enabled,float exposure,float bloom,
 EMSCRIPTEN_KEEPALIVE int engine_lighting_with_tone_mapper(int enabled,float exposure,float bloom,float threshold,float saturation,float contrast,
                                                          int cascades,float distance,int toneMapper) {
     return applyLighting(enabled,exposure,bloom,threshold,saturation,contrast,cascades,distance,static_cast<ToneMapper>(toneMapper));
+}
+EMSCRIPTEN_KEEPALIVE int engine_auto_exposure(int enabled,float halfLife) {
+    if(!renderer||(enabled!=0&&enabled!=1))return 0;
+    try {
+        auto q=manualQuality();q.post.autoExposure=enabled!=0;q.post.exposureHalfLife=halfLife;
+        applyManualQuality(q);return 1;
+    }catch(const std::exception&){return 0;}
 }
 EMSCRIPTEN_KEEPALIVE int engine_webgl_pbr(int enabled) {
     if(!renderer||renderer->capabilities().backend!=RenderBackend::WebGl2||(enabled!=0&&enabled!=1))return 0;
@@ -1565,6 +1613,13 @@ EMSCRIPTEN_KEEPALIVE int engine_msaa(int samples) {
         auto q=manualQuality();q.msaaSamples=static_cast<std::uint32_t>(samples);
         applyManualQuality(q);return 1;
     } catch(const std::exception&) { return 0; }
+}
+EMSCRIPTEN_KEEPALIVE int engine_screen_aa(int mode,float renderScale) {
+    if(!renderer || mode<0 || mode>3)return 0;
+    try {
+        auto q=manualQuality();q.screenAntiAliasing=static_cast<ScreenAntiAliasing>(mode);
+        q.temporalRenderScale=renderScale;applyManualQuality(q);return 1;
+    }catch(const std::exception&){return 0;}
 }
 EMSCRIPTEN_KEEPALIVE void engine_retry_gpu() { if(renderer) renderer->retryRecovery(); }
 EM_JS(int, resilience_fixture_enabled, (), { return new URLSearchParams(location.search).get('resilienceTest')==='1'; });

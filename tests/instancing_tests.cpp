@@ -1,7 +1,11 @@
 #include "engine/render_frame.hpp"
 #include "engine/mesh_component.hpp"
+#include "engine/mesh_instances.hpp"
+#include "engine/performance.hpp"
+#include <chrono>
 #include <cstring>
 #include <iostream>
+#include <string_view>
 
 using namespace engine;
 namespace {
@@ -9,9 +13,50 @@ void check(bool condition,const char* message) { if(!condition) throw std::runti
 ObjectUniform object(const RenderFrame& frame,std::size_t i) {
     ObjectUniform data{};std::memcpy(&data,frame.objectData().data()+i*RenderFrame::objectStride,sizeof(data));return data;
 }
+void benchmark(std::string_view label, bool mixed) {
+    constexpr std::size_t count=10000;
+    auto source=std::make_shared<Mesh>(*Mesh::cube());
+    if(mixed) {
+        auto material=std::make_shared<Material>();
+        source->materials={material,material};
+        source->parts={{0,18,0},{18,18,1}};
+    }
+    std::vector<MeshInstance> instances(count);
+    for(std::size_t i=0;i<count;++i) {
+        instances[i].key=i+1;
+        instances[i].transform.position={float(i%100),0,float(i/100)};
+    }
+    Scene scene;
+    auto& meshes=scene.addChild<MeshInstancesComponent>("Dense instances",source);
+    meshes.setInstances(MeshInstanceSet::create(source,std::move(instances)));
+    RenderFrame frame;
+    for(int i=0;i<12;++i) frame.collect(scene);
+    std::array<double,100> samples{};
+    for(auto& sample:samples) {
+        const auto start=std::chrono::steady_clock::now();
+        frame.collect(scene);
+        sample=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    }
+    const auto batches=frame.cameraBatches(RenderLayer::World);
+    check(batches.size()==(mixed?2u:1u),"Dense run must preserve batching");
+    for(const auto& batch:batches) {
+        check(batch.instanceCount==count,"Dense batch must retain every instance");
+        for(std::size_t offset=0;offset<count;++offset)
+            check(frame.instanceDraw(batch.firstInstance+offset).instanceKey==offset+1,"Equal keys must retain input order");
+    }
+    const auto stats=summarize(samples);
+    std::cout<<"{\"mode\":\""<<label<<"\",\"instances\":"<<count<<",\"samples\":"<<samples.size()
+             <<",\"meanMs\":"<<stats.mean<<",\"p95Ms\":"<<stats.p95<<",\"maxMs\":"<<stats.max
+             <<",\"batches\":"<<batches.size()<<"}\n";
 }
-int main() {
+}
+int main(int argc,char** argv) {
     try {
+        if(argc==2&&std::string_view(argv[1])=="--benchmark") {
+            benchmark("single-part",false);
+            benchmark("alternating-parts",true);
+            return 0;
+        }
         Scene scene;auto cube=Mesh::cube();
         auto& a=scene.addChild<MeshComponent>("A",cube);
         auto& b=scene.addChild<MeshComponent>("B",cube);

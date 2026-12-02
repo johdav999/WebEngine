@@ -45,6 +45,53 @@ void AnimationClip::sample(double time,std::span<JointPose> output) const {
     const auto a=static_cast<std::size_t>(frame),b=std::min(a+1,std::size_t(frameCount-1));
     for(std::size_t j=0;j<output.size();++j) output[j]=blendPose(frames[a*output.size()+j],frames[b*output.size()+j],float(frame-a));
 }
+void MorphAnimationChannel::validate(double clipDuration) const {
+    const std::size_t width=targets.size();
+    const std::size_t groups=interpolation==MorphInterpolation::CubicSpline?3:1;
+    if(interpolation>MorphInterpolation::CubicSpline || !width || width>1024 || times.empty() ||
+       values.size()/width/groups!=times.size() || values.size()%(width*groups)!=0)
+        throw std::invalid_argument("Invalid morph animation key dimensions");
+    for(std::size_t i=0;i<width;++i) {
+        if(targets[i].empty() || std::find(targets.begin(),targets.begin()+i,targets[i])!=targets.begin()+i)
+            throw std::invalid_argument("Invalid morph animation target name");
+    }
+    float previous=-1;
+    for(float time:times) {
+        if(!std::isfinite(time)||time<0||time<=previous||time>clipDuration)
+            throw std::invalid_argument("Invalid morph animation key time");
+        previous=time;
+    }
+    for(float value:values) if(!std::isfinite(value)) throw std::invalid_argument("Non-finite morph animation key");
+}
+
+float MorphAnimationChannel::sample(std::size_t target,double seconds) const {
+    if(!std::isfinite(seconds) || target>=targets.size() || times.empty())
+        throw std::invalid_argument("Invalid morph animation sample");
+    const bool cubic=interpolation==MorphInterpolation::CubicSpline;
+    const auto width=targets.size(),stride=width*(cubic?3:1);
+    const auto upper=std::upper_bound(times.begin(),times.end(),seconds);
+    const auto left=upper==times.begin()?0:std::size_t(upper-times.begin()-1);
+    const auto right=std::min(left+1,times.size()-1);
+    const auto a=left*stride+(cubic?width:0)+target;
+    const auto b=right*stride+(cubic?width:0)+target;
+    if(left==right || seconds<=times[left] || interpolation==MorphInterpolation::Step) return values.at(a);
+    const double dt=double(times[right])-times[left],u=(seconds-times[left])/dt;
+    if(!cubic) return static_cast<float>(std::lerp(double(values.at(a)),double(values.at(b)),u));
+    const auto u2=u*u,u3=u2*u;
+    const auto value=static_cast<float>((2*u3-3*u2+1)*values.at(a)+(u3-2*u2+u)*dt*values.at(a+width)+
+        (-2*u3+3*u2)*values.at(b)+(u3-u2)*dt*values.at(b-width));
+    if(!std::isfinite(value)) throw std::invalid_argument("Morph spline exceeds finite weight range");
+    return value;
+}
+
+std::optional<float> AnimationClip::sampleMorph(std::string_view target,double seconds) const {
+    for(const auto& channel:morphs) {
+        const auto found=std::find(channel.targets.begin(),channel.targets.end(),target);
+        if(found!=channel.targets.end()) return channel.sample(found-channel.targets.begin(),seconds);
+    }
+    return {};
+}
+
 void Skeleton::validate() const {
     if(joints.empty() || joints.size()>256 || bindings.empty() || bindings.size()>1024) throw std::invalid_argument("Invalid skeleton size");
     for(std::size_t i=0;i<joints.size();++i) {
@@ -60,6 +107,15 @@ void Skeleton::validate() const {
         if(!std::isfinite(clip.duration) || clip.duration<0 || !clip.frameCount || clip.frames.size()!=clip.frameCount*joints.size())
             throw std::invalid_argument("Invalid animation clip");
         for(const auto& pose:clip.frames) inverseAffine(pose.matrix());
+        std::vector<std::string_view> targets;
+        for(const auto& channel:clip.morphs) {
+            channel.validate(clip.duration);
+            for(const auto& target:channel.targets) {
+                if(std::find(targets.begin(),targets.end(),target)!=targets.end())
+                    throw std::invalid_argument("Multiple animation channels target one morph");
+                targets.push_back(target);
+            }
+        }
         if(clip.markers.size()>4096) throw std::invalid_argument("Too many animation markers");
         double previous=-1;
         for(const auto& marker:clip.markers) {

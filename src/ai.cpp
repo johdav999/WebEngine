@@ -1,6 +1,7 @@
 #include "engine/performance_timeline.hpp"
 #include "engine/ai.hpp"
 #include "engine/scene.hpp"
+#include "engine/scene_spatial_index.hpp"
 #include "engine/collider_component.hpp"
 #include <limits>
 #include <queue>
@@ -280,6 +281,29 @@ bool DecisionClock::advance(double seconds) {
 void SightSettings::validate() const {
     if(!std::isfinite(range)||range<=0||!std::isfinite(halfAngle)||halfAngle<=0||halfAngle>pi
         ||!finite(eyeOffset)||!finite(targetOffset)) throw std::invalid_argument("Invalid sight settings");
+}
+void querySightCandidates(const Scene& scene,const SceneSpatialIndex& index,ActorId observer,
+    std::vector<ActorId>& result,const SightSettings& settings) {
+    settings.validate();
+    const auto* source=scene.findActor(observer);
+    if(!source||!source->isActiveInHierarchy()) {
+        result.clear();
+        return;
+    }
+    const auto eye=position(*source)+settings.eyeOffset;
+    const auto center=eye-settings.targetOffset;
+    if(!finite(center)) {
+        result.clear();
+        return;
+    }
+    // Offset addition in observeActor can round a candidate toward the eye.
+    const auto magnitude=std::max({std::abs(center.x),std::abs(center.y),std::abs(center.z),
+        std::abs(eye.x),std::abs(eye.y),std::abs(eye.z),std::abs(settings.targetOffset.x),
+        std::abs(settings.targetOffset.y),std::abs(settings.targetOffset.z)});
+    const auto padded=double(settings.range)+8*std::numeric_limits<float>::epsilon()*std::max(magnitude,settings.range);
+    const auto radius=float(std::min(padded,double(std::numeric_limits<float>::max())));
+    index.queryActors(scene,center,radius,result);
+    std::erase(result,observer);
 }
 std::optional<SightObservation> observeActor(const Scene& scene,ActorId observer,ActorId target,Vec3 forward,const SightSettings& settings) {
     settings.validate();if(!finite(forward)||distance(forward,{})<1e-7) throw std::invalid_argument("Invalid sight direction");

@@ -1,4 +1,6 @@
 #include "desktop_graphics.hpp"
+#include "../texture_upload.hpp"
+#include "../texture_mip_residency.hpp"
 #include "engine/render_frame.hpp"
 #include "engine/cluster_stream.hpp"
 #include "engine/mesh_instances.hpp"
@@ -15,11 +17,13 @@
 #include "../diffuse_gi_gpu.hpp"
 #include "underwater_render.hpp"
 #include "screen_reflections.hpp"
+#include "screen_aa.hpp"
 #include <Windows.h>
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -27,7 +31,9 @@
 #include <sstream>
 #include <iomanip>
 #include <locale>
+#include <utility>
 
+#include "../camera_lens_render.hpp"
 namespace engine {
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -54,7 +60,7 @@ D3D12_GRAPHICS_PIPELINE_STATE_DESC pipelineDescription(){
     return p;
 }
 D3D12_RESOURCE_DESC bufferDescription(std::uint64_t bytes){D3D12_RESOURCE_DESC d{};d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=bytes;d.Height=1;d.DepthOrArraySize=d.MipLevels=1;d.SampleDesc.Count=1;d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;return d;}
-void transition(ID3D12GraphicsCommandList& list,ID3D12Resource* resource,D3D12_RESOURCE_STATES from,D3D12_RESOURCE_STATES to){D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;b.Transition={resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,from,to};list.ResourceBarrier(1,&b);}
+void transition(ID3D12GraphicsCommandList& list,ID3D12Resource* resource,D3D12_RESOURCE_STATES from,D3D12_RESOURCE_STATES to,UINT subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES){D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;b.Transition={resource,subresource,from,to};list.ResourceBarrier(1,&b);}
 using Float4=std::array<float,4>;
 struct LightConstants {Float4 positionType,directionRange,colorIntensity,cone;};
 struct ShadowConstants {Mat4 matrix;Float4 options,selection;};
@@ -66,14 +72,14 @@ static_assert(sizeof(FrameConstants)==2896&&sizeof(ObjectConstants)==720&&sizeof
 
 class D3D12Graphics final:public DesktopGraphics {
     static constexpr UINT frameCount=2,descriptorCount=65536;
-    using TextureKey=std::tuple<const Texture*,TextureSemantic,bool>; // Last flag forces GUI RGBA.
+    using TextureKey=std::tuple<const Texture*,TextureSemantic,bool,bool>; // RGBA-only, streamed material.
     struct SurfaceTarget {
         std::weak_ptr<const RenderSurface> source;
         ComPtr<ID3D12Resource> color,depth;
         ComPtr<ID3D12DescriptorHeap> rtv,dsv;
         bool captured=false;
     };
-    using MaterialKey=std::tuple<std::array<const Texture*,9>,bool,const SurfaceTarget*>;
+    using MaterialKey=std::tuple<std::array<const Texture*,9>,bool,bool,const SurfaceTarget*>;
     struct Frame {
         ComPtr<ID3D12CommandAllocator> allocator;
         ComPtr<ID3D12Resource> upload;
@@ -89,7 +95,16 @@ class D3D12Graphics final:public DesktopGraphics {
     };
     struct GpuMesh {std::weak_ptr<const Mesh> source;ComPtr<ID3D12Resource> vertices,indices,skin;D3D12_VERTEX_BUFFER_VIEW vb{},skinVb{};D3D12_INDEX_BUFFER_VIEW ib{};UINT maxJoint=0;};
     template<class Source> struct PoseBuffer {std::weak_ptr<const Source> source;ComPtr<ID3D12Resource> image;std::size_t capacity=0;std::uint64_t revision=0;};
-    struct GpuTexture {std::weak_ptr<const Texture> source;ComPtr<ID3D12Resource> image;DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;bool compressed=false;std::uint64_t bytes=0;};
+    struct GpuTexture {
+        std::weak_ptr<const Texture> source;
+        ComPtr<ID3D12Resource> image;
+        DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;
+        bool compressed=false;
+        std::uint64_t bytes=0;
+        TextureMipRange mips;
+        const CompressedTexture* variant=nullptr; // Borrowed only while source is locked.
+        std::vector<TextureMip> generated;
+    };
     struct GpuEnvironment {std::weak_ptr<const Environment> source;LightingZoneSources zoneSources;std::shared_ptr<const Environment> reflectionSource;std::array<ComPtr<ID3D12Resource>,3> images;UINT levels=0,cubeCount=1;};
     SDL_Window& window_;GuiSystem& gui_;
     Scene* scene_=nullptr;RenderViews views_;
@@ -106,7 +121,10 @@ class D3D12Graphics final:public DesktopGraphics {
     std::map<const MeshWindState*,PoseBuffer<MeshWindState>> winds_;
     std::uint64_t windUploadBytes_=0,bendUploadBytes_=0,windDraws_=0;
     ComPtr<ID3D12PipelineState> guiPipeline_;
-    ComPtr<ID3D12PipelineState> bloomPipeline_,compositePipeline_;
+    ComPtr<ID3D12PipelineState> bloomPipeline_,compositePipeline_,meterPipeline_;
+    std::array<ComPtr<ID3D12Resource>,2> meterTargets_;
+    unsigned meterIndex_=0;
+    bool meterValid_=false;
     ComPtr<ID3D12Resource> fogGrid_;
     ComPtr<ID3D12PipelineState> fogGridPipeline_;
     ComPtr<ID3D12PipelineState> cloudGridPipeline_,cloudShadowPipeline_;
@@ -121,6 +139,8 @@ class D3D12Graphics final:public DesktopGraphics {
     std::map<const SkinPose*,PoseBuffer<SkinPose>> skins_;
     std::map<const MorphPose*,PoseBuffer<MorphPose>> morphs_;
     std::map<TextureKey,GpuTexture> textures_;
+    TextureMipRequests textureMipRequests_;
+    TextureMipPromotionBudget textureMipPromotions_;
     GpuEnvironment environment_;
     ComPtr<ID3D12Resource> diffuseGiBuffer_;
     std::shared_ptr<const DiffuseGiSnapshot> diffuseGiSource_;
@@ -143,6 +163,13 @@ class D3D12Graphics final:public DesktopGraphics {
     bool surfacePass_=false;
     HANDLE event_=nullptr;
     UINT rtvStride_=0,srvStride_=0,dsvStride_=0,width_=0,height_=0,sampleCount_=1,shadowResolution_=0,shadowLayers_=0;
+    RenderExtent aaOutput_{0,0};ScreenAntiAliasing aaMode_=ScreenAntiAliasing::Off;
+    ScreenAaFrame aaFrame_;ComPtr<ID3D12Resource> aaInput_,aaHistory_;
+    ComPtr<ID3D12PipelineState> aaPipeline_;bool aaHistoryInitialized_=false;
+    ComPtr<ID3D12Resource> aaMotion_;
+    std::array<ComPtr<ID3D12PipelineState>,2> aaMotionPipelines_;
+    bool aaMotionEncoded_=false;
+    std::uint32_t aaMotionRigidDraws_=0,aaMotionSkinDraws_=0;
     std::uint64_t nextFence_=0,presented_=0,generation_=0,draws_=0,triangles_=0,guiDraws_=0;
     std::string error_,adapter_,captureError_;
     bool initialized_=false,debug_=false;
@@ -168,6 +195,16 @@ class D3D12Graphics final:public DesktopGraphics {
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT captureLayout_{};
     std::uint64_t captureFence_=0,captureBytes_=0;
     UINT captureWidth_=0,captureHeight_=0;
+    struct ClipReadback {
+        ComPtr<ID3D12Resource> buffer;
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
+        std::uint64_t fence=0, capacity=0, bytes=0;
+        std::uint32_t width=0, height=0;
+        bool bgra=false;
+        ClipFrameCallback callback;
+    };
+    std::array<ClipReadback,clipReadbackSlots> clipSlots_;
+    ClipFrameCallback requestedClip_;
 
     D3D12_CPU_DESCRIPTOR_HANDLE rtv(UINT index) const {auto h=rtvs_->GetCPUDescriptorHandleForHeapStart();h.ptr+=index*rtvStride_;return h;}
     void wait(std::uint64_t value) {
@@ -243,6 +280,7 @@ class D3D12Graphics final:public DesktopGraphics {
     }
 #include "d3d12_pipelines.inc"
 #include "d3d12_environment.inc"
+#include "d3d12_screen_aa.inc"
 #include "d3d12_instancing.inc"
 #include "d3d12_water.inc"
 #include "d3d12_fx.inc"
@@ -280,7 +318,7 @@ class D3D12Graphics final:public DesktopGraphics {
         adapter_="{\"device\":"+jsonString(utf8)+",\"vendorId\":"+std::to_string(info.VendorId)+",\"deviceId\":"+std::to_string(info.DeviceId)+",\"backend\":\"D3D12\",\"software\":"+(software?"true":"false")+"}";
         D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;checked(device_->CreateCommandQueue(&q,IID_PPV_ARGS(&queue_)),"Create command queue");
         checked(device_->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence_)),"Create fence");event_=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!event_)throw std::runtime_error("Create fence event failed");
-        D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;hd.NumDescriptors=frameCount+9;checked(device_->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&rtvs_)),"Create RTV heap");hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV;hd.NumDescriptors=7;checked(device_->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&dsv_)),"Create DSV heap");
+        D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;hd.NumDescriptors=frameCount+14;checked(device_->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&rtvs_)),"Create RTV heap");hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV;hd.NumDescriptors=7;checked(device_->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&dsv_)),"Create DSV heap");
         dsvStride_=device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);rtvStride_=device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);srvStride_=device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         for(auto& frame:frames_){checked(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&frame.allocator)),"Create command allocator");hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;hd.NumDescriptors=descriptorCount;hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;checked(device_->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&frame.descriptors)),"Create frame descriptor heap");prepareUpload(frame,8*1024*1024);}
         checked(device_->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,frames_[0].allocator.Get(),nullptr,IID_PPV_ARGS(&list_)),"Create command list");checked(list_->Close(),"Close initial list");
@@ -300,12 +338,17 @@ class D3D12Graphics final:public DesktopGraphics {
         }
     }
     void resize(UINT w,UINT h) {
+        const RenderExtent output{w,h};const auto internal=antiAliasingSceneExtent(output,quality_);
+        w=internal.width;h=internal.height;
         const bool hdr=quality_.post.enabled&&capabilities_.hdrPostProcessing;
         const UINT samples=hdr&&!hdrMsaa_?1:resolveMsaaSamples(quality_,capabilities_);
-        if(w==width_&&h==height_&&samples==sampleCount_&&hdr==hdr_)return;idle();finishCapture();
+        if(w==width_&&h==height_&&output.width==aaOutput_.width&&output.height==aaOutput_.height&&
+           samples==sampleCount_&&hdr==hdr_&&aaMode_==quality_.screenAntiAliasing)return;
+        idle();finishCapture();aaInput_.Reset();aaHistory_.Reset();aaMotion_.Reset();aaFrame_.reset();aaHistoryInitialized_=false;
+        aaOutput_=output;aaMode_=quality_.screenAntiAliasing;meterValid_=false;
         for(auto& target:targets_)target.Reset();depth_.Reset();msaaColor_.Reset();hdrColor_.Reset();bloom_.Reset();
         hdr_=hdr;sampleCount_=samples;
-        checked(swapchain_->ResizeBuffers(frameCount,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,0),"Resize swapchain");
+        checked(swapchain_->ResizeBuffers(frameCount,output.width,output.height,DXGI_FORMAT_R8G8B8A8_UNORM,0),"Resize swapchain");
         for(UINT i=0;i<frameCount;++i){checked(swapchain_->GetBuffer(i,IID_PPV_ARGS(&targets_[i])),"Acquire backbuffer");device_->CreateRenderTargetView(targets_[i].Get(),nullptr,rtv(i));}
         D3D12_RESOURCE_DESC d{};d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Width=w;d.Height=h;d.DepthOrArraySize=d.MipLevels=1;
         d.Format=DXGI_FORMAT_R32_TYPELESS;d.SampleDesc.Count=samples;d.Flags=D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
@@ -315,6 +358,11 @@ class D3D12Graphics final:public DesktopGraphics {
         device_->CreateDepthStencilView(depth_.Get(),&depthView,dsv_->GetCPUDescriptorHandleForHeapStart());
         if(hdr_){hdrColor_=colorTarget(w,h,colorFormat(),1,rtv(frameCount+1));bloom_=colorTarget(std::max(1u,(w+3)/4),std::max(1u,(h+3)/4),colorFormat(),1,rtv(frameCount+2));}
         if(samples>1)msaaColor_=colorTarget(w,h,colorFormat(),samples,rtv(frameCount));
+        if(aaMode_!=ScreenAntiAliasing::Off)
+            aaInput_=colorTarget(w,h,DXGI_FORMAT_R8G8B8A8_UNORM,1,rtv(frameCount+9));
+        if(aaMode_==ScreenAntiAliasing::Taa||aaMode_==ScreenAntiAliasing::Taau)
+            aaHistory_=colorTarget(output.width,output.height,DXGI_FORMAT_R8G8B8A8_UNORM,1,rtv(frameCount+10));
+        if(aaHistory_&&samples==1)aaMotion_=colorTarget(w,h,DXGI_FORMAT_R8G8B8A8_UNORM,1,rtv(frameCount+13));
         width_=w;height_=h;sampleCount_=samples;resetGpuTiming();
     }
     void validateScene(const Scene& scene,std::span<const RenderView> views) {
@@ -358,10 +406,11 @@ class D3D12Graphics final:public DesktopGraphics {
         const auto surface=sampledSurface(m,shadow);
         if(surface)wraps|=3u;
         std::array<float,28> water{};const auto parameters=waterParameters(m.water);std::copy_n(parameters.begin(),water.size(),water.begin());
+        water[27]=m.planarCaptureStrength();
         const ObjectConstants object{draw.model,draw.normal,{draw.color.x,draw.color.y,draw.color.z,draw.opacity},
             {m.roughness,m.metallic,m.normalScale,m.occlusionStrength},{m.emissive.x,m.emissive.y,m.emissive.z,m.alphaCutoff},
             {m.uvScale.x,m.uvScale.y,m.uvOffset.x,m.uvOffset.y},
-            {m.shader==MaterialShader::Water?2.f:m.shader==MaterialShader::Unlit?1.f:0.f,float(m.alphaMode),m.doubleSided?1.f:0.f,draw.receivesShadow?1.f:0.f},
+            {float(m.shader),float(m.alphaMode),m.doubleSided?1.f:0.f,draw.receivesShadow?1.f:0.f},
             {m.normalTexture?1.f:0.f,float(wraps),draw.layer==RenderLayer::World?(draw.blend==BlendMode::Additive?2.f:1.f):0.f,m.layers.enabled?1.f:0.f},materialLayerParameters(m.layers),water,materialAdvancedParameters(m.advanced),{draw.windPhase,0,0,0}};
         list_->SetGraphicsRootConstantBufferView(1,upload(frame,&object,sizeof(object)));auto material=materialBinding(frame,draw,surface);
         list_->SetGraphicsRootDescriptorTable(2,material);material.ptr+=5*srvStride_;list_->SetGraphicsRootDescriptorTable(11,material);
@@ -383,17 +432,80 @@ class D3D12Graphics final:public DesktopGraphics {
         const auto vb=upload(frame,data.vertices.data(),data.vertices.size()*sizeof(GuiVertex),16),ib=upload(frame,data.indices.data(),data.indices.size()*sizeof(std::uint32_t),16);
         const D3D12_VERTEX_BUFFER_VIEW vertex{vb,UINT(data.vertices.size()*sizeof(GuiVertex)),sizeof(GuiVertex)};const D3D12_INDEX_BUFFER_VIEW index{ib,UINT(data.indices.size()*sizeof(std::uint32_t)),DXGI_FORMAT_R32_UINT};
         list_->SetPipelineState(guiPipeline_.Get());list_->IASetVertexBuffers(0,1,&vertex);list_->IASetIndexBuffer(&index);const float screen[]{logical.width,logical.height,0,0};list_->SetGraphicsRoot32BitConstants(3,4,screen,0);
-        D3D12_VIEWPORT viewport{0,0,float(width_),float(height_),0,1};list_->RSSetViewports(1,&viewport);auto target=rtv(swapchain_->GetCurrentBackBufferIndex());list_->OMSetRenderTargets(1,&target,FALSE,nullptr);
-        for(const auto& command:data.commands){const auto& c=command.clip;D3D12_RECT rect{LONG(std::max(0.f,std::floor(c.x*width_/logical.width))),LONG(std::max(0.f,std::floor(c.y*height_/logical.height))),LONG(std::min(float(width_),std::ceil((c.x+c.width)*width_/logical.width))),LONG(std::min(float(height_),std::ceil((c.y+c.height)*height_/logical.height)))};if(rect.right<=rect.left||rect.bottom<=rect.top)continue;list_->RSSetScissorRects(1,&rect);list_->SetGraphicsRootDescriptorTable(2,texture(frame,command.texture,false,true));list_->DrawIndexedInstanced(command.indexCount,1,command.firstIndex,0,0);++guiDraws_;}
+        D3D12_VIEWPORT viewport{0,0,float(aaOutput_.width),float(aaOutput_.height),0,1};list_->RSSetViewports(1,&viewport);auto target=rtv(swapchain_->GetCurrentBackBufferIndex());list_->OMSetRenderTargets(1,&target,FALSE,nullptr);
+        for(const auto& command:data.commands){const auto& c=command.clip;D3D12_RECT rect{LONG(std::max(0.f,std::floor(c.x*aaOutput_.width/logical.width))),LONG(std::max(0.f,std::floor(c.y*aaOutput_.height/logical.height))),LONG(std::min(float(aaOutput_.width),std::ceil((c.x+c.width)*aaOutput_.width/logical.width))),LONG(std::min(float(aaOutput_.height),std::ceil((c.y+c.height)*aaOutput_.height/logical.height)))};if(rect.right<=rect.left||rect.bottom<=rect.top)continue;list_->RSSetScissorRects(1,&rect);list_->SetGraphicsRootDescriptorTable(2,texture(frame,command.texture,false,true));list_->DrawIndexedInstanced(command.indexCount,1,command.firstIndex,0,0);++guiDraws_;}
+    }
+    void copyReadback(ID3D12Resource* target,ID3D12Resource* readback,const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& layout) {
+        D3D12_TEXTURE_COPY_LOCATION source{},destination{};
+        source.pResource=target;
+        source.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        destination.pResource=readback;
+        destination.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        destination.PlacedFootprint=layout;
+        list_->CopyTextureRegion(&destination,0,0,0,&source,nullptr);
     }
     void copyCapture(ID3D12Resource* target) {
-        if(capturePath_.empty()||captureBuffer_)return;
         const auto desc=target->GetDesc();device_->GetCopyableFootprints(&desc,0,1,0,&captureLayout_,nullptr,nullptr,&captureBytes_);
         if(captureBytes_>256*1024*1024)throw std::runtime_error("Capture exceeds 256 MiB");
-        captureBuffer_=buffer(captureBytes_,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);captureWidth_=width_;captureHeight_=height_;
-        transition(*list_.Get(),target,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
-        D3D12_TEXTURE_COPY_LOCATION from{},to{};from.pResource=target;from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;to.pResource=captureBuffer_.Get();to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;to.PlacedFootprint=captureLayout_;list_->CopyTextureRegion(&to,0,0,0,&from,nullptr);
-        transition(*list_.Get(),target,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_PRESENT);
+        captureBuffer_=buffer(captureBytes_,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);captureWidth_=UINT(desc.Width);captureHeight_=desc.Height;
+        copyReadback(target,captureBuffer_.Get(),captureLayout_);
+    }
+    ClipReadback* prepareClipReadback(ID3D12Resource* target) {
+        if(!requestedClip_)return nullptr;
+        auto callback=std::exchange(requestedClip_,{});
+        const auto free=std::ranges::find_if(clipSlots_,[](const auto& slot){return !slot.fence;});
+        if(free==clipSlots_.end())return nullptr;
+        auto& slot=*free;
+        const auto desc=target->GetDesc();
+        const bool bgra=desc.Format==DXGI_FORMAT_B8G8R8A8_UNORM||desc.Format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        if(!bgra&&desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM&&desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)return nullptr;
+        device_->GetCopyableFootprints(&desc,0,1,0,&slot.layout,nullptr,nullptr,&slot.bytes);
+        if(!slot.bytes||slot.bytes>maxClipReadbackBytes)return nullptr;
+        if(slot.capacity<slot.bytes) {
+            try {
+                slot.buffer=buffer(slot.bytes,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+            } catch(const DesktopDeviceLost&) {
+                throw;
+            } catch(const std::exception&) {
+                return nullptr;
+            }
+            slot.capacity=slot.bytes;
+        }
+        slot.width=std::uint32_t(desc.Width);
+        slot.height=desc.Height;
+        slot.bgra=bgra;
+        slot.callback=std::move(callback);
+        return &slot;
+    }
+    void finishClipFrames() {
+        if(std::ranges::none_of(clipSlots_,[](const auto& slot){return slot.fence!=0;}))return;
+        const auto completed=fence_->GetCompletedValue();
+        for(;;) {
+            ClipReadback* oldest=nullptr;
+            for(auto& slot:clipSlots_) {
+                if(slot.fence&&slot.fence<=completed&&(!oldest||slot.fence<oldest->fence))oldest=&slot;
+            }
+            if(!oldest)return;
+            auto callback=std::exchange(oldest->callback,{});
+            if(!callback) {
+                *oldest={};
+                continue;
+            }
+            void* data=nullptr;
+            const D3D12_RANGE read{SIZE_T(oldest->layout.Offset),SIZE_T(oldest->bytes)};
+            if(SUCCEEDED(oldest->buffer->Map(0,&read,&data))) {
+                if(data) {
+                    const auto* pixels=static_cast<const std::uint8_t*>(data)+oldest->layout.Offset;
+                    const auto bytes=std::size_t(oldest->bytes-oldest->layout.Offset);
+                    deliverClipFrame(callback,{{pixels,bytes},oldest->width,oldest->height,oldest->layout.Footprint.RowPitch,oldest->bgra});
+                }
+                const D3D12_RANGE written{};
+                oldest->buffer->Unmap(0,&written);
+                oldest->fence=0;
+            } else {
+                *oldest={};
+            }
+        }
     }
     void finishCapture() {
         if(!captureBuffer_||!captureFence_||fence_->GetCompletedValue()<captureFence_)return;
@@ -416,17 +528,17 @@ public:
         capabilities_.shadowMaps=capabilities_.spotLightShadows=capabilities_.pbr=capabilities_.spotLights=true;capabilities_.instancing=true;capabilities_.maxLights=8;
         try{initialize();}catch(...){if(event_)CloseHandle(event_);event_=nullptr;throw;}
     }
-    ~D3D12Graphics() override {try{idle();}catch(...){}cancelCapture();for(auto& f:frames_)if(f.upload)f.upload->Unmap(0,nullptr);if(event_)CloseHandle(event_);}
+    ~D3D12Graphics() override {try{idle();}catch(...){}cancelCapture();cancelClipFrames();for(auto& f:frames_)if(f.upload)f.upload->Unmap(0,nullptr);if(event_)CloseHandle(event_);}
     void bind(Scene* scene,std::span<const RenderView> views) override {
         if(!scene){
             // Teardown must release scene borrows even after a removed device or
             // timed-out fence. Never throw through DesktopHost's destructor.
             try{idle();}catch(const std::exception& e){error_=e.what();}
             lightSelection_={};reportedLighting_={};
-            cancelCapture();views_.set({});viewCameraIds_.clear();scene_=nullptr;waterInteractions_={};surfaceTargets_.clear();clearCollectedFrames();resetGpuTiming();return;
+            meterValid_=false;cancelCapture();cancelClipFrames();views_.set({});viewCameraIds_.clear();scene_=nullptr;waterInteractions_={};surfaceTargets_.clear();clearCollectedFrames();resetGpuTiming();return;
         }
         RenderViews candidate;candidate.set(views);validateScene(*scene,views);
-        if(scene_!=scene){lightSelection_={};reportedLighting_={};}
+        if(scene_!=scene){meterValid_=false;aaFrame_.reset();lightSelection_={};reportedLighting_={};}
         views_=std::move(candidate);viewCameraIds_.clear();for(const auto& view:views)viewCameraIds_.push_back(view.camera->id());scene_=scene;waterInteractions_={};surfaceTargets_.clear();clearCollectedFrames();resetGpuTiming();
     }
     void setViews(std::span<const RenderView> views) override {
@@ -462,8 +574,9 @@ public:
         collectGpuTimings();
         finishCapture();
         checkValidation();
+        finishClipFrames();
     }
-    void render(double seconds,double) override {
+    void render(double seconds,double intervalMs) override {
         ProfileScope cpuProfile(ProfileCategory::Render,"Direct D3D12 render");
         if(!scene_||!initialized_||(SDL_GetWindowFlags(&window_)&SDL_WINDOW_MINIMIZED))return;
         const auto logical=desktopLogicalSize(window_);if(logical.width<=0||logical.height<=0)return;
@@ -472,17 +585,21 @@ public:
             const auto extent=resolveResolution(logical.width,logical.height,logical.pixelRatio,quality_.resolution,capabilities_);
             resize(extent.width,extent.height);prepareShadowTargets();
             views_.resolve(width_,height_,resolved_);
+            aaFrame_.begin(quality_.screenAntiAliasing,views_.views(),resolved_,true);
+            aaMotionEncoded_=false;aaMotionRigidDraws_=aaMotionSkinDraws_=0;
+            const auto motionBytes=motionUploadBudget();
             views_.resolveSurfaces(drawViews_);
             drawViews_.insert(drawViews_.end(),resolved_.begin(),resolved_.end());
             std::uint32_t waterMask=0;bool submerged=false;
             for(const auto& resolved:resolved_){const auto& camera=*views_.views()[resolved.index].camera;waterMask|=camera.visibilityMask();submerged|=bool(underwaterView(*scene_,camera.worldPosition(),camera.visibilityMask()));}
-            prepareWaterTargets((hdr_&&quality_.screenSpaceReflections)||submerged||waterSceneInputsRequired(*scene_,waterMask)||softParticlesRequired(*scene_,waterMask),waterPlanarReflectionRequired(*scene_,waterMask));
+            const bool lensDepth=hdr_&&std::any_of(resolved_.begin(),resolved_.end(),[&](const auto& v){return views_.views()[v.index].camera->lens().focusBlur>0;});
+            prepareWaterTargets(lensDepth||(hdr_&&quality_.screenSpaceReflections)||submerged||waterSceneInputsRequired(*scene_,waterMask)||softParticlesRequired(*scene_,waterMask),planarReflectionRequired(*scene_,waterMask));
             const UINT index=swapchain_->GetCurrentBackBufferIndex();auto& frame=frames_[index];wait(frame.fence);
             frame.retained.clear();frame.retainedSurfaces.clear();frame.textureSlots.clear();frame.materialSlots.clear();frame.used=frame.descriptorUsed=0;
             recordedSurfaces_.clear();
             surfacePass_=false;
             const auto& guiData=gui_.draw(seconds);
-            prepareUpload(frame,40960*768+32*12288+deformationUploadBytes_+fxUploadBudget_+instanceUploadBudget_+guiData.vertices.size()*sizeof(GuiVertex)+guiData.indices.size()*sizeof(std::uint32_t)+4096);
+            prepareUpload(frame,40960*768+32*12288+deformationUploadBytes_+fxUploadBudget_+instanceUploadBudget_+motionBytes+guiData.vertices.size()*sizeof(GuiVertex)+guiData.indices.size()*sizeof(std::uint32_t)+4096);
             checked(frame.allocator->Reset(),"Reset frame allocator");checked(list_->Reset(frame.allocator.Get(),nullptr),"Reset command list");prune(frame);
             list_->SetGraphicsRootSignature(root_.Get());ID3D12DescriptorHeap* heaps[]{frame.descriptors.Get()};list_->SetDescriptorHeaps(1,heaps);list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             bindDiffuseGi(frame);
@@ -493,14 +610,17 @@ public:
             skinnedDraws_=morphDraws_=skinUploads_=morphUploads_=skinUploadBytes_=morphUploadBytes_=0;
             layeredDraws_=cameraLodParts_=shadowLodParts_=shadowCulledParts_=0;
             waterDraws_=waterSnapshots_=reflectionPasses_=reflectionDraws_=reflectionTriangles_=underwaterPasses_=waterPresentCopies_=0;textureUploadBytes_=0;
+            promoteTextureMips(frame);
             screenReflectionSnapshots_=0;
             particles_=meshParticles_=particleDraws_=trailDraws_=trailSegments_=particleUploadBytes_=trailUploadBytes_=0;submittedInstances_=instancedDraws_=maxInstances_=objectUploadBytes_=0;windUploadBytes_=bendUploadBytes_=windDraws_=0;
             beginGpuTiming();const auto gpuFrame=beginGpuSpan("Frame");
             {GpuSpan timing(*this,"Initialize targets");initializeWaterTargets();list_->SetGraphicsRootDescriptorTable(12,waterBinding(frame));}
             auto* target=targets_[index].Get();
-            if(sampleCount_==1&&!hdr_&&!waterCapture_)transition(*list_.Get(),target,D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_RENDER_TARGET);
-            auto* sceneTarget=sampleCount_>1?msaaColor_.Get():hdr_?hdrColor_.Get():waterCapture_?waterScene_.Get():target;
-            const auto presentationView=rtv(sampleCount_>1?frameCount:hdr_?frameCount+1:waterCapture_?frameCount+3:index);
+            auto* display=aaInput_?aaInput_.Get():target;
+            const auto displayState=aaInput_?D3D12_RESOURCE_STATE_RENDER_TARGET:D3D12_RESOURCE_STATE_PRESENT;
+            if(sampleCount_==1&&!hdr_&&!waterCapture_&&!aaInput_)transition(*list_.Get(),target,D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_RENDER_TARGET);
+            auto* sceneTarget=sampleCount_>1?msaaColor_.Get():hdr_?hdrColor_.Get():waterCapture_?waterScene_.Get():display;
+            const auto presentationView=rtv(sampleCount_>1?frameCount:hdr_?frameCount+1:waterCapture_?frameCount+3:aaInput_?frameCount+9:index);
             const auto presentationDepth=dsv_->GetCPUDescriptorHandleForHeapStart();
             const float background[]{.018f,.026f,.042f,1};
             list_->ClearRenderTargetView(presentationView,background,0,nullptr);
@@ -529,22 +649,23 @@ public:
                 const float detailHeight=surface?resolved.viewport.height:float(resolved.height);
                 const DetailView detail{camera.viewProjection(aspect),detailWidth*quality_.detailScale,detailHeight*quality_.detailScale};
                 collected.collect(*scene_,true,camera.visibilityMask(),&camera.frustum(aspect),quality_.lod?&detail:nullptr,uploadCluster);
+                textureMipRequests_.observe(collected.sceneFrame(),detail.viewProjection,detailWidth,detailHeight,quality_.textureMipResidency);
                 cameraLodParts_+=collected.cameraLodParts();
                 D3D12_GPU_VIRTUAL_ADDRESS objects=0;{GpuSpan timing(*this,"Object uploads",int(resolved.index));objects=instanceObjects(frame,collected,resolved.index);}
-                const auto& scene=collected.sceneFrame();FrameConstants constants{};constants.viewProjection=camera.viewProjection(aspect);
+                const auto& scene=collected.sceneFrame();FrameConstants constants{};constants.viewProjection=aaFrame_.projection(camera.viewProjection(aspect),detailWidth,detailHeight,bool(surface));
                 constants.fog=prepareRenderFog(scene_->fog(),camera,view.fogEnabled,quality_,bool(surface));
                 constants.cloud=prepareRenderClouds(scene_->sky(),camera,quality_,view.skyEnabled,shadowResolution_,shadowsEnabled_&&!surface);
                 if(!capabilities_.hdrPostProcessing)constants.cloud.layer[3]=0;
                 const bool grid=!surface&&quality_.volumetricFogGrid&&constants.fog.volumeLighting[0]==1&&capabilities_.hdrPostProcessing;
-                constants.fog.volumeOptions[1]=grid?1.f:0.f;constants.output={hdr_&&!surface?1.f:0.f,0,0,0};
-                constants.waterClock={float(waterTime_),0,0,0};constants.inverseViewProjection=camera.inverseViewProjection(aspect);
+                constants.fog.volumeOptions[1]=grid?1.f:0.f;constants.output={hdr_&&!surface?1.f:0.f,0,quality_.anisotropicMaterialFiltering?1.f:0.f,0};
+                constants.waterClock={float(waterTime_),0,0,0};constants.inverseViewProjection=aaFrame_.jitter.x==0||surface?camera.inverseViewProjection(aspect):inverse(constants.viewProjection);
                 constants.viewport={resolved.viewport.x,resolved.viewport.y,resolved.viewport.width,resolved.viewport.height};
                 constants.extent={float(surface?view.target->width():width_),float(surface?view.target->height():height_),0,0};
                 constants.interactions=waterInteractionParameters(waterInteractions_,waterTime_,camera.visibilityMask());
                 const bool splitWater=!surface&&waterCapture_&&std::any_of(scene.meshes.begin(),scene.meshes.end(),[](const MeshDraw& d){return d.cameraVisible&&d.layer==RenderLayer::World&&(d.material.shader==MaterialShader::Water&&d.material.water.usesSceneInputs()||d.material.advanced.usesSceneInputs());});
                 const bool screenReflection=!surface&&hdr_&&quality_.screenSpaceReflections&&camera.projectionMode()==ProjectionMode::Perspective&&hasScreenReflectionReceivers(scene);
                 constants.extent[2]=splitWater?1.f:0.f;
-                const auto reflection=surface?std::nullopt:waterReflection(scene.meshes,camera.worldPosition());if(reflection){constants.reflectionViewProjection=constants.viewProjection*reflection->mirror;constants.reflectionPlane=reflection->plane;constants.reflectionOptions[0]=1;}
+                const auto reflection=surface?std::nullopt:planarReflection(scene.meshes,camera.worldPosition());if(reflection){constants.reflectionViewProjection=constants.viewProjection*reflection->mirror;constants.reflectionPlane=reflection->plane;constants.reflectionOptions[0]=1;}
                 const auto lighting=lightSelection_[resolved.index].prepare(scene.lights,camera,aspect,quality_,shadowResolution_,!surface&&shadowsEnabled_);
                 if(!surface&&resolved.index==resolved_.front().index) reportedLighting_=lighting;
                 const auto count=lighting.lightCount;constants.ambientCount={scene_->ambient.x,scene_->ambient.y,scene_->ambient.z,float(count)};
@@ -646,7 +767,16 @@ public:
                         else draw(frame,scene.meshes[batch.first]);
                     }
                     }
+                    if(layer==UINT(RenderLayer::World)&&!surface&&motionBytes&&!submerged) {
+                        list_->SetGraphicsRootConstantBufferView(0,cameraConstants);
+                        drawScreenMotion(frame,scene,constants.viewProjection,resolved,depthView);
+                        list_->OMSetRenderTargets(1,&targetView,FALSE,&depthView);
+                    }
                     if(layer==UINT(RenderLayer::World))if(const auto water=underwaterView(*scene_,position,camera.visibilityMask())){GpuSpan timing(*this,"Underwater",int(resolved.index),int(layer));drawUnderwater(frame,sceneTarget,targetView,camera,resolved,*water,waterTime_,rect);list_->RSSetViewports(1,&viewport);list_->OMSetRenderTargets(1,&targetView,FALSE,&depthView);}
+                    if(!surface&&hdr_&&layer==UINT(RenderLayer::World)&&camera.lens().focusBlur>0) {
+                        captureWater(frame,sceneTarget,rect,false);
+                        list_->RSSetViewports(1,&viewport);list_->OMSetRenderTargets(1,&targetView,FALSE,&depthView);
+                    }
                 }
                 if(surface){
                     list_->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
@@ -658,21 +788,32 @@ public:
             if(sampleCount_>1){
                 GpuSpan timing(*this,"MSAA resolve");
                 transition(*list_.Get(),msaaColor_.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
-                auto* destination=hdr_?hdrColor_.Get():target;
-                transition(*list_.Get(),destination,hdr_?D3D12_RESOURCE_STATE_RENDER_TARGET:D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_RESOLVE_DEST);
+                auto* destination=hdr_?hdrColor_.Get():display;
+                transition(*list_.Get(),destination,hdr_?D3D12_RESOURCE_STATE_RENDER_TARGET:displayState,D3D12_RESOURCE_STATE_RESOLVE_DEST);
                 list_->ResolveSubresource(destination,0,msaaColor_.Get(),0,colorFormat());
                 transition(*list_.Get(),msaaColor_.Get(),D3D12_RESOURCE_STATE_RESOLVE_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
                 transition(*list_.Get(),destination,D3D12_RESOURCE_STATE_RESOLVE_DEST,hdr_?D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE:D3D12_RESOURCE_STATE_RENDER_TARGET);
             }
             else if(hdr_)transition(*list_.Get(),hdrColor_.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-            else if(waterCapture_){GpuSpan timing(*this,"Scene copy");transition(*list_.Get(),waterScene_.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);transition(*list_.Get(),target,D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_COPY_DEST);list_->CopyResource(target,waterScene_.Get());transition(*list_.Get(),waterScene_.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);transition(*list_.Get(),target,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_RENDER_TARGET);++waterPresentCopies_;}
-            if(hdr_)drawPost(frame,index);
-            {GpuSpan timing(*this,"GUI");gui(frame,guiData);}const bool copying=!capturePath_.empty()&&!captureBuffer_;
-            if(copying){GpuSpan timing(*this,"Framebuffer capture");copyCapture(target);}else transition(*list_.Get(),target,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PRESENT);
+            else if(waterCapture_){GpuSpan timing(*this,"Scene copy");transition(*list_.Get(),waterScene_.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);transition(*list_.Get(),display,displayState,D3D12_RESOURCE_STATE_COPY_DEST);list_->CopyResource(display,waterScene_.Get());transition(*list_.Get(),waterScene_.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);transition(*list_.Get(),display,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_RENDER_TARGET);++waterPresentCopies_;}
+            if(hdr_)drawPost(frame,index,intervalMs);
+            else meterValid_=false;
+            if(aaInput_)drawScreenAa(frame,index);
+            {GpuSpan timing(*this,"GUI");gui(frame,guiData);}
+            const bool copying=!capturePath_.empty()&&!captureBuffer_;
+            auto* clip=prepareClipReadback(target);
+            if(copying||clip) {
+                GpuSpan timing(*this,"Framebuffer capture");
+                transition(*list_.Get(),target,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
+                if(copying)copyCapture(target);
+                if(clip)copyReadback(target,clip->buffer.Get(),clip->layout);
+                transition(*list_.Get(),target,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_PRESENT);
+            } else transition(*list_.Get(),target,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PRESENT);
             endGpuSpan(gpuFrame);resolveGpuTiming();
             checked(list_->Close(),"Close draw list");checkValidation();ID3D12CommandList* commands[]{list_.Get()};
             queue_->ExecuteCommandLists(1,commands);
             frame.fence=++nextFence_;checked(queue_->Signal(fence_.Get(),frame.fence),"Submit frame fence");if(copying)captureFence_=frame.fence;
+            if(clip)clip->fence=frame.fence;
             for(auto* surface:recordedSurfaces_)surface->captured=true;
             surfacePasses_=recordedSurfaces_.size();
             recordedSurfaces_.clear();
@@ -680,13 +821,31 @@ public:
             checked(swapchain_->Present(1,0),"Present swapchain");++presented_;
         }catch(const DesktopDeviceLost&){throw;}catch(const std::exception& e){checked(device_->GetDeviceRemovedReason(),"D3D12 render device");error_=e.what();throw;}
     }
-    void setQuality(const RenderQuality& quality) override {quality.validate();if(quality.compressedTextures!=quality_.compressedTextures){idle();finishCapture();textures_.clear();}quality_=quality;resetGpuTiming();}
+    void setQuality(const RenderQuality& quality) override {
+        quality.validate();
+        if(quality.compressedTextures!=quality_.compressedTextures||
+           textureMipAllocationChanged(quality_.textureMipResidency,quality.textureMipResidency)) {
+            idle();finishCapture();textures_.clear();textureMipRequests_.clear();
+        }
+        quality_=quality;resetGpuTiming();
+    }
     void setWaterTime(double seconds) override {validateWaterTime(seconds);waterTime_=seconds;}
     const RenderCapabilities& capabilities() const override{return capabilities_;}
     void setShadows(bool enabled) override {if(shadowsEnabled_!=enabled)resetGpuTiming();shadowsEnabled_=enabled;}
     void setWaterInteractions(const WaterInteractions& values) override {if(!scene_)throw std::logic_error("Water interactions require an active scene");waterInteractions_=values;}
     DesktopDiagnostics diagnostics() const override {
-        std::ostringstream state,performance;std::uint64_t gpuTextureBytes=(fogGrid_?fogGrid_->GetDesc().Width*fogGrid_->GetDesc().Height*8:0)+(fogLightCache_?fog_light_cache::bytes:0),compressedCount=0;for(const auto& [key,gpu]:textures_){gpuTextureBytes+=gpu.bytes;compressedCount+=gpu.compressed;}
+        std::ostringstream state,performance;
+        std::uint64_t gpuTextureBytes=(fogGrid_?fogGrid_->GetDesc().Width*fogGrid_->GetDesc().Height*8:0)+(fogLightCache_?fog_light_cache::bytes:0),compressedCount=0;
+        std::uint64_t partialMipTextures=0,textureMipResidentBytes=0,textureMipFullBytes=0;
+        for(const auto& [key,gpu]:textures_) {
+            gpuTextureBytes+=gpu.bytes;
+            compressedCount+=gpu.compressed;
+            if(std::get<3>(key)) {
+                partialMipTextures+=gpu.mips.first!=0;
+                textureMipResidentBytes+=gpu.mips.uploadedBytes;
+                textureMipFullBytes+=gpu.bytes;
+            }
+        }
         std::uint64_t surfaceBytes=0;
         for(const auto& [source,target]:surfaceTargets_)
             if(const auto desc=target->source.lock())surfaceBytes+=std::uint64_t(desc->width())*desc->height()*8;
@@ -694,8 +853,13 @@ public:
         state<<"{\"backend\":\"d3d12\",\"desktopBackend\":\"direct-d3d12\",\"state\":\""<<(error_.empty()?"ready":"failed")<<"\",\"generation\":"<<generation_
              <<",\"validation\":"<<(debug_?"true":"false")<<",\"milestone\":8,\"particles\":true,\"ribbons\":true,\"meshParticles\":true,\"softParticles\":true,\"water\":true,\"waterCapture\":"<<(waterCapture_?"true":"false")<<",\"waterTargetWidth\":"<<waterWidth_<<",\"reflectionTargetWidth\":"<<reflectionWidth_<<",\"terrainLayers\":true,\"heightBlend\":true,\"triplanar\":true,\"skinning\":true,\"morphTargets\":true,\"pbr\":true,\"sky\":true,\"fog\":true,\"spotLights\":true,\"spotLightShadows\":true,\"shadows\":"<<(shadowsEnabled_?"true":"false")
              <<",\"instancing\":true,\"compressionBC\":"<<(capabilities_.compressionBC?"true":"false")<<",\"compressedTextures\":"<<(quality_.compressedTextures?"true":"false")<<",\"msaa4x\":"<<(capabilities_.msaa4x?"true":"false")<<",\"msaaSamples\":"<<quality_.msaaSamples<<",\"effectiveMsaaSamples\":"<<sampleCount_
+             <<",\"screenAntiAliasing\":"<<int(aaMode_)<<",\"outputWidth\":"<<aaOutput_.width<<",\"outputHeight\":"<<aaOutput_.height
+             <<",\"temporalMotionRigidDraws\":"<<aaMotionRigidDraws_<<",\"temporalMotionSkinnedDraws\":"<<aaMotionSkinDraws_
              <<",\"hdrPostProcessing\":"<<(capabilities_.hdrPostProcessing?"true":"false")<<",\"hdrMsaa4x\":"<<(hdrMsaa_?"true":"false")
+             <<",\"materialAnisotropy\":"<<quality_.materialAnisotropy()
+             <<",\"textureMipResidency\":"<<(quality_.textureMipResidency.enabled?"true":"false")
              <<",\"postEnabled\":"<<(quality_.post.enabled?"true":"false")<<",\"effectivePost\":"<<(hdr_?"true":"false")
+             <<",\"autoExposure\":"<<(quality_.post.autoExposure?"true":"false")<<",\"exposureHalfLife\":"<<quality_.post.exposureHalfLife
              <<",\"postExposure\":"<<quality_.post.exposure<<",\"postBloom\":"<<quality_.post.bloomStrength<<",\"postThreshold\":"<<quality_.post.bloomThreshold
              <<",\"postSaturation\":"<<quality_.post.saturation<<",\"postContrast\":"<<quality_.post.contrast
              <<",\"postToneMapper\":"<<int(quality_.post.toneMapper)
@@ -711,11 +875,16 @@ public:
                    <<",\"fogLightCacheBuilds\":"<<fogLightCacheBuilds_<<",\"fogLightCacheBytes\":"<<(fogLightCache_?fog_light_cache::bytes:0)
                    <<",\"cloudGridPasses\":"<<cloudGridPasses_<<",\"cloudShadowPasses\":"<<cloudShadowPasses_
                    <<",\"fogLightCacheSlots\":"<<fogLightCacheSlots_
+                   <<",\"partialMipTextures\":"<<partialMipTextures
+                   <<",\"textureMipResidentBytes\":"<<textureMipResidentBytes
+                   <<",\"textureMipFullBytes\":"<<textureMipFullBytes
+                   <<",\"textureMipPromotions\":"<<textureMipPromotions_.count
+                   <<",\"textureMipPromotionBytes\":"<<textureMipPromotions_.bytes
                    <<",\"skinnedDrawCalls\":"<<skinnedDraws_<<",\"morphDrawCalls\":"<<morphDraws_<<",\"skinUploads\":"<<skinUploads_<<",\"morphUploads\":"<<morphUploads_<<",\"skinUploadBytes\":"<<skinUploadBytes_<<",\"morphUploadBytes\":"<<morphUploadBytes_
                    <<",\"particles\":"<<particles_<<",\"meshParticles\":"<<meshParticles_<<",\"particleDrawCalls\":"<<particleDraws_<<",\"trailDrawCalls\":"<<trailDraws_<<",\"trailSegments\":"<<trailSegments_<<",\"particleUploadBytes\":"<<particleUploadBytes_<<",\"trailUploadBytes\":"<<trailUploadBytes_
                     <<",\"windUploadBytes\":"<<windUploadBytes_<<",\"bendUploadBytes\":"<<bendUploadBytes_<<",\"windDraws\":"<<windDraws_<<",\"submittedInstances\":"<<submittedInstances_<<",\"instancedDrawCalls\":"<<instancedDraws_<<",\"maxInstancesPerDraw\":"<<maxInstances_<<",\"objectUploadBytes\":"<<objectUploadBytes_<<",\"textureUploadBytes\":"<<textureUploadBytes_<<",\"gpuTextureBytes\":"<<gpuTextureBytes<<",\"compressedTextureCount\":"<<compressedCount<<",\"fogGridPasses\":"<<fogGridPasses_
                       <<",\"cachedSkinPoses\":"<<skins_.size()<<",\"cachedMorphPoses\":"<<morphs_.size()<<",\"cachedMeshes\":"<<meshes_.size()<<",\"cachedTextures\":"<<textures_.size()<<",\"cachedMaterialPipelines\":"<<meshPipelines_.size()<<"},\"gpu\":"<<gpuMeasurements_.gpuJson(gpuNow(),gpuState())<<",\"gpuProfile\":"<<gpuProfileCached_<<",\"lightingSlots\":"<<reportedLighting_.diagnosticsJson()<<'}';
-        return {initialized_&&scene_&&error_.empty(),presented_,width_,height_,sampleCount_,error_,state.str(),performance.str()};
+        return {initialized_&&scene_&&error_.empty(),presented_,aaOutput_.width,aaOutput_.height,sampleCount_,error_,state.str(),performance.str()};
     }
     void retry() override {throw std::logic_error("Direct D3D12 milestone requires restarting the host after device failure");}
     bool simulateLoss() override {ComPtr<ID3D12Device5> device;if(!initialized_||FAILED(device_.As(&device)))return false;device->RemoveDevice();return true;}
@@ -724,6 +893,19 @@ public:
     void capture(const std::filesystem::path& path) override {if(capturePending())throw std::logic_error("Framebuffer capture already pending");captureError_.clear();capturePath_=path;}
     bool capturePending() const override{return !capturePath_.empty();}
     std::string captureError() const override{return captureError_;}
+    bool requestClipFrame(ClipFrameCallback callback) override {
+        if(!callback||requestedClip_||!scene_||!initialized_||!error_.empty())return false;
+        if(std::ranges::none_of(clipSlots_,[](const auto& slot){return !slot.fence;}))return false;
+        requestedClip_=std::move(callback);
+        return true;
+    }
+    void cancelClipFrames() override {
+        requestedClip_={};
+        for(auto& slot:clipSlots_) {
+            slot.callback={};
+            if(!slot.fence)slot={};
+        }
+    }
 };
 }
 std::unique_ptr<DesktopGraphics> makeD3D12Graphics(SDL_Window& window,GuiSystem& gui,const RenderQuality& quality){return std::make_unique<D3D12Graphics>(window,gui,quality);}

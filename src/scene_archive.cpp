@@ -3,6 +3,7 @@
 #include "engine/prefab_asset.hpp"
 #include "engine/region_stream.hpp"
 #include "engine/scene_archive.hpp"
+#include "engine/cooked_asset.hpp"
 #include "engine/mesh_optimizer.hpp"
 #include "engine/decal.hpp"
 #include "engine/vehicle_component.hpp"
@@ -44,9 +45,12 @@ public:
     explicit ArchiveCodec(const ArchiveLimits& limits):limits(limits) {}
     ArchiveCodec(std::span<const std::byte> input,const ArchiveLimits& limits):reading(true),input(input),limits(limits) {}
     bool reading=false;
+    bool cooked=false;
+    unsigned meshDepth=0;
+    std::shared_ptr<const Material> cookedTerrainMaterial; // Write-side appearance for every level of one patch.
     std::uint32_t collisionDepth=0;
     bool referencesOnly=false; // In-memory duplication transport; never a persisted format.
-    std::uint32_t version=42;
+    std::uint32_t version=47;
     std::uint32_t effectDepth=0,prefabDepth=0;
     std::span<const std::byte> input;
     std::vector<std::byte> output;
@@ -171,6 +175,19 @@ public:
         } else if constexpr(std::is_same_v<T,TerrainAsset>) {
             TerrainData data;io(data);bool eager=true;if(version>=14) io(eager);
             std::optional<TerrainPatch> patch;if(version>=15) io(patch);
+            if(cooked) {
+                require(eager&&patch.has_value(),"Expected one prepared cooked terrain patch");
+                std::shared_ptr<const Mesh> mesh;io(mesh);
+                require(bool(mesh),"Missing cooked terrain mesh");
+                if(!data.holes.empty()) {
+                    // The cut-topology validator keeps an ordered coordinate
+                    // index for one LOD at a time. Charge conservative scratch.
+                    std::size_t vertices=0;
+                    for(const auto& lod:mesh->lods) vertices=std::max(vertices,lod.mesh->vertices.size());
+                    allocation(vertices*128);
+                }
+                return TerrainAsset::createPatch(std::move(data),*patch,true,std::move(mesh));
+            }
             if(eager) allocation(data.derivedBytes());
             return patch ? TerrainAsset::createPatch(std::move(data),*patch,eager) : TerrainAsset::create(std::move(data),eager);
         } else if constexpr(std::is_same_v<T,CollisionShape>) {
@@ -206,7 +223,15 @@ public:
         } else if constexpr(std::is_same_v<T,RouteAsset>) {
             auto data=value.data();fields(data.spline,data.profile,data.spacing,data.textureMeters,data.collision,data.maxRings);
         } else if constexpr(std::is_same_v<T,TerrainAsset>) {
-            io(const_cast<TerrainData&>(value.data()));if(version>=14) {bool eager=value.eager();io(eager);}if(version>=15) {auto patch=value.patch();io(patch);}
+            io(const_cast<TerrainData&>(value.data()));if(version>=14) {bool eager=cooked||value.eager();io(eager);}if(version>=15) {auto patch=value.patch();io(patch);}
+            if(cooked) {
+                require(value.patch().has_value(),"Cook terrain as individual patches");
+                // An appearance edit retains the original chunk geometry. The
+                // cooked draw must reference the updated source material at every level.
+                cookedTerrainMaterial=value.data().material;
+                auto mesh=value.buildChunk(0);io(mesh);
+                cookedTerrainMaterial.reset();
+            }
         } else if constexpr(std::is_same_v<T,CollisionShape>) {
             auto type=value.type();auto dimensions=value.halfExtents();io(type);io(dimensions);
             io(const_cast<std::vector<Vec3>&>(value.vertices()));io(const_cast<std::vector<std::uint32_t>&>(value.indices()));
@@ -235,7 +260,8 @@ public:
     void io(SkeletonJoint& v) { fields(v.name,v.parent,v.bindPose); }
     void io(SkinBinding& v) { fields(v.joint,v.inverseBind); }
     void io(AnimationMarker& v) { fields(v.time,v.name,v.payload); }
-    void io(AnimationClip& v) { fields(v.name,v.duration,v.frameCount,v.frames);if(version>=3) io(v.markers); }
+    void io(MorphAnimationChannel& v) { fields(v.interpolation,v.targets,v.times,v.values); }
+    void io(AnimationClip& v) { fields(v.name,v.duration,v.frameCount,v.frames);if(version>=3) io(v.markers);if(version>=45) io(v.morphs); }
     void io(AnimationParameterValue& v) {
         bool number=std::holds_alternative<double>(v);io(number);
         if(number) { double value=reading ? 0 : std::get<double>(v);io(value);if(reading) v=value; }
@@ -273,13 +299,46 @@ public:
     void io(Texture& v) {
         fields(v.name,v.width,v.height,v.wrapU,v.wrapV,v.pixels);
         require(v.width&&v.height&&v.width<=4096&&v.height<=4096&&v.pixels.size()==std::uint64_t(v.width)*v.height*4,"Invalid archive texture dimensions");
-        require(v.wrapU<=TextureWrap::Clamp&&v.wrapV<=TextureWrap::Clamp,"Invalid archive texture wrap");
+        require(v.wrapU>=TextureWrap::Repeat&&v.wrapU<=TextureWrap::Clamp&&v.wrapV>=TextureWrap::Repeat&&v.wrapV<=TextureWrap::Clamp,"Invalid archive texture wrap");
+        if(!cooked) return;
+        for(const auto semantic:{TextureSemantic::Color,TextureSemantic::Data,TextureSemantic::Normal}) {
+            // The base dimensions determine the complete wire layout. No file
+            // count or per-level sizes can cause an oversized allocation.
+            auto& tail=v.cookedMipTails[static_cast<std::size_t>(semantic)];
+            std::vector<TextureMip> produced;
+            if(!reading) produced=v.mipChain(semantic);
+            auto w=v.width,h=v.height;
+            for(std::size_t level=1;w>1||h>1;++level) {
+                w=std::max(w/2,1u);h=std::max(h/2,1u);
+                auto size=std::size_t(w)*h*4;
+                if(reading) {
+                    require(size<=input.size()-offset,"Truncated cooked texture mip");
+                    allocation(sizeof(TextureMip)+size);
+                    tail.push_back({w,h,std::vector<std::uint8_t>(size)});
+                    bytes(tail.back().pixels.data(),size);
+                } else bytes(produced[level].pixels.data(),size);
+            }
+        }
+        boundedSource(v.compressed,9,"Too many cooked compressed texture variants");
+        std::array<bool,9> seen{};
+        for(const auto& variant:v.compressed) {
+            variant.validate(v.width,v.height);
+            const auto key=static_cast<unsigned>(variant.format)*3+static_cast<unsigned>(variant.semantic);
+            require(!seen[key],"Duplicate cooked compressed texture variant");
+            seen[key]=true;
+        }
+    }
+    void io(TextureMip& v) {fields(v.width,v.height,v.pixels);}
+    void io(CompressedTexture& v) {
+        fields(v.format,v.semantic);
+        boundedSource(v.levels,13,"Too many cooked compressed mip levels");
     }
     void io(WaterSettings& v) {
         fields(v.amplitude,v.wavelength,v.speed,v.steepness,v.direction,v.rippleScale,v.rippleStrength,v.reflectionStrength,v.horizon,v.zenith);
         if(version>=8) fields(v.refractionStrength,v.refractionDistortion,v.foamStrength,v.foamWidth,v.absorption,v.foamScale,v.foamColor);if(version>=9) fields(v.planarReflectionStrength);
         if(version>=11) fields(v.underwaterStrength,v.underwaterFogDensity,v.underwaterMaxDistance,v.underwaterColor);
         if(version>=13) fields(v.causticsStrength,v.causticsScale,v.causticsSpeed,v.causticsDepth);
+        if(version>=42) fields(v.spectralSurface,v.spectralFoamStrength);
         v.validate();
     }
     void io(MaterialAdvanced& v) {
@@ -287,22 +346,35 @@ public:
             v.subsurface,v.sheen,v.attenuationColor,v.sheenRoughness,v.subsurfaceColor,v.anisotropy,
             v.sheenColor,v.anisotropyRotation,v.specular,v.uvSpeed,v.windAmplitude,v.windDirection,
             v.windFrequency,v.windSpeed,v.clearcoatNormalScale,v.surfaceTexture,v.coatNormalTexture,v.colorTexture,v.anisotropyTexture);
+        if(version>=44)io(v.parallaxDepth);
         v.validate();
     }
     void io(Material& v) {
         fields(v.name,v.baseColor,v.baseColorTexture,v.texturePath,v.opacity,v.roughness,v.metallic,v.normalScale,v.occlusionStrength,v.emissive,
             v.metallicRoughnessTexture,v.normalTexture,v.occlusionTexture,v.emissiveTexture,v.alphaMode,v.alphaCutoff,v.doubleSided,v.shader,v.uvScale,v.uvOffset);
         if(version>=7) io(v.water);else require(v.shader<=MaterialShader::Unlit,"Invalid legacy material shader");
-        if(version>=12) io(v.layers);if(version>=40)io(v.advanced);v.validate();
+        if(version<43)require(v.shader<=MaterialShader::Water,"Hair material requires archive 43");
+        if(version>=12) io(v.layers);if(version>=40)io(v.advanced);
+        if(version>=44)io(v.planarReflectionStrength);
+        v.validate();
     }
     void io(MaterialInstance& v) {
         fields(v.material,v.tint,v.opacity,v.uvScale,v.uvOffset,v.roughness,v.metallic,v.normalScale,v.occlusionStrength,v.alphaCutoff,v.emissive,
             v.alphaMode,v.doubleSided,v.shader,v.baseColorTexture,v.metallicRoughnessTexture,v.normalTexture,v.occlusionTexture,v.emissiveTexture);
         if(version>=7) io(v.water);else require(!v.shader||*v.shader<=MaterialShader::Unlit,"Invalid legacy material override");
-        if(version>=12) io(v.layers);if(version>=40)io(v.advanced);v.resolve().validate();
+        if(version<43)require(!v.shader||*v.shader<=MaterialShader::Water,"Hair override requires archive 43");
+        if(version>=12) io(v.layers);if(version>=40)io(v.advanced);
+        if(version>=44)io(v.planarReflectionStrength);
+        v.resolve().validate();
     }
     void io(Mesh& v) {
-        fields(v.vertices,v.morphTargets,v.skin,v.skeleton,v.indices,v.materials,v.parts,v.warnings);
+        if(cooked) require(++meshDepth<=2,"Nested cooked mesh LOD");
+        fields(v.vertices,v.morphTargets,v.skin,v.skeleton,v.indices);
+        if(cookedTerrainMaterial) {
+            std::vector<std::shared_ptr<const Material>> materials{cookedTerrainMaterial};
+            io(materials);
+        } else io(v.materials);
+        fields(v.parts,v.warnings);
         if(version>=36)io(v.lodRecipe);
         require(v.indices.size()%3==0,"Invalid archive triangle count");
         for(auto index:v.indices) require(index<v.vertices.size(),"Archive mesh index out of range");
@@ -320,7 +392,20 @@ public:
         }
         v.validateMorphTargets();
         MeshOptimizer::validateLodRecipe(v);
-        if(reading&&v.lodRecipe){
+        if(cooked) {
+            require(!v.clusterLod&&!v.clusterStream,"Use the clustered page cooker for clustered geometry");
+            std::uint32_t count=static_cast<std::uint32_t>(v.lods.size());
+            io(count);
+            require(count<=16&&(!count||meshDepth==1),"Invalid cooked mesh LOD count");
+            if(reading) {allocation(sizeof(MeshLod)*count);v.lods.resize(count);}
+            float previous=std::numeric_limits<float>::infinity();
+            for(auto& lod:v.lods) {
+                fields(lod.maxPixels,lod.mesh);
+                require(lod.maxPixels>0&&lod.maxPixels<previous&&lod.mesh&&lod.mesh.get()!=&v&&lod.mesh->lods.empty(),"Invalid cooked mesh LOD");
+                previous=lod.maxPixels;
+            }
+            --meshDepth;
+        } else if(reading&&v.lodRecipe){
             // Charge derived caches and conservative temporary/work allowance to
             // the aggregate decode budget before starting bounded CPU generation.
             allocation(v.vertices.size()*512+v.indices.size()*64+v.parts.size()*v.vertices.size()*16);
@@ -398,7 +483,7 @@ public:
             v.dayNight.hour,v.dayNight.daySeconds,v.dayNight.azimuth,v.dayNight.sunIntensity,v.dayNight.moonIntensity);
         if(version>=41)fields(v.clouds.volumetric,v.clouds.baseHeight,v.clouds.thickness,v.clouds.extinction,
                              v.clouds.maxDistance,v.clouds.detail,v.clouds.anisotropy);
-        if(version>=42)io(v.clouds.billowing);
+        if(version==47)io(v.clouds.billowing);
         v.validate();
     }
 
@@ -501,6 +586,7 @@ public:
     void index(std::size_t& value) {
         std::uint64_t encoded=value;io(encoded);require(encoded<=std::numeric_limits<std::size_t>::max(),"Archive index overflow");if(reading) value=static_cast<std::size_t>(encoded);
     }
+    void io(AnimationComponent::DrivenMorph& v) { index(v.index);fields(v.original,v.fadeStart); }
     void animationState(AnimationComponent& v) {
         fields(v.asset_,v.pose_,v.second_,v.fadeFrom_,v.state_,v.b_,v.time_,v.speed_,v.fadeTime_,v.fadeDuration_,v.weight_,v.loop_);
         index(v.a_);
@@ -535,6 +621,19 @@ public:
         }
         if(v.rootAsset_) require(v.rootAsset_==v.target_.skeleton()&&v.rootJoint_<v.rootAsset_->joints.size()&&v.stripped_.size()==v.rootAsset_->joints.size(),"Invalid archived root motion settings");
         require(v.state_<=AnimationState::Paused&&v.time_>=0&&v.speed_>0&&v.fadeTime_>=0&&v.fadeDuration_>=0&&v.weight_>=0&&v.weight_<=1&&v.b_>=-1,"Invalid saved animation state");
+        if(version>=45) {
+            io(v.drivenMorphs_);
+            if(!v.drivenMorphs_.empty()) {
+                const auto* body=dynamic_cast<const MeshComponent*>(v.target_.parent());
+                require(v.state_!=AnimationState::Stopped && body && body->mesh && body->mesh->skeleton==v.asset_,
+                        "Invalid archived morph playback target");
+                std::unordered_set<std::size_t> indices;
+                for(const auto& driven:v.drivenMorphs_)
+                    require(driven.index<body->mesh->morphTargets.size()&&indices.insert(driven.index).second,
+                            "Invalid archived morph playback channel");
+                if(reading) v.drivenMesh_=body->mesh;
+            }
+        }
         if(v.state_!=AnimationState::Stopped) {
             require(v.asset_&&v.asset_==v.target_.skeleton()&&v.a_<v.asset_->clips.size()&&(v.b_<0||std::size_t(v.b_)<v.asset_->clips.size()),"Invalid saved animation clip");
             require(v.pose_.size()==v.asset_->joints.size()&&v.second_.size()==v.pose_.size()&&(v.fadeDuration_==0||v.fadeFrom_.size()==v.pose_.size()),"Invalid animation pose size");
@@ -724,6 +823,15 @@ public:
                 require(projection<=ProjectionMode::Orthographic,"Invalid camera projection");
                 if(reading) { if(projection==ProjectionMode::Perspective) v.setPerspective(v.fieldOfView,v.nearPlane,v.farPlane);else v.setOrthographic(height,v.nearPlane,v.farPlane);v.setViewport(viewport);v.setVisibilityMask(mask); }
                 if(version>=26){auto follow=v.follow();fields(follow.enabled,follow.presentationPose,follow.localOffset,follow.collision,follow.target,follow.focusOffset,follow.offset,follow.lookAheadSeconds,follow.maxLookAhead,follow.positionHalfLife,follow.rotationHalfLife,follow.collisionRadius,follow.clearance,follow.layers);follow.validate();if(reading)v.setFollow(std::move(follow));}
+                if(version>=44) {
+                    auto lens=v.lens();
+                    fields(lens.vignette,lens.filmGrain,lens.chromaticAberration,lens.scanlines,lens.focusDistance,lens.focusBlur,lens.diffusion);
+                    auto count=static_cast<std::uint32_t>(lens.program.size());io(count);
+                    require(count<=CameraLens::maxInstructions,"Lens program exceeds the instruction limit");
+                    if(reading)lens.program.resize(count);
+                    for(auto& instruction:lens.program)fields(instruction.op,instruction.destination,instruction.left,instruction.right,instruction.value);
+                    if(reading)v.setLens(std::move(lens));
+                }
                 v.projection(1);break;
             }
             case Kind::Light: {
@@ -853,18 +961,57 @@ public:
 
 namespace {
 constexpr std::array<std::byte,8> magic={std::byte{'W'},std::byte{'E'},std::byte{'S'},std::byte{'C'},std::byte{'E'},std::byte{'N'},std::byte{'E'},std::byte{0}};
-std::vector<std::byte> envelope(std::vector<std::byte> payload,const ArchiveLimits& limits) {
-    ArchiveCodec header(limits);auto signature=magic;header.bytes(signature.data(),signature.size());
-    std::uint32_t version=42,crc=checksum(payload);std::uint64_t size=payload.size();header.fields(version,size,crc);header.bytes(payload.data(),payload.size());return std::move(header.output);
+constexpr std::array<std::byte,8> cookedMagic={std::byte{'W'},std::byte{'E'},std::byte{'C'},std::byte{'O'},std::byte{'O'},std::byte{'K'},std::byte{'0'},std::byte{'1'}};
+std::vector<std::byte> envelope(std::vector<std::byte> payload,const ArchiveLimits& limits,std::array<std::byte,8> signature=magic,std::uint32_t version=47) {
+    ArchiveCodec header(limits);header.bytes(signature.data(),signature.size());
+    std::uint32_t crc=checksum(payload);std::uint64_t size=payload.size();header.fields(version,size,crc);header.bytes(payload.data(),payload.size());return std::move(header.output);
 }
-std::span<const std::byte> open(std::span<const std::byte> bytes,const ArchiveLimits& limits,std::uint32_t& version) {
+std::span<const std::byte> open(std::span<const std::byte> bytes,const ArchiveLimits& limits,std::uint32_t& version,const std::array<std::byte,8>& expected=magic) {
     require(bytes.size()<=limits.maxBytes,"Archive size limit exceeded");ArchiveCodec header(bytes,limits);
-    std::array<std::byte,8> signature{};header.bytes(signature.data(),signature.size());require(signature==magic,"This is not a WebEngine archive");
+    std::array<std::byte,8> signature{};header.bytes(signature.data(),signature.size());require(signature==expected,"Unexpected WebEngine archive signature");
     std::uint32_t crc=0;std::uint64_t size=0;header.fields(version,size,crc);
-    require(version>=1&&version<=42,"Unsupported WebEngine archive version");require(size==bytes.size()-header.offset,"Truncated archive or trailing data");
+    require(version>=1&&version<=47,"Unsupported WebEngine archive version");require(size==bytes.size()-header.offset,"Truncated archive or trailing data");
     const auto payload=bytes.subspan(header.offset);require(checksum(payload)==crc,"Archive checksum mismatch");return payload;
 }
+
+// Cooked streams reuse the validated scene fields and shared-resource table.
+// Their distinct signature selects explicit derived records and prevents an
+// authoring archive reader from interpreting them as regeneration recipes.
+enum class CookedType : std::uint32_t { Mesh=1,Texture=2,Terrain=3 };
+template<class T>
+std::vector<std::byte> saveCooked(const T& value,CookedType kind) {
+    ArchiveLimits limits;
+    ArchiveCodec codec(limits);
+    codec.version=45;
+    codec.cooked=true;
+    codec.io(kind);
+    codec.writeResource(value);
+    return envelope(std::move(codec.output),limits,cookedMagic,45);
 }
+template<class T>
+std::shared_ptr<const T> loadCooked(std::span<const std::byte> bytes,CookedType expected,std::size_t maxAllocatedBytes) {
+    ArchiveLimits limits;
+    limits.maxAllocatedBytes=std::min(limits.maxAllocatedBytes,maxAllocatedBytes);
+    std::uint32_t version=0;
+    ArchiveCodec codec(open(bytes,limits,version,cookedMagic),limits);
+    require(version>=44&&version<=45,"Unsupported cooked asset field version");
+    codec.version=version;
+    codec.cooked=true;
+    CookedType kind{};
+    codec.io(kind);
+    require(kind==expected,"Unexpected cooked asset type");
+    codec.allocation(sizeof(T));
+    auto value=codec.readResource<T>();
+    require(codec.offset==codec.input.size(),"Unexpected cooked asset payload data");
+    return value;
+}
+}
+std::vector<std::byte> saveCookedMesh(const Mesh& value) {return saveCooked(value,CookedType::Mesh);}
+std::vector<std::byte> saveCookedTexture(const Texture& value) {return saveCooked(value,CookedType::Texture);}
+std::vector<std::byte> saveCookedTerrain(const TerrainAsset& value) {return saveCooked(value,CookedType::Terrain);}
+std::shared_ptr<const Mesh> loadCookedMesh(std::span<const std::byte> bytes,std::size_t budget) {return loadCooked<Mesh>(bytes,CookedType::Mesh,budget);}
+std::shared_ptr<const Texture> loadCookedTexture(std::span<const std::byte> bytes,std::size_t budget) {return loadCooked<Texture>(bytes,CookedType::Texture,budget);}
+std::shared_ptr<const TerrainAsset> loadCookedTerrain(std::span<const std::byte> bytes,std::size_t budget) {return loadCooked<TerrainAsset>(bytes,CookedType::Terrain,budget);}
 std::vector<std::byte> SceneArchive::save(const Scene& scene,std::span<const RenderView> views,const AssetLibrary& assets,std::span<const std::byte> data,const ArchiveLimits& limits,const ComponentCodecs& codecs) {
     ProfileScope profile(ProfileCategory::Loading,"Scene archive save");
     ArchiveCodec codec(limits);codec.custom=codecs.entries();

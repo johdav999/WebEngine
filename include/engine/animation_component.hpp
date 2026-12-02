@@ -3,6 +3,8 @@
 #include "engine/animation_controller.hpp"
 
 namespace engine {
+class MeshComponent;
+struct Mesh;
 enum class AnimationState { Stopped,Playing,Paused };
 struct AnimationEvent {
     std::size_t clip=0,marker=0;
@@ -14,6 +16,8 @@ struct AnimationOutput {
     RootMotionDelta rootMotion;
     std::vector<AnimationEvent> events;
 };
+// Transient local additive pose contribution, composed after body layers and before IK.
+struct AnimationPoseContribution { std::size_t joint=0;JointPose delta;float weight=1; };
 class AnimationComponent : public Component {
 public:
     AnimationComponent(std::string name,SkeletonComponent& target);
@@ -38,11 +42,21 @@ public:
     void restartLayer(std::string_view name); // Reset only this overlay's clock.
     double layerTime(std::string_view name) const;
     void setIkTarget(std::string_view name,const IkTarget&);
+    void setPoseContributions(std::span<const AnimationPoseContribution>);
+    void clearPoseContributions();
     void setIkTargets(std::span<const IkTarget>); // Atomic; also evaluates while paused.
     std::span<const IkTarget> ikTargets() const { return ikTargets_; }
     const IkResult& ikResult() const { return ikResult_; }
     // Borrowed until the next pose/control update; empty without controller IK.
     std::span<const JointPose> poseBeforeIk() const { return ikTargets_.empty()?std::span<const JointPose>{}:composed_; }
+    // Last local pose produced by playback, including its blend, layers and IK.
+    // Borrowed until the next playback change; suitable as input for a final contact pass.
+    std::span<const JointPose> evaluatedPose() const {
+        if(!asset_ || asset_!=target_.skeleton()) return {};
+        if(controller_&&!controller_->ik.empty()) return ikPose_;
+        if((controller_&&!controller_->layers.empty())||!contributions_.empty()) return composed_;
+        return rootAsset_==asset_?stripped_:pose_;
+    }
     // Owned copies; no callbacks or borrowed scene pointers. Controls/seek clear events.
     std::span<const AnimationEvent> events() const { return events_; }
     std::vector<AnimationEvent> consumeEvents();
@@ -93,10 +107,21 @@ private:
     std::vector<JointPose> ikPose_;
     std::vector<IkTarget> ikTargets_;
     IkResult ikResult_;
+    std::shared_ptr<const Skeleton> contributionAsset_;
+    std::vector<AnimationPoseContribution> contributions_;
+    void applyContributions(std::vector<JointPose>&) const;
     struct Source { std::size_t clip=0;float weight=1;double rate=1; };
     struct Sources { std::array<Source,64> values{};std::size_t count=0; };
     Sources motionSources(const AnimationControllerState&) const;
     Sources baseSources() const;
+    // A clip acquires only its authored targets. Other facial writers retain
+    // their channels; release restores the weights captured on acquisition.
+    struct DrivenMorph { std::size_t index;float original,fadeStart; };
+    std::vector<DrivenMorph> drivenMorphs_;
+    std::weak_ptr<const Mesh> drivenMesh_;
+    void captureMorphFade();
+    void evaluateMorphs();
+    void releaseMorphs();
     double playbackDuration() const;
     JointPose sampleSources(const Sources&,double time,bool loop,std::size_t joint) const;
     void applyLayers();

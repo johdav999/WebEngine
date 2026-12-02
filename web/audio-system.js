@@ -1,7 +1,7 @@
 'use strict';
 // Platform adapter for engine::AudioSystem. One device owns one context and its nodes.
 class EngineAudioDevice {
-  context=null; output=null; voices=new Map(); sounds=new Map(); error=''; disposed=false;
+  context=null; output=null; voices=new Map(); completed=new Map(); sounds=new Map(); error=''; disposed=false;
   suspended=false; activated=false; activationRevision=0; pose={position:[0,0,0],forward:[0,0,-1],up:[0,1,0]};
   room={wet:0,decaySeconds:1.5,preDelaySeconds:.02};roomInput=null;roomGraph=null;outputMuted=false;
   get active() { return !this.disposed && !this.suspended && this.activated && this.context?.state==='running'; }
@@ -33,9 +33,10 @@ class EngineAudioDevice {
           this.activated=!this.suspended&&context.state==='running';
           this.error=context.state==='running'?'':'Audio activation needs another gesture.';
           if(this.activated) for(const [id,voice] of this.voices) {
-            if(voice.media) this.playMedia(id,voice);
+            if(voice.queue) voice.started=true;
+            else if(voice.media) this.playMedia(id,voice);
             else if(!voice.started) {
-              try { voice.source.start(0,voice.options.offset);voice.started=true; }
+              try { voice.source.start(0,voice.options.offset);voice.clock=this.context.currentTime;voice.started=true; }
               catch(error) { this.release(id,false);this.error=error.message; }
             }
           }
@@ -65,8 +66,8 @@ class EngineAudioDevice {
     } else { l.setPosition(...pose.position);l.setOrientation(...pose.forward,...pose.up); }
   }
   start(id,soundId,rate,channels,pcm,options,gain) {
-    if(this.disposed||this.voices.has(id)) return false;
-    const playbackRate=options.playbackRate??1;
+    if(this.disposed||this.voices.has(id)||this.voices.size>=256) return false;
+    const playbackRate=options.playbackRate??1;options={...options,playbackRate};
     if(!Number.isFinite(playbackRate)||playbackRate<0.125||playbackRate>8) return false;
     let source,gainNode,panner,asset,voice;
     try {
@@ -88,11 +89,11 @@ class EngineAudioDevice {
         source.connect(panner);panner.connect(gainNode);
       } else source.connect(gainNode);
       gainNode.connect(this.output);
-      voice={source,gainNode,panner,soundId,options,started:false};
+      voice={source,gainNode,panner,soundId,options,started:false,clock:context.currentTime,sourceTime:options.offset,duration:asset.buffer.duration};
       this.prepareEnvironment(voice);
-      source.onended=()=>{ if(this.voices.get(id)===voice) this.release(id,false); };
+      source.onended=()=>{ if(this.voices.get(id)===voice) this.complete(id); };
       // Suspended contexts keep voices pending; only activation advances device time.
-      if(this.active) { source.start(0,options.offset);voice.started=true; }
+      if(this.active) { source.start(0,options.offset);voice.clock=context.currentTime;voice.started=true; }
       this.sounds.set(soundId,asset);++asset.refs;this.voices.set(id,voice);
       if(panner) this.position(id,options.position);
       this.error='';return true;
@@ -101,6 +102,65 @@ class EngineAudioDevice {
       if(source) { source.onended=null;try { source.stop(); } catch {}source.disconnect(); }
       voice?.filter?.disconnect();voice?.send?.disconnect();panner?.disconnect();gainNode?.disconnect();this.error=error.message;return false;
     }
+  }
+  // Incoming PCM uses a fixed ring. The source cursor advances only for supplied
+  // frames. ScriptProcessor is a compatibility path; host stalls can cause gaps.
+  startPcmQueue(id,format,options,gain) {
+    if(this.disposed||this.voices.has(id)||this.voices.size>=256||options.loop||options.offset!==0)return false;
+    const {sampleRate,channels,maxBufferedFrames}=format;
+    if(!Number.isInteger(sampleRate)||sampleRate<8000||sampleRate>192000||![1,2].includes(channels)||
+      !Number.isInteger(maxBufferedFrames)||maxBufferedFrames<2||maxBufferedFrames>sampleRate*30||maxBufferedFrames*channels>4*1024*1024)return false;
+    let source,gainNode,panner,voice;
+    try {
+      const context=this.getContext(),queue={...format,data:new Float32Array(maxBufferedFrames*channels),accepted:0,cursor:0,finished:false};
+      source=context.createScriptProcessor(1024,0,channels);gainNode=context.createGain();gainNode.gain.value=gain;
+      if(options.spatial){panner=context.createPanner();panner.panningModel='HRTF';panner.distanceModel='inverse';panner.refDistance=options.referenceDistance;panner.maxDistance=options.maxDistance;panner.rolloffFactor=options.rolloff;source.connect(panner);panner.connect(gainNode);}else source.connect(gainNode);
+      gainNode.connect(this.output);voice={source,gainNode,panner,options,queue,started:this.active};this.prepareEnvironment(voice);
+      source.onaudioprocess=event=>{
+        const outputs=Array.from({length:channels},(_,c)=>event.outputBuffer.getChannelData(c));for(const data of outputs)data.fill(0);
+        if(!this.active||this.voices.get(id)!==voice)return;
+        if(queue.endTime!==undefined){if(context.currentTime>=queue.endTime)this.complete(id);return;}
+        const step=sampleRate/context.sampleRate*voice.options.playbackRate;
+        if(queue.cursor<queue.accepted)queue.lastOutputEnd=(event.playbackTime||context.currentTime)+outputs[0].length/context.sampleRate;
+        for(let f=0;f<outputs[0].length&&queue.cursor<queue.accepted;++f){
+          const a=Math.floor(queue.cursor),b=Math.min(a+1,queue.accepted-1),t=queue.cursor-a;
+          for(let c=0;c<channels;++c)outputs[c][f]=queue.data[(a%maxBufferedFrames)*channels+c]*(1-t)+queue.data[(b%maxBufferedFrames)*channels+c]*t;
+          queue.cursor=Math.min(queue.accepted,queue.cursor+step);
+        }
+        if(queue.finished&&queue.cursor===queue.accepted)queue.endTime=(event.playbackTime||context.currentTime)+outputs[0].length/context.sampleRate;
+      };
+      this.voices.set(id,voice);if(panner)this.position(id,options.position);return true;
+    }catch(error){source?.disconnect();gainNode?.disconnect();panner?.disconnect();voice?.filter?.disconnect();voice?.send?.disconnect();this.error=error.message;return false;}
+  }
+  appendPcm(id,firstFrame,pcm) {
+    const q=this.voices.get(id)?.queue;
+    if(!q||q.finished||!Number.isSafeInteger(firstFrame)||firstFrame!==q.accepted||!pcm.length||pcm.length%q.channels)return false;
+    const frames=pcm.length/q.channels;
+    if(!Number.isSafeInteger(firstFrame+frames))return false;
+    if(frames>q.maxBufferedFrames||frames+Math.ceil(q.accepted-q.cursor)>q.maxBufferedFrames)return false;
+    for(const v of pcm)if(!Number.isFinite(v)||v<-1||v>1)return false;
+    for(let f=0;f<frames;++f)for(let c=0;c<q.channels;++c)q.data[((q.accepted+f)%q.maxBufferedFrames)*q.channels+c]=pcm[f*q.channels+c];
+    q.accepted+=frames;return true;
+  }
+  finishPcm(id) {
+    const q=this.voices.get(id)?.queue;if(!q||q.finished)return false;q.finished=true;
+    if(q.cursor===q.accepted&&q.endTime===undefined){q.endTime=Math.max(this.context.currentTime,q.lastOutputEnd||0);if(this.context.currentTime>=q.endTime)this.complete(id);}return true;
+  }
+  playbackSnapshot(id) {
+    const v=this.voices.get(id);if(!v)return this.completed.get(id)||{state:0,sourceSeconds:0,bufferedSeconds:0};
+    let sourceSeconds=0,bufferedSeconds=0,buffering=false,finished=false;
+    if(v.queue){sourceSeconds=v.queue.cursor/v.queue.sampleRate;bufferedSeconds=(v.queue.accepted-v.queue.cursor)/v.queue.sampleRate;buffering=bufferedSeconds===0;finished=buffering&&v.queue.finished&&v.queue.endTime!==undefined&&this.context.currentTime>=v.queue.endTime;}
+    else if(v.media){sourceSeconds=v.media.readyState?v.media.currentTime:v.options.offset;buffering=v.media.readyState<3;finished=v.media.ended;
+      for(let i=0;i<v.media.buffered.length;++i)if(v.media.buffered.start(i)<=sourceSeconds&&v.media.buffered.end(i)>=sourceSeconds){bufferedSeconds=v.media.buffered.end(i)-sourceSeconds;break;}}
+    else {sourceSeconds=v.sourceTime+(v.started?Math.max(0,this.context.currentTime-v.clock)*v.options.playbackRate:0);
+      if(v.options.loop)sourceSeconds%=v.duration;else {sourceSeconds=Math.min(sourceSeconds,v.duration);finished=sourceSeconds>=v.duration;}bufferedSeconds=Math.max(0,v.duration-sourceSeconds);}
+    return {state:finished?5:this.suspended?3:!this.active||!v.started?1:buffering?4:2,sourceSeconds,bufferedSeconds};
+  }
+  complete(id) {
+    const v=this.voices.get(id);if(!v)return;
+    const snapshot=this.playbackSnapshot(id);snapshot.state=5;if(!v.media&&!v.queue)snapshot.sourceSeconds=v.duration;
+    snapshot.bufferedSeconds=0;this.completed.set(id,snapshot);while(this.completed.size>256)this.completed.delete(this.completed.keys().next().value);
+    this.release(id,false);
   }
   prepareEnvironment(voice) {
     // Insert the filter before the panner; dry/send gains share the composed bus gain.
@@ -161,7 +221,7 @@ class EngineAudioDevice {
     });
   }
   startStream(id,uri,options,gain){
-    if(this.disposed||this.voices.has(id)||[...this.voices.values()].filter(v=>v.media).length>=8)return false;
+    if(this.disposed||this.voices.has(id)||this.voices.size>=256||[...this.voices.values()].filter(v=>v.media).length>=8)return false;
     let media,source,gainNode,panner,voice;
     try{
       const url=new URL(uri,document.baseURI);if(!['http:','https:','blob:'].includes(url.protocol))throw new Error('Unsupported audio stream URL.');
@@ -169,7 +229,7 @@ class EngineAudioDevice {
       source=context.createMediaElementSource(media);gainNode=context.createGain();gainNode.gain.value=gain;
       if(options.spatial){panner=context.createPanner();panner.panningModel='HRTF';panner.distanceModel='inverse';panner.refDistance=options.referenceDistance;panner.maxDistance=options.maxDistance;panner.rolloffFactor=options.rolloff;source.connect(panner);panner.connect(gainNode);}else source.connect(gainNode);
       gainNode.connect(this.output);voice={source,gainNode,panner,media,options,started:false,starting:false};this.prepareEnvironment(voice);
-      media.onended=()=>{if(this.voices.get(id)===voice)this.release(id,false);};
+      media.onended=()=>{if(this.voices.get(id)===voice)this.complete(id);};
       media.onerror=()=>{if(this.voices.get(id)===voice){this.error='Audio stream failed: '+(media.error?.message||'unsupported or unavailable media');this.release(id,true);}};
       media.onloadedmetadata=()=>{if(this.voices.get(id)!==voice)return;let offset=voice.options.offset;if(options.loop&&Number.isFinite(media.duration)&&media.duration>0)offset%=media.duration;if(offset>0&&!this.seekStream(id,offset)){this.error='Audio stream offset is outside the track.';this.release(id,true);}};
       this.voices.set(id,voice);if(panner)this.position(id,options.position);media.src=url.href;if(this.active)this.playMedia(id,voice);this.error='';return true;
@@ -184,19 +244,23 @@ class EngineAudioDevice {
   streamPosition(id){return this.voices.get(id)?.media?.currentTime??-1;}
   release(id,stop) {
     const v=this.voices.get(id);if(!v) return;
-    this.voices.delete(id);v.source.onended=null;
+    this.voices.delete(id);v.source.onended=null;v.source.onaudioprocess=null;
     if(v.media){v.media.onended=v.media.onerror=v.media.onloadedmetadata=null;v.media.pause();v.media.removeAttribute('src');v.media.load();}
     else if(stop) { try { v.source.stop(); } catch {} }
     v.source.disconnect();v.filter?.disconnect();v.send?.disconnect();v.panner?.disconnect();v.gainNode.disconnect();
     const asset=this.sounds.get(v.soundId);
     if(asset&&--asset.refs===0) this.sounds.delete(v.soundId);
   }
-  stop(id) { this.release(id,true); }
+  stop(id) { this.completed.delete(id);this.release(id,true); }
   gain(id,value) { const v=this.voices.get(id);if(v) v.gainNode.gain.setValueAtTime(value,this.context.currentTime); }
   playbackRate(id,value) {
     const v=this.voices.get(id);
     if(!v||!Number.isFinite(value)||value<0.125||value>8) return false;
-    try { if(v.media)v.media.playbackRate=value;else v.source.playbackRate.setValueAtTime(value,this.context.currentTime);v.options.playbackRate=value;return true; }
+    try {
+      if(v.media)v.media.playbackRate=value;
+      else if(!v.queue){const at=this.playbackSnapshot(id).sourceSeconds;v.source.playbackRate.setValueAtTime(value,this.context.currentTime);v.sourceTime=at;v.clock=this.context.currentTime;}
+      v.options.playbackRate=value;return true;
+    }
     catch(error) { this.error=error.message;return false; }
   }
   position(id,values) {
@@ -231,7 +295,7 @@ class EngineAudioDevice {
     sounds:this.sounds.size,error:this.error,suspended:this.suspended,streams:[...this.voices.values()].filter(v=>v.media).map(v=>({position:v.media.currentTime,duration:Number.isFinite(v.media.duration)?v.media.duration:null,paused:v.media.paused,readyState:v.media.readyState,networkState:v.media.networkState})),reverb:{...this.room},reverbFrames:this.roomGraph?.convolver.buffer?.length||0}; }
   dispose() {
     if(this.disposed) return;
-    this.disposed=true;++this.activationRevision;
+    this.disposed=true;++this.activationRevision;this.completed.clear();
     for(const id of [...this.voices.keys()]) this.stop(id);
     if(this.roomGraph){this.roomGraph.delay.disconnect();this.roomGraph.convolver.disconnect();this.roomGraph.wet.disconnect();}this.roomGraph=null;this.roomInput?.disconnect();
     this.output?.disconnect();
@@ -242,5 +306,61 @@ window.EngineAudioDevices={
   next:1,devices:new Map(),
   create() { const id=this.next++;this.devices.set(id,new EngineAudioDevice());return id; },
   get(id) { return this.devices.get(id); },
-  dispose(id) { this.devices.get(id)?.dispose();this.devices.delete(id); }
+  dispose(id) { this.devices.get(id)?.dispose();this.devices.delete(id); },
+  captureMix() {
+    const Context = window.AudioContext || window.webkitAudioContext;
+    if (!Context) throw new Error('Game audio recording is unavailable in this browser.');
+    const mixer = new Context();
+    const sources = new Map();
+    let output, silence;
+    const detach = ({input, tap, device}) => {
+      input.disconnect();
+      if (!device.disposed) device.output.disconnect(tap);
+      for (const track of tap.stream.getTracks()) track.stop();
+    };
+    const release = () => {
+      for (const source of sources.values()) detach(source);
+      sources.clear();
+      for (const track of output?.stream.getTracks() ?? []) track.stop();
+      silence?.disconnect();
+      void mixer.close().catch(() => {});
+    };
+    try {
+      output = mixer.createMediaStreamDestination();
+      // Keep the recording track active before any game audio joins.
+      silence = mixer.createConstantSource();
+      silence.offset.value = 0;
+      silence.connect(output);
+      silence.start();
+      const ready = mixer.resume().then(() => {
+        if (mixer.state !== 'running') throw new Error('Game audio recording could not start.');
+      });
+      const sync = () => {
+        for (const [id, source] of sources) {
+          if (!source.device.disposed) continue;
+          detach(source);
+          sources.delete(id);
+        }
+        for (const [id, device] of this.devices) {
+          if (!device.output || !device.context || sources.has(id)) continue;
+          const tap = device.context.createMediaStreamDestination();
+          let input;
+          try {
+            input = mixer.createMediaStreamSource(tap.stream);
+            input.connect(output);
+            device.output.connect(tap);
+          } catch (error) {
+            input?.disconnect();
+            for (const track of tap.stream.getTracks()) track.stop();
+            throw error;
+          }
+          sources.set(id, {device, tap, input});
+        }
+      };
+      return {stream: output.stream, ready, sync, release};
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
 };

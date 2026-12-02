@@ -56,6 +56,14 @@ extern "C" EMSCRIPTEN_KEEPALIVE int engine_ranked_lights(int enabled,int reserve
     } catch(const std::exception&) { return 0; }
 }
 
+// Uniform HDR card gives exposure tests a known luminance independent of camera framing.
+extern "C" EMSCRIPTEN_KEEPALIVE int engine_exposure_fixture(float luminance) {
+    if(!spotlight_requested()||!renderer||!camera||!std::isfinite(luminance)||luminance<=0||luminance>1)return 0;
+    camera->setVisibilityMask(0);
+    RenderView card{camera,std::array<float,4>{luminance,luminance,luminance,1},false,false};
+    renderer->setViews(std::array{card});
+    return 1;
+}
 extern "C" EMSCRIPTEN_KEEPALIVE int engine_lighting_fixture(int directional) {
     if(!engine_spotlight_fixture(0))return 0;
     try {

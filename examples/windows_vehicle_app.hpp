@@ -9,6 +9,7 @@
 #include "windows_vehicle_state.hpp"
 #include "driving_replay.hpp"
 #include "../src/vehicle_example.hpp"
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -69,6 +70,7 @@ public:
             audio_.backend().suspend(host_.application().suspended());audio_.update(frame.presentation.delta,host_.application().activeScene());
             if(settingsDirty_&&host_.nowSeconds()-settingsChanged_>.4)flushSettings();
             refreshReplay();
+            refreshClip();
         };
         callbacks_.afterSimulation=[this](Scene& scene,const ApplicationFrame& frame){
             if(!replay_->recording()&&!replay_->visible())return;
@@ -92,6 +94,7 @@ public:
     SceneId sceneId() const {return scene_;}
     bool menuOpen() const {return menuOpen_;}
     Button& pauseButton() {return *pause_;}Button& resumeButton(){return *resume_;}
+    Button& clipButton(){return *clipButton_;}
     Button& resetButton(){return *reset_;}Button& quitButton(){return *quit_;}
     Checkbox& shadowSetting(){return *shadow_;}Checkbox& msaaSetting(){return *msaa_;}
     Slider& resolutionSetting(){return *resolution_;}ScrollPanel& settingsPanel(){return *settings_;}
@@ -198,9 +201,41 @@ private:
         if(replay_->recording())replayStatus_->setText("Recording: "+std::to_string(int(replay_->capturedSeconds()*10)/10.f)+" s / "+std::to_string(replay_->capturedFrames())+" samples");
         else if(replay_->clip()){const auto t=replay_->player()->time();const auto& events=replay_->clip()->data().events;const auto e=std::upper_bound(events.begin(),events.end(),t,[](double time,const auto& e){return time<e.time;});std::string label=(replay_->reviewing()?"Review ":replay_->visible()?"Ghost ":"Ready ")+std::to_string(int(t*10)/10.f)+" / "+std::to_string(int(replay_->clip()->duration()*10)/10.f)+" s";if(e!=events.begin())label+=" | "+(e-1)->name+": "+(e-1)->payload;replayStatus_->setText(label);}
     }
+    void toggleClip() {
+        if(host_.clipRecordingStatus().state==ClipRecordingState::Recording) {
+            host_.stopClipRecording();
+        } else {
+            const auto stamp=std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            const auto filename="clip-"+std::to_string(stamp)+".mp4";
+            auto& audio=static_cast<DesktopAudioBackend&>(audio_.backend());
+            audio.activate();
+            host_.startClipRecording(files_.userPath(DesktopStorage::Saves,filename),&audio);
+            clipFilename_=filename;
+        }
+        refreshClip();
+    }
+    void refreshClip() {
+        const auto status=host_.clipRecordingStatus();
+        const bool recording=status.state==ClipRecordingState::Recording;
+        clipButton_->setText(recording?"Stop & save":"Record clip");
+        clipButton_->setEnabled(status.state!=ClipRecordingState::Finalizing);
+        switch(status.state) {
+        case ClipRecordingState::Idle: break;
+        case ClipRecordingState::Recording:
+            clipStatus_->setText("REC  "+std::to_string(static_cast<int>(status.elapsedSeconds))+" s");break;
+        case ClipRecordingState::Finalizing: clipStatus_->setText("Saving clip…");break;
+        case ClipRecordingState::Saved: clipStatus_->setText("Saved in Saves / "+clipFilename_);break;
+        case ClipRecordingState::Failed: clipStatus_->setText(status.error);break;
+        case ClipRecordingState::Cancelled: clipStatus_->setText("Clip cancelled");break;
+        }
+    }
     std::unique_ptr<DrivingReplaySession> replay_;bool replayWasPaused_=false,syncReplay_=false;
     Button *record_=nullptr,*finishRecording_=nullptr,*reviewRecording_=nullptr,*raceGhost_=nullptr;
     Slider* replaySeek_=nullptr;TextLabel* replayStatus_=nullptr;
+    Button* clipButton_=nullptr;
+    TextLabel* clipStatus_=nullptr;
+    std::string clipFilename_;
     DesktopHost& host_;DesktopFiles files_;DesktopAssetExecutor assetExecutor_;AudioSystem audio_;AssetRequest soundRequest_;std::shared_ptr<const SoundAsset> sound_;AudioVoiceId soundVoice_,musicVoice_;
     std::shared_ptr<AssetLoader> modelSource_=std::make_shared<AssetLoader>();AssetRequest modelRequest_;bool modelLoading_=false;
     SceneId scene_;ComponentId vehicle_,camera_;ActorId preview_;
@@ -266,7 +301,7 @@ private:
         host_.bindings().setBindings(map);const InputContext context{1,true};host_.bindings().setContexts({&context,1});
     }
     void layoutMenu() {
-        const auto size=host_.size();hud_->setSize({std::min(550.f,std::max(240.f,size.width-32)),330});
+        const auto size=host_.size();hud_->setSize({std::min(550.f,std::max(240.f,size.width-32)),365});
         overlay_->setSize({size.width,size.height});
         const float width=std::min(520.f,std::max(260.f,size.width-32)),height=std::min(520.f,std::max(240.f,size.height-32));
         menu_->setPosition({(size.width-width)/2,(size.height-height)/2});menu_->setSize({width,height});
@@ -291,6 +326,10 @@ private:
         replayButton(transport,"Next event",[this]{if(!replay_->reviewing())throw std::logic_error("Open Review first");const auto& events=replay_->clip()->data().events;auto event=std::upper_bound(events.begin(),events.end(),replay_->player()->time()+1e-6,[](double t,const auto& e){return t<e.time;});if(event==events.end())event=events.begin();if(event!=events.end()){replay_->seek(*host_.application().findScene(scene_),event->time);rig_->reset();}});for(const auto& child:transport.children())child->setSize({98,32});
         replaySeek_=&hud_->add<Slider>();replaySeek_->setSize({520,28});replaySeek_->setRange(0,1,.001f);replaySeek_->setValue(0);replaySeek_->setAccessibleName("Replay time");replaySeek_->onChange([this](float value){if(syncReplay_||!replay_->reviewing())return;action([&]{replay_->seek(*host_.application().findScene(scene_),value*replay_->clip()->duration());rig_->reset();});});
         replayStatus_=&hud_->add<TextLabel>("Replay: record a session, then review or race its ghost.");replayStatus_->setSize({520,24});
+        auto& clipRow=replayRow();
+        clipButton_=&replayButton(clipRow,"Record clip",[this]{toggleClip();});
+        clipButton_->setSize({135,32});
+        clipStatus_=&clipRow.add<TextLabel>();clipStatus_->setSize({378,30});
         overlay_=&gui.root().add<Panel>();overlay_->style.background={.01f,.015f,.025f,.72f};overlay_->style.border={0,0,0,0};overlay_->setVisible(false);
         menu_=&overlay_->add<Panel>();menu_->style.background={.045f,.06f,.09f,1};
         auto& title=menu_->add<TextLabel>("PAUSED / SETTINGS");title.setPosition({16,16});title.setSize({480,28});

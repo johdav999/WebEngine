@@ -39,6 +39,8 @@ public:
     // Weights are independent per component; finite negative/extrapolated weights are allowed.
     void setMorphWeight(std::size_t target,float weight);
     void setMorphWeight(std::string_view target,float weight);
+    // Complete per-instance vector; rejects count/nonfinite values before publication.
+    void setMorphWeights(std::span<const float> weights);
     float morphWeight(std::size_t target) const;
     void resetMorphWeights(); // Restore asset defaults. Mesh replacement also resets weights.
     // Overrides may publish a complete dynamic vertex stream of the same topology;

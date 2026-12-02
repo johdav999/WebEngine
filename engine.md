@@ -91,7 +91,7 @@ Read only the rows relevant to the feature being built. These are routing hints,
 | NPCs and customers | State machines, typed blackboards/events/tasks, navigation, character commands and optional crowd coordination; game owns goals, schedules and service priorities | `docs/ai.md`, `docs/navmesh.md`, `docs/ai-controllers.md`, `docs/ai-tasks.md`, `docs/crowd-navigation.md` |
 | Menus/HUD/settings | Retained GUI, measured layouts, themes and custom widgets; browser HTML UI is a host choice, not portable gameplay | `docs/gui.md`, `docs/gui-layout.md`, `docs/gui-themes.md`, `docs/ui-input-integration.md` |
 | Keyboard/touch/gamepad/accessibility | Input actions/contexts and supported adapters; ensure menus consume input before gameplay | `docs/driving-controls.md`, `docs/accessibility-input.md` |
-| Scene look/materials | Shared material resources and instance overrides; consult backend capabilities before using PBR, post-processing or shadows | `docs/materials-validation.md`, `docs/material-graph.md`, `docs/rendering-fallback.md`, `docs/lighting-post-processing-validation.md` |
+| Scene look/materials | Shared material resources, instance overrides and optional masked base-color tint; consult backend capabilities before using PBR, post-processing or shadows | `docs/materials-validation.md`, `docs/material-graph.md`, `docs/rendering-fallback.md`, `docs/lighting-post-processing-validation.md` |
 | Steam, impacts, spells and trails | Particle/effect definitions, effect components, decals and trails; game triggers them from accepted simulation events | `docs/fx.md`, `docs/fx-composition.md`, `docs/fx-contacts-decals.md`, `docs/trails.md` |
 | Music, sound and environments | AudioSystem and platform backends; game owns sound policy and service lifetime | `docs/audio.md`, `docs/environmental-audio.md`, `docs/windows-audio-environment.md` |
 | Terrain, water and outdoor worlds | Terrain/streaming resources, water and sky; game owns world layout, loaders, budgets and movement gating | `docs/terrain.md`, `docs/hybrid-terrain.md`, `docs/region-streaming.md`, `docs/water.md`, `docs/sky.md` |
@@ -159,9 +159,9 @@ For input, rendering, host or scene changes, also exercise the affected game flo
 
 Documentation-only work needs skill validation, link/source-reference checks and preservation of local project guidance; it does not require rebuilding the engine. Report the commands actually run, their results and remaining limitations. Existing validation documents are historical evidence, not a fresh run. Desktop emulation does not establish physical-mobile acceptance.
 
-## Maintaining this skill
+## Maintaining this guide
 
-The canonical guide is WebEngine's root `engine.md`. The discoverable package is `.agents/skills/engine-skill/SKILL.md` with a bundled `references/engine.md` copy. When this guide changes, synchronize that reference into the requested consumer skill packages and preserve their `references/project-context.md` guidance. Keep the snapshot revision/status accurate; review new functionality against source before advertising it. Follow applicable repository instructions for any separately maintained skill copies when extending engine functionality.
+Maintain this guide and the feature contracts in the WebEngine repository. The personal `engine-skill` helps Codex choose and apply those contracts across projects. Keep its workflow and references current when consumer-facing behavior changes. Each consumer owns its dependency selection, build instructions, and acceptance checks. Check current source at the selected revision when using an older integration snapshot.
 
 ## Simulator production integration (local stages 2–3)
 

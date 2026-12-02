@@ -1,6 +1,7 @@
 #include "engine/asset_browser.hpp"
 #include "asset_fresh_url.hpp"
 #include <emscripten/fetch.h>
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 #include <utility>
@@ -68,4 +69,10 @@ AssetLoader browserAssetLoader(std::string url,AssetByteDecoder decoder,BrowserA
     };
 }
 AssetLoader browserAssetFingerprintLoader(std::string url,AssetSourceOptions options){options.fresh=true;return browserDecodedAssetLoader(std::move(url),AssetDecodeKind::Fingerprint,AssetDecodeOptions{options,4096},"asset-worker.js");}
+AssetLoader browserCookedManifestLoader(std::string url,AssetSourceOptions options) {
+    options.maxBytes=std::min(options.maxBytes,CookedManifest::maxBytes);
+    return browserAssetLoader(std::move(url),[](auto bytes,const AssetLoadContext& context) {
+        context.complete(CookedManifest::parse(bytes));
+    },options);
+}
 } // namespace engine

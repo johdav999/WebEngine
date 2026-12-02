@@ -26,6 +26,14 @@ void MeshComponent::setMorphWeight(std::string_view target,float weight) {
 float MeshComponent::morphWeight(std::size_t target) const {
     synchronizeMorphs();return morphWeights_.at(target);
 }
+void MeshComponent::setMorphWeights(std::span<const float> weights) {
+    synchronizeMorphs();
+    if(weights.size()!=morphWeights_.size()) throw std::invalid_argument("Morph weight count mismatch");
+    for(float weight:weights) if(!std::isfinite(weight)) throw std::invalid_argument("Morph weight must be finite");
+    if(!std::equal(weights.begin(),weights.end(),morphWeights_.begin())) {
+        std::copy(weights.begin(),weights.end(),morphWeights_.begin());morphDirty_=true;
+    }
+}
 void MeshComponent::resetMorphWeights() {
     synchronizeMorphs();
     if(mesh) for(std::size_t i=0;i<morphWeights_.size();++i) setMorphWeight(i,mesh->morphTargets[i].defaultWeight);

@@ -27,11 +27,15 @@ def main():
     report = {'passed': False, 'backends': {}}
     for backend in ('dawn', 'd3d12') if args.backend == 'both' else (args.backend,):
         images, diagnostics = {}, {}
-        for name, enabled, time, maps in [('disabled', False, 0, False), ('enabled', True, 0, False),
-                                          ('animated', True, 1, False), ('maps', True, 0, True)]:
+        for name, mode, time, maps in [('disabled', 'disabled', 0, False), ('enabled', 'enabled', 0, False),
+                                       ('animated', 'enabled', 1, False), ('maps', 'enabled', 0, True),
+                                       ('flat', 'flat', 0, False), ('bump', 'bump', 0, False),
+                                       ('parallax', 'parallax', 0, False)]+[
+                                           (mode,mode,0,False) for mode in ('lens-neutral','focus','camcorder','dreamscape','custom-lens')]+[
+                                           ('inset-neutral','lens-neutral',0,True),('inset-custom','custom-lens',0,True)]:
             output = evidence / f'{backend}-{name}.ppm'
             command = [str(executable), '--backend', backend, '--material-delivery',
-                       'enabled' if enabled else 'disabled', '--material-time', str(time), '--capture', str(output)]
+                       mode, '--material-time', str(time), '--capture', str(output)]
             if maps:
                 command.append('--material-maps')
             run = subprocess.run(command, cwd=executable.parent, capture_output=True, text=True, timeout=120)
@@ -48,6 +52,23 @@ def main():
                    for slot, feature in enumerate(features)}
         map_metrics = {feature: delta(images['enabled'], images['maps'], slot)
                        for slot, feature in enumerate(features[:6])}
+        for mode, previous in [('bump','flat'),('parallax','bump')]:
+            center = (400,220,624,420)
+            diff = ImageChops.difference(images[mode].crop(center), images[previous].crop(center))
+            metrics[mode] = sum(ImageStat.Stat(diff).mean)/3
+            if metrics[mode] < 2:
+                raise RuntimeError(f'{backend}: {mode} tile comparison failed ({metrics[mode]})')
+        neutral=images['lens-neutral']
+        inset_diff=ImageChops.difference(images['inset-neutral'],images['inset-custom'])
+        if not inset_diff.crop((0,0,510,640)).getbbox() or inset_diff.crop((514,0,1024,640)).getbbox():
+            raise RuntimeError(f'{backend}: later neutral inset did not preserve its own lens')
+        for mode in ('camcorder','dreamscape','custom-lens','focus'):
+            difference=ImageChops.difference(neutral,images[mode])
+            left=sum(ImageStat.Stat(difference.crop((220,230,390,410))).mean)/3
+            right=sum(ImageStat.Stat(difference.crop((640,230,810,410))).mean)/3
+            if right<1 or (mode=='focus' and left>1):
+                raise RuntimeError(f'{backend}: {mode} comparison failed ({left}, {right})')
+            metrics[mode]=right
         for feature, value in {**metrics, **{f'{key}-map': value for key, value in map_metrics.items()}}.items():
             if value < .05:
                 raise RuntimeError(f'{backend}: {feature} has no visible effect ({value})')

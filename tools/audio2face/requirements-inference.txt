@@ -1,0 +1,7 @@
+# NVIDIA ACE v1.2.0 generated bindings are installed separately from the official
+# Audio2Face-3D-Samples v2.0 wheel; see docs/audio2face.md.
+grpcio==1.64.0
+protobuf==4.24.1
+# Satisfies the NVIDIA wheel's protobuf-gen dependency without unbounded resolver
+# backtracking into grpcio-tools releases requiring protobuf 5/6.
+grpcio-tools==1.62.3

@@ -1,0 +1,47 @@
+.clip-controls {
+  position: absolute;
+  z-index: 4;
+  top: 16px;
+  right: 16px;
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+  max-width: calc(100% - 32px);
+}
+
+.clip-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.clip-actions button, .clip-actions a, #clip-status {
+  border: 1px solid #526778;
+  border-radius: 6px;
+  background: #101c27f2;
+  color: #e5eef5;
+  font-size: 11px;
+  line-height: 1.35;
+  padding: 8px 10px;
+}
+
+.clip-actions button:hover:not(:disabled), .clip-actions a:hover { border-color: var(--accent); }
+.clip-actions a { color: var(--accent); }
+#clip-status { text-align: right; }
+#clip-status[data-phase="recording"]::before {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #ff7776;
+  content: "";
+}
+#clip-status[data-phase="error"] { color: #ffb1a9; }
+.formula-mode .clip-controls { right: 50%; transform: translateX(50%); }
+
+@media (max-width: 750px) {
+  .clip-controls { top: 12px; right: 12px; }
+  .formula-mode .clip-controls { top: 16px; right: 16px; transform: none; }
+  .clip-actions button, .clip-actions a { padding: 9px 8px; }
+}

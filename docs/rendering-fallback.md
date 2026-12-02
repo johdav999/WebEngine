@@ -46,9 +46,11 @@ after acquisition also retain this recovery path. WebGL 1 is not supported.
 | Terrain source paging / asynchronous generation | Isolated workers fetch/decode/generate bounded patches; owner publishes ordinary meshes and optional collision | Same worker/source/residency contracts and recovery; basic lighting with directional/spot shadows |
 | Paged terrain sculpt/paint and dirty writeback | Atomic source/halo edits, affected rebuilds, shared paint geometry and IndexedDB generation-checked batches | Same portable edit/residency/writeback contracts and recovery; lighting/shadow limits unchanged |
 | Ordered views, Background/World/Overlay and canvas GUI | Supported | Supported |
+| Camera vignette, grain, chromatic aberration, focus blur and custom pixel programs | Per-window-camera HDR composition | Same effects when float-color targets are available. [Camera lenses](camera-lens.md) |
 | [Camera render surfaces](render-surfaces.md) | Single-sample SDR attachments sampled by window views | Complete RGBA8/depth framebuffers sampled by window views |
 | Fullscreen/mesh sphere skies, gradient/panorama/atmosphere, clouds and day/night light updates | Supported | Supported (lighting environment is separate; compact PBR is opt-in) |
 | RGBA textures, UV transforms, color/opacity, alpha mask, double-sided/mirrored meshes | Supported | Supported |
+| Ordinary mesh tangent-space normals and parallax occlusion | RGB normals and optional height alpha | Same UV relief and normals on basic and compact PBR lighting. [Material relief](material-relief.md) |
 | Skeletal/morph geometry | GPU skinning, morph streams | CPU deformation into backend vertex buffers |
 | Alpha/additive particles, transparent mesh ordering and flipbooks | Supported | Supported |
 | Shaped CPU emission, drag/wind/gusts, vector curves, velocity stretch and soft particles | Supported; instanced 80-byte billboards and resolved opaque depth | Same simulation and fading; CPU billboard vertices and individual draws |

@@ -32,6 +32,10 @@ int main() {try {
     std::array<WaterInteraction,maxWaterInteractions+1> overflow{};rejects([&]{interactions.set(overflow);});
     interactions.set({});check(waterInteractionParameters(interactions,11).options[0]==0,"Cleared interactions remain active");
     WaterSettings settings;settings.validate();
+    check(!settings.spectralSurface&&settings.spectralFoamStrength==1,"Spectral water must be opt-in");
+    auto spectral=settings;spectral.spectralSurface=true;spectral.spectralFoamStrength=.6f;
+    check(waterParameters(spectral)[15]==1.6f&&waterParameters(settings)[15]==0,"Spectral material packing lost mode or foam strength");
+    for(float strength:{-1.f,1.01f,std::numeric_limits<float>::quiet_NaN()}) {auto invalid=spectral;invalid.spectralFoamStrength=strength;rejects([&]{invalid.validate();});}
     check(settings.causticsStrength==0,"Caustics must default off");
     auto onlyCaustics=settings;onlyCaustics.underwaterStrength=1;onlyCaustics.underwaterFogDensity=0;onlyCaustics.absorption={};
     check(!onlyCaustics.usesUnderwater(),"Empty underwater effect requests a pass");
@@ -96,6 +100,36 @@ int main() {try {
     auto planeOrigin=transformPoint(reflection->mirror,{0,2,0});check(std::abs(planeOrigin.x)+std::abs(planeOrigin.y-2)<1e-4f,"Translated plane is not fixed");
     auto hidden=frame.sceneFrame().meshes;for(auto& draw:hidden) draw.cameraVisible=false;
     check(!waterReflection(hidden,{0,4,0}),"Invisible water selected a reflection plane");
+    {
+        Scene room;
+        auto& mirror=room.addChild<MeshComponent>("Wall mirror",Mesh::plane(2));
+        mirror.transform.position={3,0,0};
+        mirror.transform.rotation.z=pi/2;
+        mirror.visibilityMask=2;
+        auto silver=std::make_shared<Material>();
+        silver->planarReflectionStrength=.8f;
+        MaterialInstance finish{silver};
+        finish.planarReflectionStrength=.9f;
+        mirror.setMaterial(0,finish);
+        check(planarReflectionRequired(room,2)&&!planarReflectionRequired(room,1)&&!waterPlanarReflectionRequired(room),"PBR mirror mask or water query failed");
+        RenderFrame view;
+        view.collect(room);
+        const auto selected=planarReflection(view.sceneFrame().meshes,{5,1,2});
+        check(bool(selected),"Vertical mirror not selected");
+        const auto image=transformPoint(selected->mirror,{5,1,2});
+        const auto error=image-Vec3{1,1,2};
+        check(dot(error,error)<1e-8f,"Vertical mirror projects to the wrong position");
+        auto original=SceneArchive::save(room);
+        auto reopened=SceneArchive::load(original);
+        auto* restoredMirror=dynamic_cast<MeshComponent*>(reopened.scene->findSavedNode(mirror.savedId()));
+        check(restoredMirror&&restoredMirror->resolvedMaterial(0,false).planarReflectionStrength==.9f,"PBR mirror override lost in archive");
+        finish.planarReflectionStrength=-1;
+        rejects([&]{mirror.setMaterial(0,finish);});
+        check(mirror.resolvedMaterial(0).planarReflectionStrength==.9f,"Invalid mirror strength replaced a valid override");
+        finish.planarReflectionStrength=0;
+        mirror.setMaterial(0,finish);
+        check(!planarReflectionRequired(room),"Zero override failed to disable reflective asset");
+    }
     a.transform={};a.setMaterial(0,reflective);
     const auto bytes=SceneArchive::save(scene);
     // Later archive versions extend unrelated components. Water requires its
@@ -108,6 +142,21 @@ int main() {try {
     check(copy->resolvedMaterial(0).water.foamWidth==.25f&&copy->resolvedMaterial(0).water.refractionStrength==.85f,"Depth-aware water settings lost on load");
     AssetLibrary assets;assets.materials={material};auto loaded=SceneArchive::loadAssets(SceneArchive::saveAssets(assets));
     check(loaded.materials.size()==1&&waterParameters(loaded.materials[0]->water)==waterParameters(settings),"Shared water asset parameters lost");
+    auto spectralMaterial=std::make_shared<Material>(*material);spectralMaterial->water=spectral;
+    check(materialTextureSemantics(*spectralMaterial)[0]==TextureSemantic::Data,"Foam coverage must not receive sRGB decoding");
+    check(materialTextures(*spectralMaterial)[0]->pixels[0]==0,"Missing spectral foam map must have zero coverage");
+    check(!sameMaterialBinding(*material,*spectralMaterial),"Spectral and ordinary water bindings collided");
+    AssetLibrary spectralAssets;spectralAssets.materials={spectralMaterial};
+    auto spectralLoaded=SceneArchive::loadAssets(SceneArchive::saveAssets(spectralAssets));
+    check(spectralLoaded.materials[0]->water.spectralSurface&&spectralLoaded.materials[0]->water.spectralFoamStrength==.6f,"Spectral asset settings lost in archive");
+    auto spectralOverride=reflective;spectralOverride.water=spectral;a.setMaterial(0,spectralOverride);
+    auto spectralScene=SceneArchive::load(SceneArchive::save(scene));
+    auto* spectralCopy=dynamic_cast<MeshComponent*>(spectralScene.scene->findSavedNode(a.savedId()));
+    check(spectralCopy&&spectralCopy->resolvedMaterial(0).water.spectralSurface&&spectralCopy->resolvedMaterial(0).water.spectralFoamStrength==.6f,"Spectral instance override lost in archive");
+    auto invalidSpectral=spectralOverride;invalidSpectral.water->spectralFoamStrength=2;
+    rejects([&]{a.setMaterial(0,invalidSpectral);});
+    check(a.resolvedMaterial(0).water.spectralFoamStrength==.6f,"Invalid spectral edit replaced a valid material");
+    a.setMaterial(0,reflective);
     // Underwater selection is independent of the surface frustum and respects the local footprint.
     check(!underwaterView(scene,{0,-1,0}),"Underwater must default off");
     auto submerged=reflective;submerged.water->underwaterStrength=.75f;submerged.water->underwaterFogDensity=.2f;
@@ -146,12 +195,26 @@ int main() {try {
     };
     auto depthAsset=std::make_shared<Material>(*material);depthAsset->water.refractionStrength=.7f;depthAsset->water.foamStrength=.6f;assets.materials={depthAsset};
     auto currentMaterial=SceneArchive::saveAssets(assets);
+    // Format 42 appends a bool and float to each water settings record.
+    const std::array<float,4> oldCaustics={0,2,1,8};
+    const auto oldCausticsBytes=std::as_bytes(std::span(oldCaustics));
+    auto spectralTail=std::search(currentMaterial.begin()+24,currentMaterial.end(),oldCausticsBytes.begin(),oldCausticsBytes.end());
+    check(spectralTail!=currentMaterial.end(),"Spectral migration fixture missing");
+    spectralTail+=oldCausticsBytes.size();currentMaterial.erase(spectralTail,spectralTail+5);
     // Format 40 appends thirty neutral advanced floats and four null texture IDs.
     // Remove that complete extension before assembling historical water layouts.
     const std::array<float,30> advancedDefaults={0,.1f,0,1.5f,0,0,0,0,1,1,1,.5f,1,1,1,0,1,1,1,0,.5f,0,0,0,1,0,0,1,1,1};
     const auto advancedBytes=std::as_bytes(std::span(advancedDefaults));std::vector<std::byte> advancedFields(advancedBytes.begin(),advancedBytes.end());advancedFields.resize(advancedFields.size()+16);
     const auto advancedPosition=std::search(currentMaterial.begin()+24,currentMaterial.end(),advancedFields.begin(),advancedFields.end());
-    check(advancedPosition!=currentMaterial.end(),"Format-40 neutral material migration fixture missing");currentMaterial.erase(advancedPosition,advancedPosition+advancedFields.size());
+    check(advancedPosition!=currentMaterial.end(),"Format-40 neutral material migration fixture missing");
+    // v44 appends two floats to this neutral asset (parallax depth and mirror strength).
+    const auto tail=advancedPosition+advancedFields.size();
+    currentMaterial.erase(tail,tail+2*sizeof(float));
+    auto version41=currentMaterial;repair(version41,41);
+    const auto restored41=SceneArchive::loadAssets(version41);
+    check(!restored41.materials[0]->water.spectralSurface&&restored41.materials[0]->water.spectralFoamStrength==1,"Version 41 must retain ordinary water defaults");
+    check(restored41.materials[0]->planarReflectionStrength==0&&restored41.materials[0]->advanced.parallaxDepth==0,"Legacy PBR extensions must default off");
+    currentMaterial.erase(advancedPosition,advancedPosition+advancedFields.size());
     currentMaterial.resize(currentMaterial.size()-4); // Empty v25 physical surface catalog.
     // Format 12 has layers but no caustics extension.
     const std::array<float,4> causticsDefaults={0,2,1,8};

@@ -1,5 +1,6 @@
 #include "engine/performance_timeline.hpp"
 #include "webgl_renderer.hpp"
+#include "texture_upload.hpp"
 #include "screen_reflections.hpp"
 #include "engine/cluster_stream.hpp"
 #include "fog_grid.hpp"
@@ -38,6 +39,7 @@ EM_JS(void, gl_lose, (), {
     if(ext) { ext.loseContext();setTimeout(()=>ext.restoreContext(),100); }
 });
 
+#include "camera_lens_render.hpp"
 namespace engine {
 namespace {
 constexpr const char* meshVertex=R"(#version 300 es
@@ -66,7 +68,7 @@ uniform mat4 model,normalMatrix,vp;
 uniform bool water;
 uniform vec4 reflectionPlane;
 flat out float planarSurface;
-uniform vec4 wave,detail;
+uniform vec4 wave,detail,reflectionZenith;
 uniform float waterTime;
 uniform vec4 advanced[9];
 out vec3 worldTangent,worldBitangent;
@@ -79,7 +81,7 @@ void main() {
     vertexColor=instanceMode?instanceTint:ribbonColor;instanceShadow=instanceMode?instanceFlags.x:1.0;
     planarSurface=abs(dot(reflectionPlane,objectModel[3]))<0.01 && abs(dot(normalize((objectNormal*vec4(0,1,0,0)).xyz),reflectionPlane.xyz))>0.999 ? 1.0 : 0.0;
     vec3 p=position,n=normal,t=tangent.xyz,b=cross(n,tangent.xyz)*tangent.w;
-    if(water) {
+    if(water && reflectionZenith.w<0.5) {
         vec3 dx=vec3(1,0,0),dz=vec3(0,0,1);
         for(int i=0;i<3;i++) {
             float angle=float(i)*1.17,c=cos(angle),s=sin(angle);
@@ -157,8 +159,8 @@ uniform vec2 waterExtent;
 uniform vec3 viewForward;
 uniform vec4 tint,uvTransform;
 uniform vec3 emissive;
-uniform bool hasEmissiveMap;
-uniform bool unlit,masked,toneMapped,shadowPass,receivesShadow;
+uniform bool hasEmissionMap;
+uniform bool unlit,hair,masked,toneMapped,shadowPass,receivesShadow;
 uniform highp sampler2DArray environmentAtlas;
 #ifdef WEBENGINE_COMPACT_PBR
 const bool compactPbr=true;
@@ -166,6 +168,7 @@ const bool compactPbr=true;
 const bool compactPbr=false;
 #endif
 uniform bool compactBaseSurface;
+uniform bool meshNormalMap;
 #ifdef WEBENGINE_SCREEN_REFLECTIONS
 uniform bool screenReflectionPass;
 #endif
@@ -478,6 +481,32 @@ vec4 projectedReflectionProbe(vec3 world,vec3 ray) {
     float distance=min(exit.x,min(exit.y,exit.z));
     return vec4(world+ray*distance-reflectionProbe[2].xyz,weight);
 }
+// Fiber scattering: R surface reflection, TT transmission and TRT internal reflection.
+// Gaussian longitudinal / normalized approximate von-Mises azimuthal lobes.
+// Deliberately bounded realtime approximation, not Unreal's visibility/scattering renderer.
+float hairGaussian(float x,float width) {return exp(-.5*x*x/(width*width))/(2.50662827*width);}
+float hairAzimuth(float cosine,float concentration) {
+    return exp(concentration*(cosine-1.0))*sqrt(concentration/6.2831853)/(1.0+1.0/(8.0*concentration)+9.0/(128.0*concentration*concentration));
+}
+vec3 hairDirect(vec3 axis,vec3 view,vec3 light,vec3 color,float rough,float specular) {
+    float sv=clamp(dot(axis,view),-.9999,.9999),sl=clamp(dot(axis,light),-.9999,.9999);
+    float cv=sqrt(max(1.0-sv*sv,.0001)),cl=sqrt(max(1.0-sl*sl,.0001));
+    float phi=clamp((dot(view,light)-sv*sl)/max(cv*cl,.0001),-1.0,1.0);
+    float halfAngle=.5*(asin(sv)+asin(sl));
+    float width=.10+.65*rough*rough;
+    float fresnel0=.0465*clamp(2.0*specular,0.0,2.0);
+    float fresnel=fresnel0+(1.0-fresnel0)*pow(1.0-clamp(cv*sqrt(.5+.5*phi),0.0,1.0),5.0);
+    vec3 transmittance=pow(clamp(color,vec3(.0001),vec3(.9999)),vec3(.5/max(cl,.25)));
+    vec3 tt=(1.0-fresnel)*(1.0-fresnel)*transmittance;
+    vec3 trt=tt*transmittance*fresnel;
+    vec3 reflected=vec3(fresnel*hairGaussian(halfAngle+.07,width)*hairAzimuth(phi,3.0));
+    vec3 transmitted=tt*hairGaussian(halfAngle-.035,width*.6)*hairAzimuth(-phi,6.0);
+    vec3 internal=trt*hairGaussian(halfAngle-.14,width*1.6)*hairAzimuth(phi,1.5);
+    // Low-frequency inter-fiber fill only consumes remaining per-channel energy.
+    vec3 remaining=max(vec3(0),vec3(1.0-fresnel)-tt-trt);
+    vec3 multiple=remaining*clamp(color,vec3(0),vec3(1))*(.25/3.14159265);
+    return min(vec3(8),max(vec3(0),(reflected+transmitted+internal+multiple)*cl));
+}
 vec3 compactIndirect(vec3 n,vec3 v,vec3 base,float rough,float metal,vec3 f0) {
     float nv=clamp(dot(n,v),0.001,1.0);
     vec3 f=f0+(max(vec3(1.0-rough),f0)-f0)*pow(1.0-nv,5.0);
@@ -528,11 +557,35 @@ vec3 compactIndirect(vec3 n,vec3 v,vec3 base,float rough,float metal,vec3 f0) {
     }
     return diffuse*(diffuseEnvironment+ambient)+specular*specularEnvironment;
 }
+vec2 parallaxUv(vec2 uv) {
+    vec3 n=layerSafeNormal(worldNormal,vec3(0,1,0));
+    vec3 t=layerSafeNormal(worldTangent-n*dot(n,worldTangent),vec3(1,0,0));
+    vec3 b=cross(n,t)*(dot(cross(n,t),worldBitangent)<0.0?-1.0:1.0);
+    bool perspective=abs(vp[0].w)+abs(vp[1].w)+abs(vp[2].w)>.00001;
+    vec3 eye=perspective?layerSafeNormal(cameraPosition-worldPosition,n):-viewForward;
+    float cosine=abs(dot(eye,n));
+    float layer=1.0/ceil(mix(32.0,8.0,clamp(cosine,0.0,1.0)));
+    vec2 direction=vec2(dot(eye,t),dot(eye,b))*sign(uvTransform.xy)*(gl_FrontFacing?1.0:-1.0);
+    vec2 increment=direction*(advanced[7].w*layer/max(cosine,.12));
+    vec2 dx=dFdx(uv),dy=dFdy(uv),location=uv;
+    float gap=1.0-textureGrad(layerTwo,location,dx,dy).a;
+    for(int i=1;i<=32&&gap>0.0;++i) {
+        vec2 next=location-increment;
+        float nextGap=1.0-textureGrad(layerTwo,next,dx,dy).a-float(i)*layer;
+        if(nextGap<=0.0)return mix(location,next,clamp(gap/max(gap-nextGap,.00001),0.0,1.0));
+        location=next;gap=nextGap;
+    }
+    return location;
+}
 void main() {
     vec4 effectiveTint=ribbon||instanceMode?vertexColor:tint;
     vec2 sampleUv=texcoord*uvTransform.xy+uvTransform.zw;if(ribbon)sampleUv.x=fract(sampleUv.x);
+    if(meshNormalMap && !unlit && advanced[7].w>0.0)sampleUv=parallaxUv(sampleUv);
     loadAdvanced(sampleUv);
     vec4 texel=texture(baseTexture,sampleUv);
+    bool spectral=water && reflectionZenith.w>0.5;
+    float spectralFoam=spectral?clamp(texel.r*(reflectionZenith.w-1.0),0.0,1.0):0.0;
+    if(spectral)texel=vec4(1);
     vec3 baseLinear=pow(texel.rgb,vec3(2.2));
     vec3 layerNormal=normalize(worldNormal);
     float layerRoughness=1.0;
@@ -557,6 +610,13 @@ void main() {
     float alpha=texel.a*effectiveTint.a;
     vec3 lighting=ambient;
     vec3 n=layered?layerNormal:normalize(worldNormal);
+    if(meshNormalMap && !unlit) {
+        vec3 t=layerSafeNormal(worldTangent-n*dot(n,worldTangent),vec3(1,0,0));
+        vec3 b=cross(n,t)*(dot(cross(n,t),worldBitangent)<0.0?-1.0:1.0);
+        vec3 mapped=texture(layerTwo,sampleUv).xyz*2.0-1.0;
+        mapped.xy*=normalScale*sign(uvTransform.xy);
+        n=layerSafeNormal(t*mapped.x+b*mapped.y+n*mapped.z,n);
+    }
     vec4 interaction=vec4(0);
     if(water && worldWater && interactionCount>0) interaction=interactionSurface(worldPosition,normalize(planeNormal));
     vec2 wuv=(texcoord*uvTransform.xy+uvTransform.zw)*detail.z;
@@ -584,7 +644,16 @@ void main() {
     vec3 viewDirection=normalize(cameraPosition-worldPosition);
     float fWater=0.02+0.98*pow(1.0-clamp(dot(n,viewDirection),0.0,1.0),5.0);
     vec3 body=baseLinear*effectiveTint.rgb;
-    bool pbr=compactPbr&&!water&&!unlit;
+    bool pbr=compactPbr&&!water&&!unlit&&!hair;
+    vec3 fiberAxis=layerSafeNormal(worldTangent,vec3(0,1,0));
+    float variance=dot(dFdx(fiberAxis),dFdx(fiberAxis))+dot(dFdy(fiberAxis),dFdy(fiberAxis));
+    float fiberRough=clamp(sqrt(roughness*roughness+min(.25,variance*.25)),.18,1.0);
+    if(hair) {
+        vec3 fiberNormal=layerSafeNormal(viewDirection-fiberAxis*dot(viewDirection,fiberAxis),n);
+        vec3 diffuseEnv=vec3(0),reflectEnv=vec3(0);
+        if(compactPbr) {reflectEnv=compactProbe(fiberNormal,reflect(-viewDirection,fiberNormal),0,environmentOptions.x,fiberRough*environmentOptions.z,diffuseEnv)*environmentOptions.y;diffuseEnv*=environmentOptions.y;}
+        lighting=body*(diffuseEnv+ambient)*.6+reflectEnv*(.0465*surfaceAdvanced[5].x);
+    }
     float surfaceRoughness=1.0,surfaceMetallic=0.0;
     vec3 f0=vec3(.04);
     if(pbr) {
@@ -599,7 +668,7 @@ void main() {
         f0=mix(vec3(dielectric),body,surfaceMetallic);
         lighting=compactIndirect(n,viewDirection,body,surfaceRoughness,surfaceMetallic,f0);
     }
-    else if(fogWorld&&!unlit&&!water) {
+    else if(fogWorld&&!unlit&&!water&&!hair) {
         vec4 gi=sampleDiffuseGi(worldPosition,n);
         lighting+=gi.rgb*gi.a;
     }
@@ -620,7 +689,8 @@ void main() {
             attenuation*=fogSpotTransmission(i,worldPosition,normalize(direction),directional ? 1e20 : distance);
         }
         vec3 direct=pbr?compactDirect(n,viewDirection,direction,coatN,worldTangent,body,surfaceRoughness,surfaceMetallic,f0):vec3(max(dot(n,direction),0.0));
-        if(!pbr&&!water&&!unlit) {
+        if(hair)direct=hairDirect(fiberAxis,viewDirection,direction,body,fiberRough,surfaceAdvanced[5].x);
+        if(!pbr&&!water&&!unlit&&!hair) {
             vec3 h=layerSafeNormal(viewDirection+direction,n);float nv=max(dot(n,viewDirection),.001),nl=max(dot(n,direction),0.0),vh=max(dot(viewDirection,h),0.0);
             float cf=.04+.96*pow(1.0-vh,5.0),coat=surfaceAdvanced[0].x;
             direct=direct*(1.0-surfaceAdvanced[0].z)*(1.0-surfaceAdvanced[1].z)*(1.0-coat*cf);
@@ -661,10 +731,12 @@ void main() {
         lighting+=ambient*body*surfaceAdvanced[3].xyz*surfaceAdvanced[1].z*.25;
         lighting+=ambient*surfaceAdvanced[4].xyz*surfaceAdvanced[1].w*pow(1.0-nv,mix(1.0,5.0,surfaceAdvanced[2].w));
     }
-    // The terrain weights and conventional emission map share a texture unit.
     vec3 emission=emissive;
-    if(hasEmissiveMap) emission*=pow(texture(layerWeights,sampleUv).rgb,vec3(2.2));
-    vec3 linear=(pbr ? lighting : body*(unlit ? vec3(1.0) : lighting))+emission;
+    if(hasEmissionMap && !layered && any(notEqual(emissive,vec3(0)))) {
+        vec3 encoded=texture(layerWeights,sampleUv).rgb;
+        emission*=mix(encoded/12.92,pow((encoded+.055)/1.055,vec3(2.4)),greaterThan(encoded,vec3(.04045)));
+    }
+    vec3 linear=(pbr||hair ? lighting : body*(unlit ? vec3(1.0) : lighting))+emission;
     if(water) {
         vec3 reflection=mix(reflectionHorizon.rgb,reflectionZenith.rgb,clamp(reflect(-viewDirection,n).y,0.0,1.0));
         linear=waterLighting*(1.0-fWater*reflectionHorizon.w)+reflection*fWater*reflectionHorizon.w+emission;
@@ -677,14 +749,21 @@ void main() {
     vec4 surfaceMedium=fogWorld ? medium : vec4(0,0,0,1);
     if(fogAdditive && (!reflectionPass || fog.volumeMinSteps.w>0.0)) surfaceMedium.rgb=vec3(0);
     displayLinear=surfaceFog(displayLinear,surfaceMedium);
-    if(water && worldWater && planarActive && planarSurface>0.5 && foamColor.w>0.0) {
+    if(!reflectionPass && worldWater && planarActive && planarSurface>0.5 && foamColor.w>0.0) {
         vec4 clip=reflectionVp*vec4(worldPosition,1);
-        vec2 uv=clip.xy/max(clip.w,0.0001)*0.5+0.5+n.xz*0.008*(1.0-roughness);
+        vec2 uv=clip.xy/max(clip.w,0.0001)*0.5+0.5;
+        if(water) uv+=n.xz*0.008*(1.0-roughness);
         bool inside=clip.w>0.0 && all(greaterThan(uv,vec2(0))) && all(lessThan(uv,vec2(1))) && clip.z>=0.0 && clip.z<=clip.w;
         vec4 reflected=textureLod(planarReflection,clamp(waterViewport.xy+uv*waterViewport.zw,waterViewport.xy+0.5,waterViewport.xy+waterViewport.zw-0.5)/waterExtent,0.0);
-        displayLinear=mix(displayLinear,hdrOutput?reflected.rgb:pow(reflected.rgb,vec3(2.2)),inside ? foamColor.w*reflectionHorizon.w*fWater*reflected.a : 0.0);
+        float receiverRoughness=pbr?surfaceRoughness:roughness;
+        vec3 receiverF0=clamp(pbr?f0:mix(vec3(.04),body,metallic),0.0,1.0);
+        float grazing=pow(1.0-clamp(dot(n,viewDirection),0.0,1.0),5.0);
+        vec3 response=water?vec3(reflectionHorizon.w*fWater):mix(receiverF0,vec3(1),grazing)*(1.0-receiverRoughness*receiverRoughness);
+        vec3 weight=inside?foamColor.w*response*reflected.a:vec3(0);
+        displayLinear=mix(displayLinear,hdrOutput?reflected.rgb:pow(reflected.rgb,vec3(2.2)),weight);
     }
     if(water) displayLinear=waterComposite(n,body,displayLinear,texcoord*uvTransform.xy+uvTransform.zw,wt,max(dot(n,viewDirection),0.0),surfaceMedium)+vec3(min(abs(interaction.w)*.18,.25))*medium.a;
+    if(spectral)displayLinear=mix(displayLinear,surfaceFog(foamColor.rgb,surfaceMedium),spectralFoam);
     if(!water&&!unlit&&surfaceAdvanced[0].z>0.0) displayLinear=glassComposite(n,displayLinear,max(dot(n,viewDirection),0.0));
     vec3 display=hdrOutput?displayLinear:pow(displayLinear,vec3(1.0/2.2));
     float fade=1.0;
@@ -797,10 +876,11 @@ void WebGlRenderer::setScene(Scene& scene,std::span<const RenderView> views) {
     for(const auto& view:views) if(!view.camera||view.camera->scene()!=&scene) throw std::invalid_argument("Render camera does not belong to the target scene");
     setViews(views);
     if(scene_!=&scene) {
+        aaFrame_.reset();
         lightSelection_.clear();activeLighting_={};reportedLighting_={};
         for(auto& [key,surface]:surfaces_) surface.source.reset();
     }
-    scene_=&scene;
+    scene_=&scene;meterValid_=false;
 }
 void WebGlRenderer::setViews(std::span<const RenderView> views) {
     views_.set(views);
@@ -820,8 +900,9 @@ void WebGlRenderer::setQuality(const RenderQuality& quality) {
         try {if(cloudVariant) nextMesh=makeMeshProgram(quality.volumetricCloudSteps>0);}
         catch(...) {if(nextSky)glDeleteProgram(nextSky);throw;}
         hdr_=nextHdr;
-        try {resizeTargets(extent.width,extent.height,samplesFor(quality));} catch(...) {hdr_=oldHdr;if(nextSky)glDeleteProgram(nextSky);if(nextMesh)glDeleteProgram(nextMesh);throw;}
-        if(oldHdr!=nextHdr){releaseWaterTargets();releaseReflectionTargets();
+        const auto internal=antiAliasingSceneExtent(extent,quality);
+        try {resizeTargets(internal.width,internal.height,samplesFor(quality));} catch(...) {hdr_=oldHdr;if(nextSky)glDeleteProgram(nextSky);if(nextMesh)glDeleteProgram(nextMesh);throw;}
+        if(oldHdr!=nextHdr){aaFrame_.reset();releaseWaterTargets();releaseReflectionTargets();
             if(!nextHdr){glDeleteFramebuffers(1,&bloomFramebuffer_);glDeleteTextures(1,&bloomTexture_);bloomFramebuffer_=bloomTexture_=0;bloomWidth_=bloomHeight_=0;}}
         if(!quality.webGlPbr&&quality_.webGlPbr) releaseCompactLighting();
         if(nextSky) {glDeleteProgram(skyProgram_);skyProgram_=nextSky;}
@@ -831,8 +912,26 @@ void WebGlRenderer::setQuality(const RenderQuality& quality) {
             environmentUnavailable_=screenReflectionUnavailable_=false;
         }
     }
+    const auto resetMipTextures=textureMipAllocationChanged(quality_.textureMipResidency,quality.textureMipResidency);
+    const bool refreshAnisotropy=quality_.anisotropicMaterialFiltering!=quality.anisotropicMaterialFiltering;
     quality_=quality;
-    if(ready_){resizeCanvas();resetMeasurements();refreshQualityReport();}
+    if(ready_){
+        if(resetMipTextures) {
+            for(auto& [key,value]:residentMaterialTextures_) glDeleteTextures(1,&value.image);
+            residentMaterialTextures_.clear();
+            textureMipRequests_.clear();
+        } else if(refreshAnisotropy&&maxMaterialAnisotropy_>1) {
+            for(const auto& [key,value]:residentMaterialTextures_) {
+                glBindTexture(GL_TEXTURE_2D,value.image);
+                glTexParameterf(GL_TEXTURE_2D,0x84FE /* GL_TEXTURE_MAX_ANISOTROPY_EXT */,materialAnisotropy());
+            }
+        }
+        if(!quality_.anisotropicMaterialFiltering){
+            for(auto& [key,value]:anisotropicTextures_) glDeleteTextures(1,&value.image);
+            anisotropicTextures_.clear();
+        }
+        resizeCanvas();resetMeasurements();refreshQualityReport();
+    }
 }
 void WebGlRenderer::setShadowQuality(std::uint32_t resolution,std::uint32_t taps) {
     auto candidate=quality_;candidate.shadowResolution=resolution;candidate.shadowFilterTaps=taps;candidate.validate();quality_=candidate;
@@ -866,6 +965,9 @@ void WebGlRenderer::initialize() {
     try { createResources(); } catch(const std::exception& e) { fail(std::string("WebGL 2 initialization failed: ")+e.what()); }
 }
 void WebGlRenderer::createResources() {
+    maxMaterialAnisotropy_=1;
+    if(emscripten_webgl_enable_extension(context_,"EXT_texture_filter_anisotropic"))
+        glGetFloatv(0x84FF /* GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT */,&maxMaterialAnisotropy_);
     capabilities_.hdrPostProcessing=gl_hdr();hdrMsaa_=capabilities_.hdrPostProcessing&&gl_hdr_msaa();hdr_=quality_.post.enabled&&capabilities_.hdrPostProcessing;
     postProgram_=program(post_vertex_glsl,post_fragment_glsl);glGenVertexArrays(1,&postVao_);
     skyProgram_=makeSkyProgram(quality_.volumetricCloudSteps>0);glGenVertexArrays(1,&skyVao_);glGenSamplers(1,&skySampler_);
@@ -907,6 +1009,7 @@ void WebGlRenderer::releaseResources(bool lost) {
     fogGridProgram_=fogGridCachedProgram_=fogLightCacheProgram_=0;
     fogGridUnavailable_=fogLightCacheUnavailable_=false;
     releaseShadows(lost);releasePost(lost);
+    releaseAa(lost);
     releaseWaterTargets(lost);releaseReflectionTargets(lost);
     if(!lost) {
         for(const auto& [key,surface]:surfaces_) deleteSurface(surface);
@@ -914,7 +1017,8 @@ void WebGlRenderer::releaseResources(bool lost) {
         glDeleteProgram(underwaterProgram_);glDeleteVertexArrays(1,&underwaterVao_);
         glDeleteProgram(skyProgram_);glDeleteVertexArrays(1,&skyVao_);glDeleteSamplers(1,&skySampler_);
         for(auto& [key,value]:meshes_) eraseMesh(value);
-        for(auto& [key,value]:textures_) glDeleteTextures(1,&value.image);
+        for(auto* cache:{&textures_,&anisotropicTextures_,&residentMaterialTextures_})
+            for(auto& [key,value]:*cache) glDeleteTextures(1,&value.image);
         for(auto& [key,value]:bends_)glDeleteBuffers(1,&value.buffer);
         glDeleteBuffers(1,&objects_);
         glDeleteProgram(basicMeshProgram_);glDeleteProgram(compactMeshProgram_);glDeleteProgram(screenReflectionMeshProgram_);
@@ -922,7 +1026,8 @@ void WebGlRenderer::releaseResources(bool lost) {
         glDeleteBuffers(1,&guiVertices_);glDeleteBuffers(1,&guiIndices_);glDeleteBuffers(1,&particleBuffer_);glDeleteVertexArrays(1,&ribbonVao_);glDeleteBuffers(1,&ribbonBuffer_);
     }
     surfaces_.clear();basicMeshProgram_=compactMeshProgram_=screenReflectionMeshProgram_=0;
-    meshes_.clear();textures_.clear();meshProgram_=guiProgram_=guiVao_=guiVertices_=guiIndices_=particleVao_=particleBuffer_=ribbonVao_=ribbonBuffer_=0;
+    meshes_.clear();textures_.clear();anisotropicTextures_.clear();residentMaterialTextures_.clear();textureMipRequests_.clear();
+    meshProgram_=guiProgram_=guiVao_=guiVertices_=guiIndices_=particleVao_=particleBuffer_=ribbonVao_=ribbonBuffer_=0;
     bends_.clear();objects_=0;objectCapacity_=0;frame_.invalidateObjects();
     skyProgram_=skyVao_=skySampler_=0;underwaterProgram_=underwaterVao_=0;underwaterViews_.clear();
     msaaFramebuffer_=msaaColor_=msaaDepth_=0;targetWidth_=targetHeight_=0;sampleCount_=1;capabilities_.msaa4x=false;
@@ -951,10 +1056,11 @@ void WebGlRenderer::resizeTargets(std::uint32_t width,std::uint32_t height,std::
 }
 void WebGlRenderer::resizeCanvas() {
     const auto extent=resolveResolution(browser::canvasCssWidth(),browser::canvasCssHeight(),browser::canvasPixelRatio(),quality_.resolution,capabilities_);
-    if(ready_) resizeTargets(extent.width,extent.height,samplesFor(quality_));
+    const auto internal=antiAliasingSceneExtent(extent,quality_);
+    if(ready_) resizeTargets(internal.width,internal.height,samplesFor(quality_));
     int cw=0,ch=0;emscripten_get_canvas_element_size("#viewport",&cw,&ch);
     if(cw!=int(extent.width)||ch!=int(extent.height)) emscripten_set_canvas_element_size("#viewport",extent.width,extent.height);
-    width_=extent.width;height_=extent.height;
+    aaOutput_=extent;width_=internal.width;height_=internal.height;
 }
 void WebGlRenderer::refreshQualityReport() {
     if(!context_&&!failed_) return; // Do not overwrite the selected backend's report before acquisition.
@@ -966,12 +1072,16 @@ void WebGlRenderer::refreshQualityReport() {
      <<",\"width\":"<<width_<<",\"height\":"<<height_<<",\"resolutionScale\":"<<q.resolution.scale<<",\"maxPixelRatio\":"<<q.resolution.maxPixelRatio
      <<",\"maxDimension\":"<<q.resolution.maxDimension<<",\"maxPixels\":"<<q.resolution.maxPixels<<",\"shadowResolution\":"<<q.shadowResolution<<",\"shadowFilterTaps\":"<<q.shadowFilterTaps<<",\"maxShadowMaps\":"<<q.maxShadowMaps
      <<",\"msaaSamples\":"<<q.msaaSamples<<",\"effectiveMsaaSamples\":"<<sampleCount_<<",\"msaa4x\":"<<(c.msaa4x?"true":"false")
+     <<",\"materialAnisotropy\":"<<materialAnisotropy()
+     <<",\"textureMipResidency\":"<<(q.textureMipResidency.enabled?"true":"false")
      <<",\"detailScale\":"<<q.detailScale<<",\"lod\":"<<(q.lod?"true":"false")<<",\"shadowLod\":"<<(q.shadowLod?"true":"false")
+     <<",\"screenAntiAliasing\":"<<int(q.screenAntiAliasing)<<",\"outputWidth\":"<<aaOutput_.width<<",\"outputHeight\":"<<aaOutput_.height
+     <<",\"temporalMotionRigidDraws\":"<<aaMotionRigidDraws_<<",\"temporalMotionSkinnedDraws\":"<<aaMotionSkinDraws_
      <<",\"postToneMapper\":"<<int(q.post.toneMapper)<<",\"compressedTextures\":false"
      <<",\"compactPbr\":"<<(c.compactPbr?"true":"false")<<",\"webGlPbr\":"<<(q.webGlPbr?"true":"false")
      <<",\"diffuseGiProbeCount\":"<<(diffuseGiSource_?diffuseGiSource_->probes.size():0)
      <<",\"effectiveCompactPbr\":"<<(effectiveCompactPbr_?"true":"false")<<"}";
-    auto report=s.str();report.pop_back();report+=",\"postEnabled\":"+std::string(q.post.enabled?"true":"false")+",\"hdrPostProcessing\":"+(c.hdrPostProcessing?"true":"false")+",\"effectivePost\":"+(hdr_?"true":"false")+",\"directionalCascades\":"+std::to_string(q.directionalCascades)+",\"shadowDistance\":"+std::to_string(q.shadowDistance)+",\"postExposure\":"+std::to_string(q.post.exposure)+",\"postBloom\":"+std::to_string(q.post.bloomStrength)+",\"postThreshold\":"+std::to_string(q.post.bloomThreshold)+",\"postSaturation\":"+std::to_string(q.post.saturation)+",\"postContrast\":"+std::to_string(q.post.contrast)+"}";
+    auto report=s.str();report.pop_back();report+=",\"autoExposure\":"+std::string(q.post.autoExposure?"true":"false")+",\"exposureHalfLife\":"+std::to_string(q.post.exposureHalfLife)+",\"postEnabled\":"+std::string(q.post.enabled?"true":"false")+",\"hdrPostProcessing\":"+(c.hdrPostProcessing?"true":"false")+",\"effectivePost\":"+(hdr_?"true":"false")+",\"directionalCascades\":"+std::to_string(q.directionalCascades)+",\"shadowDistance\":"+std::to_string(q.shadowDistance)+",\"postExposure\":"+std::to_string(q.post.exposure)+",\"postBloom\":"+std::to_string(q.post.bloomStrength)+",\"postThreshold\":"+std::to_string(q.post.bloomThreshold)+",\"postSaturation\":"+std::to_string(q.post.saturation)+",\"postContrast\":"+std::to_string(q.post.contrast)+"}";
     gl_report(report.c_str());
 }
 
@@ -1144,26 +1254,122 @@ WebGlRenderer::GpuMesh& WebGlRenderer::mesh(const MeshDraw& draw) {
     }
     return gpu;
 }
-GLuint WebGlRenderer::texture(const std::shared_ptr<const Texture>& source) {
+GLuint WebGlRenderer::texture(const std::shared_ptr<const Texture>& source,bool material) {
     const auto asset=source ? source : Texture::white();
-    if(auto stale=textures_.find(asset.get());stale!=textures_.end()&&stale->second.source.expired()) {
-        glDeleteTextures(1,&stale->second.image);textures_.erase(stale);
+    if(material&&streamsMaterialTexture(*asset,quality_.textureMipResidency)) return streamedTexture(asset);
+    const bool anisotropic=material&&materialAnisotropy()>1&&(asset->width>1||asset->height>1);
+    auto& cache=anisotropic?anisotropicTextures_:textures_;
+    if(auto stale=cache.find(asset.get());stale!=cache.end()&&stale->second.source.expired()) {
+        glDeleteTextures(1,&stale->second.image);cache.erase(stale);
     }
-    if(!textures_.contains(asset.get())) admitUpload(asset->pixels.size());
-    auto [it,inserted]=textures_.try_emplace(asset.get());auto& gpu=it->second;
+    std::span<const TextureMip> cookedLevels;
+    if(!cache.contains(asset.get())) {
+        // This fallback caches UNORM images by source and filter. Use the
+        // linear-channel chain to match its normal glGenerateMipmap path.
+        if(anisotropic) cookedLevels=asset->cookedMipTail(TextureSemantic::Data);
+        std::uint64_t bytes=asset->pixels.size();
+        for(const auto& level:cookedLevels) bytes+=level.pixels.size();
+        admitUpload(bytes);
+    }
+    auto [it,inserted]=cache.try_emplace(asset.get());auto& gpu=it->second;
     if(inserted) {
         if(!asset->width||!asset->height||std::uint64_t(asset->width)*asset->height*4!=asset->pixels.size()) {
-            textures_.erase(it);throw std::invalid_argument("Invalid RGBA texture payload");
+            cache.erase(it);throw std::invalid_argument("Invalid RGBA texture payload");
         }
-        if(asset->width>capabilities_.maxTextureDimension2D||asset->height>capabilities_.maxTextureDimension2D) { textures_.erase(it);throw std::invalid_argument("Texture exceeds WebGL 2 device limit"); }
+        if(asset->width>capabilities_.maxTextureDimension2D||asset->height>capabilities_.maxTextureDimension2D) { cache.erase(it);throw std::invalid_argument("Texture exceeds WebGL 2 device limit"); }
         gpu.source=asset;glGenTextures(1,&gpu.image);glBindTexture(GL_TEXTURE_2D,gpu.image);
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,asset->width,asset->height,0,GL_RGBA,GL_UNSIGNED_BYTE,asset->pixels.data());
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,asset->wrapU==TextureWrap::Clamp ? GL_CLAMP_TO_EDGE : GL_REPEAT);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,asset->wrapV==TextureWrap::Clamp ? GL_CLAMP_TO_EDGE : GL_REPEAT);
         gpu.bytes=asset->pixels.size();++counters_.newTextures;++counters_.uploadCalls;counters_.uploadBytes+=gpu.bytes;
+        if(anisotropic){
+            if(cookedLevels.empty()) glGenerateMipmap(GL_TEXTURE_2D);
+            else {
+                GLint index=1;
+                for(const auto& level:cookedLevels) {
+                    glTexImage2D(GL_TEXTURE_2D,index++,GL_RGBA8,level.width,level.height,0,GL_RGBA,GL_UNSIGNED_BYTE,level.pixels.data());
+                    ++counters_.uploadCalls;counters_.uploadBytes+=level.pixels.size();
+                }
+            }
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameterf(GL_TEXTURE_2D,0x84FE /* GL_TEXTURE_MAX_ANISOTROPY_EXT */,materialAnisotropy());
+            auto width=asset->width,height=asset->height;
+            while(width>1||height>1){
+                width=std::max(1u,width/2);height=std::max(1u,height/2);gpu.bytes+=std::uint64_t(width)*height*4;
+            }
+        }
     }
     glBindTexture(GL_TEXTURE_2D,gpu.image);return gpu.image;
+}
+GLuint WebGlRenderer::streamedTexture(const std::shared_ptr<const Texture>& source) {
+    if(auto found=residentMaterialTextures_.find(source.get());found!=residentMaterialTextures_.end()) {
+        if(!found->second.source.expired()) {
+            glBindTexture(GL_TEXTURE_2D,found->second.image);
+            return found->second.image;
+        }
+        glDeleteTextures(1,&found->second.image);
+        residentMaterialTextures_.erase(found);
+    }
+    if(!source->width||!source->height||source->pixels.size()!=std::uint64_t(source->width)*source->height*4||
+       source->width>capabilities_.maxTextureDimension2D||source->height>capabilities_.maxTextureDimension2D)
+        throw std::invalid_argument("Invalid streamed WebGL 2 RGBA texture");
+    GpuTexture gpu;
+    gpu.source=source;
+    gpu.mips.initialize(*source,true,false,quality_.textureMipResidency);
+    admitUpload(gpu.mips.uploadedBytes);
+    // WebGL2 uses one shared UNORM image per material source.
+    const auto levels=textureUploadLevels(*source,TextureSemantic::Data,nullptr,gpu.generated);
+    for(const auto& level:levels) gpu.bytes+=level.pixels.size();
+    glGenTextures(1,&gpu.image);
+    glBindTexture(GL_TEXTURE_2D,gpu.image);
+    glTexStorage2D(GL_TEXTURE_2D,gpu.mips.count,GL_RGBA8,source->width,source->height);
+    for(auto i=gpu.mips.first;i<gpu.mips.count;++i) {
+        const auto& level=levels[i];
+        glTexSubImage2D(GL_TEXTURE_2D,i,0,0,level.width,level.height,GL_RGBA,GL_UNSIGNED_BYTE,level.pixels.data());
+    }
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_BASE_LEVEL,gpu.mips.first);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,source->wrapU==TextureWrap::Clamp ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,source->wrapV==TextureWrap::Clamp ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+    if(maxMaterialAnisotropy_>1)
+        glTexParameterf(GL_TEXTURE_2D,0x84FE /* GL_TEXTURE_MAX_ANISOTROPY_EXT */,materialAnisotropy());
+    if(!gpu.image||glGetError()!=GL_NO_ERROR) {
+        glDeleteTextures(1,&gpu.image);
+        throw std::runtime_error("Cannot initialize streamed WebGL 2 texture");
+    }
+    ++counters_.newTextures;
+    counters_.uploadCalls+=gpu.mips.count-gpu.mips.first;
+    counters_.uploadBytes+=gpu.mips.uploadedBytes;
+    return residentMaterialTextures_.emplace(source.get(),std::move(gpu)).first->second.image;
+}
+void WebGlRenderer::promoteTextureMips() {
+    if(!quality_.textureMipResidency.enabled) return;
+    TextureMipPromotionBudget promotions;
+    glActiveTexture(GL_TEXTURE0);
+    for(auto& [key,gpu]:residentMaterialTextures_) {
+        if(!gpu.mips.first) continue;
+        const auto source=gpu.source.lock();
+        if(!source||!textureMipRequests_.requestsFiner(*source,gpu.mips.first)) continue;
+        const auto level=gpu.mips.first-1;
+        const auto bytes=textureMipBytes(*source,level,false);
+        if(!promotions.allows(bytes,quality_.textureMipResidency)) continue;
+        try {admitUpload(bytes);} catch(const UploadDeferred&) {continue;}
+        const auto levels=textureUploadLevels(*source,TextureSemantic::Data,nullptr,gpu.generated);
+        const auto& mip=levels[level];
+        glBindTexture(GL_TEXTURE_2D,gpu.image);
+        glTexSubImage2D(GL_TEXTURE_2D,level,0,0,mip.width,mip.height,GL_RGBA,GL_UNSIGNED_BYTE,mip.pixels.data());
+        if(glGetError()!=GL_NO_ERROR) throw std::runtime_error("Cannot promote streamed WebGL 2 texture");
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_BASE_LEVEL,level);
+        gpu.mips.promote(bytes);
+        if(!gpu.mips.first) gpu.generated.clear();
+        promotions.admit(bytes);
+        ++counters_.uploadCalls;counters_.uploadBytes+=bytes;
+    }
+    textureMipRequests_.clear();
+    counters_.textureMipPromotions=promotions.count;
+    counters_.textureMipPromotionBytes=promotions.bytes;
 }
 void WebGlRenderer::bindFogLights(GLuint program) {
     glUniform3f(glGetUniformLocation(program,"ambient"),scene_->ambient.x,scene_->ambient.y,scene_->ambient.z);
@@ -1384,7 +1590,7 @@ void WebGlRenderer::drawMesh(const MeshDraw& draw,const Mat4& vp,const SceneFram
         glUniform1f(glGetUniformLocation(meshProgram_,"particleSoftDistance"),0);
         glActiveTexture(GL_TEXTURE0);
         if(surface) glBindTexture(GL_TEXTURE_2D,surface);
-        else texture(draw.texture);
+        else texture(draw.material.shader==MaterialShader::Water&&draw.material.water.spectralSurface?materialTextures(draw.material)[0]:draw.texture,true);
     }
     catch(const UploadDeferred&) { ++counters_.deferredAssetUploads;++counters_.deferredAssetDraws;return; }
     matrix(meshProgram_,"model",draw.model);matrix(meshProgram_,"normalMatrix",draw.normal);matrix(meshProgram_,"vp",vp);
@@ -1408,9 +1614,16 @@ void WebGlRenderer::drawMesh(const MeshDraw& draw,const Mat4& vp,const SceneFram
         const auto& wind=draw.wind->parameters();if(!windValuesValid_||windProgram_!=meshProgram_||windValues_!=wind){windValues_=wind;windValuesValid_=true;windProgram_=meshProgram_;glUniform4fv(glGetUniformLocation(meshProgram_,"windDirection"),1,wind.data());glUniform4fv(glGetUniformLocation(meshProgram_,"windClock"),1,wind.data()+4);++counters_.uploadCalls;counters_.uploadBytes+=32;}
     } else glDisableVertexAttribArray(15);
     glUniform4f(glGetUniformLocation(meshProgram_,"tint"),draw.color.x,draw.color.y,draw.color.z,draw.opacity);
-    const bool hasEmissiveMap=!m.layers.enabled&&!shadowPass_&&m.emissiveTexture;
-    glUniform1i(glGetUniformLocation(meshProgram_,"hasEmissiveMap"),hasEmissiveMap);
     glUniform1i(glGetUniformLocation(meshProgram_,"layered"),m.layers.enabled);
+    const bool emissionMap=!m.layers.enabled && m.emissiveTexture && !shadowPass_ && m.shader!=MaterialShader::Water;
+    glUniform1i(glGetUniformLocation(meshProgram_,"hasEmissionMap"),emissionMap);
+    if(emissionMap) {
+        glActiveTexture(GL_TEXTURE8);
+        try { texture(m.emissiveTexture,true); }
+        catch(const UploadDeferred&) {++counters_.deferredAssetUploads;++counters_.deferredAssetDraws;glActiveTexture(GL_TEXTURE0);return;}
+        glUniform1i(glGetUniformLocation(meshProgram_,"layerWeights"),8);
+        glActiveTexture(GL_TEXTURE0);
+    }
     if(m.layers.enabled) {
         const auto sources=materialTextures(m);const auto parameters=materialLayerParameters(m.layers);
         glUniform4fv(glGetUniformLocation(meshProgram_,"layerColor"),4,parameters.data());
@@ -1419,27 +1632,29 @@ void WebGlRenderer::drawMesh(const MeshDraw& draw,const Mat4& vp,const SceneFram
         glUniform4fv(glGetUniformLocation(meshProgram_,"layerOptions"),1,parameters.data()+36);
         glUniform4fv(glGetUniformLocation(meshProgram_,"layerDetail"),4,parameters.data()+40);
         constexpr std::array units={0,5,6,7,8,9,10,11,12};
-        try {for(std::size_t i=0;i<9;++i) {glActiveTexture(GL_TEXTURE0+units[i]);texture(sources[i]);}}
+        try {for(std::size_t i=0;i<9;++i) {glActiveTexture(GL_TEXTURE0+units[i]);texture(sources[i],true);}}
         catch(const UploadDeferred&) {++counters_.deferredAssetUploads;++counters_.deferredAssetDraws;glActiveTexture(GL_TEXTURE0);return;}
         for(int i=0;i<4;++i) {const auto name=std::string("layerDetail")+std::to_string(i);glUniform1i(glGetUniformLocation(meshProgram_,name.c_str()),9+i);}
         glUniform1i(glGetUniformLocation(meshProgram_,"layerOne"),5);glUniform1i(glGetUniformLocation(meshProgram_,"layerTwo"),6);
         glUniform1i(glGetUniformLocation(meshProgram_,"layerThree"),7);glUniform1i(glGetUniformLocation(meshProgram_,"layerWeights"),8);glActiveTexture(GL_TEXTURE0);
     } else if(effectiveCompactPbr_&&!shadowPass_&&m.shader==MaterialShader::Pbr) {
         glActiveTexture(GL_TEXTURE5);
-        try {texture(m.metallicRoughnessTexture);}
+        try {texture(m.metallicRoughnessTexture,true);}
         catch(const UploadDeferred&) {++counters_.deferredAssetUploads;++counters_.deferredAssetDraws;glActiveTexture(GL_TEXTURE0);return;}
         glUniform1i(glGetUniformLocation(meshProgram_,"layerOne"),5);glActiveTexture(GL_TEXTURE0);
         glUniform1i(glGetUniformLocation(meshProgram_,"compactBaseSurface"),surface!=0);
     }
-    if(hasEmissiveMap) {
-        glActiveTexture(GL_TEXTURE8);
-        try {texture(m.emissiveTexture);}
+    const bool meshNormalMap=!shadowPass_ && !m.layers.enabled && m.shader==MaterialShader::Pbr && m.normalTexture;
+    glUniform1i(glGetUniformLocation(meshProgram_,"meshNormalMap"),meshNormalMap);
+    if(meshNormalMap) {
+        glActiveTexture(GL_TEXTURE6);
+        try {texture(m.normalTexture,true);}
         catch(const UploadDeferred&) {++counters_.deferredAssetUploads;++counters_.deferredAssetDraws;glActiveTexture(GL_TEXTURE0);return;}
-        glUniform1i(glGetUniformLocation(meshProgram_,"layerWeights"),8);glActiveTexture(GL_TEXTURE0);
+        glUniform1i(glGetUniformLocation(meshProgram_,"layerTwo"),6);glActiveTexture(GL_TEXTURE0);
     }
     if(!m.layers.enabled) {
         const auto sources=materialTextures(m);
-        try {for(int i=0;i<4;++i) {glActiveTexture(GL_TEXTURE9+i);texture(sources[5+i]);const auto name=std::string("layerDetail")+std::to_string(i);glUniform1i(glGetUniformLocation(meshProgram_,name.c_str()),9+i);}}
+        try {for(int i=0;i<4;++i) {glActiveTexture(GL_TEXTURE9+i);texture(sources[5+i],true);const auto name=std::string("layerDetail")+std::to_string(i);glUniform1i(glGetUniformLocation(meshProgram_,name.c_str()),9+i);}}
         catch(const UploadDeferred&) {++counters_.deferredAssetUploads;++counters_.deferredAssetDraws;glActiveTexture(GL_TEXTURE0);return;}
         glActiveTexture(GL_TEXTURE0);
     }
@@ -1447,7 +1662,8 @@ void WebGlRenderer::drawMesh(const MeshDraw& draw,const Mat4& vp,const SceneFram
     glUniform1i(glGetUniformLocation(meshProgram_,"receivesShadow"),!shadowPass_&&shadowReceiving_&&(instanced||draw.receivesShadow));
     glActiveTexture(GL_TEXTURE13);glBindTexture(GL_TEXTURE_2D_ARRAY,shadowPass_?0:shadowTexture_);
     glUniform1i(glGetUniformLocation(meshProgram_,"shadowMaps"),13);glActiveTexture(GL_TEXTURE0);
-    const auto w=waterParameters(m.water);
+    auto w=waterParameters(m.water);
+    w[27]=m.planarCaptureStrength();
     glUniform1i(glGetUniformLocation(meshProgram_,"worldWater"),draw.layer==RenderLayer::World);
     glUniform1i(glGetUniformLocation(meshProgram_,"sceneWater"),waterCapture_&&!capturingSurface&&!reflectionPass_&&draw.layer==RenderLayer::World&&((m.shader==MaterialShader::Water&&m.water.usesSceneInputs())||m.advanced.usesSceneInputs()));
     glUniform4fv(glGetUniformLocation(meshProgram_,"transmission"),1,w.data()+16);
@@ -1476,7 +1692,7 @@ void WebGlRenderer::drawMesh(const MeshDraw& draw,const Mat4& vp,const SceneFram
     if(diffuseGiSource_&&!shadowPass_&&draw.layer==RenderLayer::World&&m.shader==MaterialShader::Pbr) {
         glBindTexture(GL_TEXTURE_2D,diffuseGiTexture_);
     } else {
-        try {texture(m.shader==MaterialShader::Water&&m.normalTexture ? m.normalTexture : Texture::flatNormal());}
+        try {texture(m.shader==MaterialShader::Water&&m.normalTexture ? m.normalTexture : Texture::flatNormal(),true);}
         catch(const UploadDeferred&) {++counters_.deferredAssetUploads;++counters_.deferredAssetDraws;glActiveTexture(GL_TEXTURE0);return;}
     }
     glUniform1i(glGetUniformLocation(meshProgram_,"waterNormalTexture"),1);glActiveTexture(GL_TEXTURE0);
@@ -1486,6 +1702,7 @@ void WebGlRenderer::drawMesh(const MeshDraw& draw,const Mat4& vp,const SceneFram
         surface ? 1-m.uvOffset.y : m.uvOffset.y);
     glUniform3f(glGetUniformLocation(meshProgram_,"emissive"),m.emissive.x,m.emissive.y,m.emissive.z);
     glUniform1i(glGetUniformLocation(meshProgram_,"unlit"),m.shader==MaterialShader::Unlit);
+    glUniform1i(glGetUniformLocation(meshProgram_,"hair"),m.shader==MaterialShader::Hair);
     glUniform1i(glGetUniformLocation(meshProgram_,"toneMapped"),m.shader!=MaterialShader::Unlit);
     glUniform1i(glGetUniformLocation(meshProgram_,"masked"),m.alphaMode==AlphaMode::Mask);
     glUniform1f(glGetUniformLocation(meshProgram_,"cutoff"),m.alphaCutoff);
@@ -1502,7 +1719,6 @@ void WebGlRenderer::drawParticles(const FxBatch& batch,const CameraComponent& ca
     glUseProgram(meshProgram_);glUniform1i(glGetUniformLocation(meshProgram_,"instanceMode"),0);glUniform1i(glGetUniformLocation(meshProgram_,"gpuWind"),0);glUniform1i(glGetUniformLocation(meshProgram_,"hdrOutput"),hdr_);glBindVertexArray(particleVao_);glBindBuffer(GL_ARRAY_BUFFER,particleBuffer_);glActiveTexture(GL_TEXTURE0);
     glUniform1i(glGetUniformLocation(meshProgram_,"ribbon"),0);
     glUniform1i(glGetUniformLocation(meshProgram_,"layered"),0);
-    glUniform1i(glGetUniformLocation(meshProgram_,"hasEmissiveMap"),0);
     glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_2D,waterDepth_);glUniform1i(glGetUniformLocation(meshProgram_,"sceneDepth"),3);glActiveTexture(GL_TEXTURE0);
     try { texture(batch.texture); } catch(const UploadDeferred&) { ++counters_.deferredAssetUploads;++counters_.deferredAssetDraws;return; }
     matrix(meshProgram_,"model",Mat4::identity());matrix(meshProgram_,"normalMatrix",Mat4::identity());matrix(meshProgram_,"vp",vp);
@@ -1537,7 +1753,6 @@ void WebGlRenderer::drawRibbon(const FxBatch& batch,const Mat4& vp) {
     glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_2D,waterDepth_);glUniform1i(glGetUniformLocation(meshProgram_,"sceneDepth"),3);glActiveTexture(GL_TEXTURE0);
     matrix(meshProgram_,"model",Mat4::identity());matrix(meshProgram_,"normalMatrix",Mat4::identity());matrix(meshProgram_,"vp",vp);
     const auto neutralAdvanced=materialAdvancedParameters(MaterialAdvanced{});glUniform4fv(glGetUniformLocation(meshProgram_,"advanced"),9,neutralAdvanced.data());
-    for(const auto* name:{"layered","water","sceneWater","masked","hasEmissiveMap"})glUniform1i(glGetUniformLocation(meshProgram_,name),0);
     for(const auto* name:{"ribbon","unlit","fogWorld","toneMapped"})glUniform1i(glGetUniformLocation(meshProgram_,name),1);
     glUniform1i(glGetUniformLocation(meshProgram_,"fogAdditive"),batch.blend==BlendMode::Additive);
     glUniform1f(glGetUniformLocation(meshProgram_,"particleSoftDistance"),batch.softDistance);
@@ -1556,12 +1771,12 @@ void WebGlRenderer::drawGui(double now) {
     glBufferData(GL_ARRAY_BUFFER,list.vertices.size()*sizeof(GuiVertex),list.vertices.data(),GL_STREAM_DRAW);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER,list.indices.size()*4,list.indices.data(),GL_STREAM_DRAW);
     glUniform2f(glGetUniformLocation(guiProgram_,"logicalSize"),logical.x,logical.y);
-    glViewport(0,0,width_,height_);glDisable(GL_DEPTH_TEST);glDisable(GL_CULL_FACE);blend(BlendMode::Alpha);glActiveTexture(GL_TEXTURE0);
+    glViewport(0,0,aaOutput_.width,aaOutput_.height);glDisable(GL_DEPTH_TEST);glDisable(GL_CULL_FACE);blend(BlendMode::Alpha);glActiveTexture(GL_TEXTURE0);
     for(const auto& cmd:list.commands) {
-        const int x=std::max(0,int(std::floor(cmd.clip.x*width_/w))),y=std::max(0,int(std::floor(cmd.clip.y*height_/h)));
-        const int right=std::min(int(width_),int(std::ceil((cmd.clip.x+cmd.clip.width)*width_/w))),bottom=std::min(int(height_),int(std::ceil((cmd.clip.y+cmd.clip.height)*height_/h)));
+        const int x=std::max(0,int(std::floor(cmd.clip.x*aaOutput_.width/w))),y=std::max(0,int(std::floor(cmd.clip.y*aaOutput_.height/h)));
+        const int right=std::min(int(aaOutput_.width),int(std::ceil((cmd.clip.x+cmd.clip.width)*aaOutput_.width/w))),bottom=std::min(int(aaOutput_.height),int(std::ceil((cmd.clip.y+cmd.clip.height)*aaOutput_.height/h)));
         if(right<=x||bottom<=y) continue;
-        glScissor(x,height_-bottom,right-x,bottom-y);texture(cmd.texture);
+        glScissor(x,aaOutput_.height-bottom,right-x,bottom-y);texture(cmd.texture);
         glDrawElements(GL_TRIANGLES,cmd.indexCount,GL_UNSIGNED_INT,reinterpret_cast<void*>(std::size_t(cmd.firstIndex)*4));
         ++counters_.guiDrawCalls;counters_.guiTriangles+=cmd.indexCount/3;
     }
@@ -1676,6 +1891,7 @@ void WebGlRenderer::drawSurfaces(const ClusterPageUpload& uploadCluster,FrameTim
             quality_.lod ? &detail : nullptr,uploadCluster);
         const auto& scene=frame_.sceneFrame();
         timing.collectMs+=emscripten_get_now()-collectStart;
+        textureMipRequests_.observe(scene,vp,resolved.viewport.width,resolved.viewport.height,quality_.textureMipResidency);
         counters_.meshes+=scene.meshCount;
         counters_.meshParticles+=scene.meshParticleCount;
         activeLighting_=lightSelection_[resolved.index].prepare(scene.lights,camera,aspect,quality_,0,false);
@@ -1744,6 +1960,9 @@ void WebGlRenderer::render(double updateMs,double intervalMs) {
     uploadAdmission_.begin(uploadBudget_);uploadStarted_=started;budgeted_=true;
     try {
         emscripten_webgl_make_context_current(context_);resizeCanvas();views_.resolve(width_,height_,resolved_);
+        promoteTextureMips();
+        prepareAa();aaFrame_.begin(quality_.screenAntiAliasing,views_.views(),resolved_);
+        aaMotionEncoded_=false;aaMotionRigidDraws_=aaMotionSkinDraws_=0;
         uploadDiffuseGi();
         if(diffuseGiTexture_) counters_.gpuTextureBytes+=maxDiffuseGiProbes*sizeof(DiffuseGiProbe);
         bindCompactLighting();
@@ -1754,8 +1973,8 @@ void WebGlRenderer::render(double updateMs,double intervalMs) {
         underwaterViews_.resize(resolved_.size());bool submerged=false;
         for(std::size_t i=0;i<resolved_.size();++i) {const auto& camera=*views_.views()[resolved_[i].index].camera;
             underwaterViews_[i]=underwaterView(*scene_,camera.worldPosition(),camera.visibilityMask());submerged|=bool(underwaterViews_[i]);}
-        prepareWaterTargets(hdr_||submerged||waterSceneInputsRequired(*scene_,waterMask)||softParticlesRequired(*scene_,waterMask));
-        prepareReflectionTargets(waterPlanarReflectionRequired(*scene_,waterMask));
+        prepareWaterTargets(hdr_||aaFbo_[0]||submerged||waterSceneInputsRequired(*scene_,waterMask)||softParticlesRequired(*scene_,waterMask));
+        prepareReflectionTargets(planarReflectionRequired(*scene_,waterMask));
         const auto& fogSettings=scene_->fog();
         const bool fogView=std::any_of(resolved_.begin(),resolved_.end(),[&](const auto& resolved){return views_.views()[resolved.index].fogEnabled;});
         const bool cache=quality_.volumetricFogLightCache&&quality_.volumetricFogSteps&&fogView&&fogSettings&&
@@ -1788,14 +2007,15 @@ void WebGlRenderer::render(double updateMs,double intervalMs) {
                 std::min(quality_.shadowResolution,capabilities_.maxTextureDimension2D),shadowsEnabled_&&shadowReceiving_);
             if(!cloudAtlas_) activeCloud_.layer[3]=0;
             if(scene_->sky()) activeSky_=prepareSky(*scene_->sky(),camera,aspect,quality_.volumetricCloudSteps);
-            cloudViewProjection_=camera.viewProjection(aspect);cloudInverseVp_=camera.inverseViewProjection(aspect);
+            const auto vp=aaFrame_.projection(camera.viewProjection(aspect),resolved.viewport.width,resolved.viewport.height);
+            cloudViewProjection_=vp;cloudInverseVp_=aaFrame_.jitter.x==0?camera.inverseViewProjection(aspect):inverse(vp);
             cloudViewport_={-resolved.viewport.x/resolved.viewport.width,-float(height_-resolved.viewport.y-resolved.viewport.height)/resolved.viewport.height,
                             1.f/resolved.viewport.width,1.f/resolved.viewport.height};
             fog.volumeOptions[1]=grid&&fog.volumeMinSteps[3]>0?1.f:0.f;
             glUseProgram(meshProgram_);glUniform1i(glGetUniformLocation(meshProgram_,"hdrOutput"),hdr_);fogUniform(meshProgram_,fog);bindFogGrid(meshProgram_,camera,aspect);
             const auto eye=camera.worldPosition();
             glUniform3f(glGetUniformLocation(meshProgram_,"cameraPosition"),eye.x,eye.y,eye.z);
-            matrix(meshProgram_,"inverseVp",camera.inverseViewProjection(aspect));
+            matrix(meshProgram_,"inverseVp",cloudInverseVp_);
             glUniform4f(glGetUniformLocation(meshProgram_,"waterViewport"),resolved.viewport.x,height_-resolved.viewport.y-resolved.viewport.height,resolved.viewport.width,resolved.viewport.height);
             glUniform2f(glGetUniformLocation(meshProgram_,"waterExtent"),width_,height_);
             const auto cameraWorld=camera.worldMatrix();const auto forward=normalized(Vec3{-cameraWorld.m[8],-cameraWorld.m[9],-cameraWorld.m[10]});
@@ -1803,10 +2023,11 @@ void WebGlRenderer::render(double updateMs,double intervalMs) {
             glViewport(resolved.viewport.x,height_-resolved.viewport.y-resolved.viewport.height,resolved.viewport.width,resolved.viewport.height);
             glScissor(resolved.x,height_-resolved.y-resolved.height,resolved.width,resolved.height);glDepthMask(GL_TRUE);glDepthRangef(0,1);
             if(view.clearColor) { const auto& color=*view.clearColor;glClearColor(color[0],color[1],color[2],color[3]);glClear(GL_COLOR_BUFFER_BIT); }
-            const double collectStart=emscripten_get_now();const auto& vp=camera.viewProjection(aspect);const DetailView detail{vp,resolved.viewport.width*quality_.detailScale,resolved.viewport.height*quality_.detailScale};
+            const double collectStart=emscripten_get_now();const DetailView detail{camera.viewProjection(aspect),resolved.viewport.width*quality_.detailScale,resolved.viewport.height*quality_.detailScale};
             frame_.collect(*scene_,instancing_,camera.visibilityMask(),culling_ ? &camera.frustum(aspect) : nullptr,quality_.lod ? &detail : nullptr,uploadCluster);
             prepareObjects();
             const auto& scene=frame_.sceneFrame();fx_.prepare(scene,camera.view());timing.collectMs+=emscripten_get_now()-collectStart;
+            textureMipRequests_.observe(scene,detail.viewProjection,resolved.viewport.width,resolved.viewport.height,quality_.textureMipResidency);
             const auto shadowResolution=std::min(quality_.shadowResolution,capabilities_.maxTextureDimension2D);
             activeLighting_=lightSelection_[resolved.index].prepare(scene.lights,camera,aspect,quality_,shadowResolution,shadowsEnabled_);
             if(resolved.index==resolved_.front().index) reportedLighting_=activeLighting_;
@@ -1823,7 +2044,7 @@ void WebGlRenderer::render(double updateMs,double intervalMs) {
             glBindFramebuffer(GL_FRAMEBUFFER,sampleCount_>1?msaaFramebuffer_:waterCapture_?sceneFramebuffer_:0);
             glViewport(resolved.viewport.x,height_-resolved.viewport.y-resolved.viewport.height,resolved.viewport.width,resolved.viewport.height);
             glScissor(resolved.x,height_-resolved.y-resolved.height,resolved.width,resolved.height);glEnable(GL_SCISSOR_TEST);
-            const auto reflection=waterReflection(scene.meshes,eye);
+            const auto reflection=planarReflection(scene.meshes,eye);
             glUniform1i(glGetUniformLocation(meshProgram_,"planarActive"),bool(reflection));
             if(reflection) {
                 const auto reflectedVp=vp*reflection->mirror;matrix(meshProgram_,"reflectionVp",reflectedVp);
@@ -1848,7 +2069,7 @@ void WebGlRenderer::render(double updateMs,double intervalMs) {
                 ++counters_.passes;reflectionPass_=false;glUniform1i(glGetUniformLocation(meshProgram_,"reflectionPass"),0);
                 glUniform3f(glGetUniformLocation(meshProgram_,"cameraPosition"),eye.x,eye.y,eye.z);
                 activeSky_=mainSky;activeCloud_=mainCloud;
-                cloudViewProjection_=vp;cloudInverseVp_=camera.inverseViewProjection(aspect);
+                cloudViewProjection_=vp;cloudInverseVp_=aaFrame_.jitter.x==0?camera.inverseViewProjection(aspect):inverse(vp);
                 glBindFramebuffer(GL_FRAMEBUFFER,sampleCount_>1 ? msaaFramebuffer_ : waterCapture_ ? sceneFramebuffer_ : 0);
             } else glUniform4f(glGetUniformLocation(meshProgram_,"reflectionPlane"),0,0,0,0);
             drawCloudGrid();
@@ -1891,28 +2112,48 @@ void WebGlRenderer::render(double updateMs,double intervalMs) {
                 for(const auto& batch:fx_.batches(static_cast<RenderLayer>(layer))) {
                     if(batch.ribbon)drawRibbon(batch,vp);else if(batch.particle) drawParticles(batch,camera,vp);else drawMesh(scene.meshes[batch.first],vp);
                 }
+                if(layer==std::size_t(RenderLayer::World)&&aaFbo_[1]&&sampleCount_==1&&
+                   aaFrame_.motionView()&&!underwaterViews_[ordinal])
+                    drawAaMotion(resolved,scene,vp);
                 if(layer==std::size_t(RenderLayer::World)&&underwaterViews_[ordinal]) {
                     captureWater();drawUnderwater(*underwaterViews_[ordinal],camera,resolved);
                 }
+                if(hdr_&&layer==std::size_t(RenderLayer::World)&&camera.lens().focusBlur>0)captureWater();
             }
             ++ordinal;timing.encodeMs+=emscripten_get_now()-encodeStart;
         }
         if(sampleCount_>1||(waterCapture_&&!hdr_)) {
             // View scissor must not clip the full-canvas resolve.
-            glDisable(GL_SCISSOR_TEST);glBindFramebuffer(GL_READ_FRAMEBUFFER,sampleCount_>1 ? msaaFramebuffer_ : sceneFramebuffer_);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,hdr_?sceneFramebuffer_:0);
+            glDisable(GL_SCISSOR_TEST);glBindFramebuffer(GL_READ_FRAMEBUFFER,sampleCount_>1 ? msaaFramebuffer_ : sceneFramebuffer_);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,hdr_?sceneFramebuffer_:aaFbo_[0]);
             glBlitFramebuffer(0,0,width_,height_,0,0,width_,height_,GL_COLOR_BUFFER_BIT,GL_NEAREST);
             ++counters_.passes;
         }
         glBindFramebuffer(GL_FRAMEBUFFER,0);
-        if(hdr_)drawPost();
+        if(hdr_)drawPost(intervalMs);
+        else meterValid_=false;
+        if(aaFbo_[0])drawAa();
         budgeted_=false;drawGui(started);glDepthMask(GL_TRUE);glDisable(GL_SCISSOR_TEST);
         // Drop stale asset references before pruning backend caches.
         for(auto it=meshes_.begin();it!=meshes_.end();) { if(it->second.source.expired()) { eraseMesh(it->second);it=meshes_.erase(it); }else ++it; }
-        for(auto it=textures_.begin();it!=textures_.end();) { if(it->second.source.expired()) { glDeleteTextures(1,&it->second.image);it=textures_.erase(it); }else ++it; }
+        for(auto* cache:{&textures_,&anisotropicTextures_,&residentMaterialTextures_})
+            for(auto it=cache->begin();it!=cache->end();) { if(it->second.source.expired()) { glDeleteTextures(1,&it->second.image);it=cache->erase(it); }else ++it; }
         counters_.assetUploadBytes=uploadAdmission_.bytes();counters_.assetUploadResources=uploadAdmission_.resources();
-        counters_.cachedMeshes=meshes_.size();counters_.cachedTextures=textures_.size();counters_.width=width_;counters_.height=height_;
+        counters_.cachedMeshes=meshes_.size();counters_.cachedTextures=textures_.size()+anisotropicTextures_.size()+residentMaterialTextures_.size();counters_.width=width_;counters_.height=height_;
         for(const auto& [key,gpu]:meshes_) { counters_.gpuMeshBytes+=gpu.bytes;counters_.cpuAssetBytes+=gpu.bytes; }
-        for(const auto& [key,gpu]:textures_) { counters_.gpuTextureBytes+=gpu.bytes;counters_.cpuAssetBytes+=gpu.bytes; }
+        for(auto* cache:{&textures_,&anisotropicTextures_,&residentMaterialTextures_})
+            for(const auto& [key,gpu]:*cache) {
+                counters_.gpuTextureBytes+=gpu.bytes;
+                if(cache==&residentMaterialTextures_) {
+                    counters_.partialMipTextures+=gpu.mips.first!=0;
+                    counters_.textureMipResidentBytes+=gpu.mips.uploadedBytes;
+                    counters_.textureMipFullBytes+=gpu.bytes;
+                    for(const auto& mip:gpu.generated) counters_.cpuAssetBytes+=mip.pixels.size();
+                }
+                if(const auto source=gpu.source.lock()) {
+                    counters_.cpuAssetBytes+=source->pixels.size();
+                    for(const auto& tail:source->cookedMipTails) for(const auto& mip:tail) counters_.cpuAssetBytes+=mip.pixels.size();
+                }
+            }
         counters_.gpuTextureBytes+=environmentBytes_;
         for(const auto& [key,surface]:surfaces_) {
             if(const auto target=surface.source.lock()) {
@@ -1982,10 +2223,170 @@ void WebGlRenderer::drawShadows(const ClusterPageUpload& uploadCluster) {
 }
 
 void WebGlRenderer::releasePost(bool lost) {
+    if(!lost){glDeleteFramebuffers(2,meterFbos_);glDeleteTextures(2,meterTextures_);}
+    meterFbos_[0]=meterFbos_[1]=meterTextures_[0]=meterTextures_[1]=0;meterValid_=false;
     if(!lost){glDeleteFramebuffers(1,&bloomFramebuffer_);glDeleteTextures(1,&bloomTexture_);glDeleteProgram(postProgram_);glDeleteVertexArrays(1,&postVao_);}
     bloomFramebuffer_=bloomTexture_=postProgram_=postVao_=0;bloomWidth_=bloomHeight_=0;
 }
-void WebGlRenderer::drawPost() {
+void WebGlRenderer::releaseAa(bool lost) {
+    if(!lost){glDeleteFramebuffers(3,aaFbo_);glDeleteTextures(3,aaTexture_);glDeleteProgram(aaProgram_);}
+    if(!lost){
+        glDeleteFramebuffers(1,&aaMotionFbo_);glDeleteTextures(1,&aaMotionTexture_);
+        glDeleteProgram(aaMotionProgram_);glDeleteBuffers(1,&aaMotionVertices_);glDeleteVertexArrays(1,&aaMotionVao_);
+    }
+    aaMotionFbo_=aaMotionTexture_=aaMotionProgram_=aaMotionVertices_=aaMotionVao_=0;
+    std::fill_n(aaFbo_,3,0);std::fill_n(aaTexture_,3,0);aaProgram_=0;
+    aaInputExtent_=aaHistoryExtent_={0,0};aaFrame_.reset();
+}
+void WebGlRenderer::prepareAa() {
+    if(quality_.screenAntiAliasing==ScreenAntiAliasing::Off){if(aaFbo_[0])releaseAa();return;}
+    const bool temporal=quality_.screenAntiAliasing!=ScreenAntiAliasing::Fxaa;
+    if(aaInputExtent_.width==width_&&aaInputExtent_.height==height_&&aaHistoryExtent_.width==aaOutput_.width&&
+       aaHistoryExtent_.height==aaOutput_.height&&bool(aaFbo_[1])==temporal)return;
+    GLuint images[3]{},fbos[3]{};const int count=temporal?3:1;
+    if(!aaProgram_)aaProgram_=program(post_vertex_glsl,screen_aa_glsl);
+    glGenTextures(count,images);glGenFramebuffers(count,fbos);
+    for(int i=0;i<count;++i) {
+        glBindTexture(GL_TEXTURE_2D,images[i]);
+        glTexStorage2D(GL_TEXTURE_2D,1,GL_RGB8,i?aaOutput_.width:width_,i?aaOutput_.height:height_);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        glBindFramebuffer(GL_FRAMEBUFFER,fbos[i]);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,images[i],0);
+        if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE){
+            glDeleteFramebuffers(count,fbos);glDeleteTextures(count,images);throw std::runtime_error("Cannot allocate screen anti-aliasing targets");
+        }
+    }
+    glDeleteFramebuffers(3,aaFbo_);glDeleteTextures(3,aaTexture_);std::copy_n(images,3,aaTexture_);std::copy_n(fbos,3,aaFbo_);
+    glDeleteFramebuffers(1,&aaMotionFbo_);glDeleteTextures(1,&aaMotionTexture_);
+    aaMotionFbo_=aaMotionTexture_=0;
+    aaInputExtent_={width_,height_};aaHistoryExtent_=aaOutput_;aaFrame_.reset();
+}
+void WebGlRenderer::drawAaMotion(const ResolvedRenderView& resolved,const SceneFrame& frame,const Mat4& vp) {
+    if(frame.meshes.size()>ScreenAaFrame::motionDrawBudget)return;
+    if(!aaMotionProgram_) {
+        constexpr char vertex[] = R"GLSL(#version 300 es
+precision highp float;
+layout(location=0) in vec3 position;
+layout(location=1) in vec3 lastPosition;
+uniform mat4 viewProjection,model,previous;
+uniform bool priorSkin;
+out vec4 currentClip,priorClip;
+void main(){
+    currentClip=viewProjection*(model*vec4(position,1));
+    priorClip=previous*vec4(priorSkin?lastPosition:position,1);
+    gl_Position=currentClip;
+    gl_Position.z=2.*gl_Position.z-gl_Position.w;
+}
+)GLSL";
+        constexpr char fragment[] = R"GLSL(#version 300 es
+precision highp float;
+precision highp int;
+in vec4 currentClip,priorClip;
+uniform vec4 scaleAndJitter;
+out vec4 motion;
+void main(){
+    motion=vec4(1./255.,0,0,0);
+    if(priorClip.w<=0.)return;
+    vec3 prior=priorClip.xyz/priorClip.w;
+    if(any(greaterThan(abs(prior.xy),vec2(1)))||prior.z<0.||prior.z>1.)return;
+    vec2 delta=(prior.xy-currentClip.xy/currentClip.w)*scaleAndJitter.xy+scaleAndJitter.zw;
+    uvec2 code=uvec2(round(clamp(delta,-1.,1.)*32765.+32768.));
+    motion=vec4(float(code.x%256u),float(code.x/256u),float(code.y%256u),float(code.y/256u))/255.;
+}
+)GLSL";
+        aaMotionProgram_=program(vertex,fragment);
+        glGenVertexArrays(1,&aaMotionVao_);glGenBuffers(1,&aaMotionVertices_);
+    }
+    if(!aaMotionFbo_) {
+        glGenTextures(1,&aaMotionTexture_);glBindTexture(GL_TEXTURE_2D,aaMotionTexture_);
+        glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,width_,height_);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        glGenFramebuffers(1,&aaMotionFbo_);glBindFramebuffer(GL_FRAMEBUFFER,aaMotionFbo_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,aaMotionTexture_,0);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER,aaMotionFbo_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,sceneDepth_,0);
+    if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)
+        throw std::runtime_error("Cannot attach motion vector target to World depth");
+    const float zero[4]{};
+    glDisable(GL_SCISSOR_TEST);glClearBufferfv(GL_COLOR,0,zero);glEnable(GL_SCISSOR_TEST);
+    const bool dither=glIsEnabled(GL_DITHER);
+    glDisable(GL_DITHER);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);glDepthFunc(GL_EQUAL);
+    glUseProgram(aaMotionProgram_);matrix(aaMotionProgram_,"viewProjection",vp);
+    const auto& viewport=resolved.viewport;
+    std::size_t historyBytes=0;
+    for(const auto& draw:frame.meshes) {
+        if(!ScreenAaFrame::motionDrawEligible(draw))continue;
+        const auto found=meshes_.find(draw.mesh.get());
+        if(found==meshes_.end())continue;
+        auto [constants,previous]=aaFrame_.motionDraw(draw,vp,viewport,{width_,height_},true);
+        if(!aaFrame_.reuse)continue;
+        auto& gpu=found->second;
+        if(draw.skinPose||gpu.deformed)mesh(draw);
+        glBindVertexArray(aaMotionVao_);glBindBuffer(GL_ARRAY_BUFFER,gpu.vertices);
+        glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),nullptr);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,gpu.indices);
+        bool lastSkinChanged=previous&&previous->revision!=draw.skinPose->revision;
+        const auto bytes=draw.mesh->vertices.size()*sizeof(Vec3);
+        if(lastSkinChanged&&bytes>ScreenAaFrame::motionUploadBudget-historyBytes) {
+            lastSkinChanged=false;constants.previous={};
+        }
+        glUniform1i(glGetUniformLocation(aaMotionProgram_,"priorSkin"),lastSkinChanged);
+        if(lastSkinChanged) {
+            const auto& vertices=draw.mesh->vertices;
+            aaMotionPositions_.resize(vertices.size());
+            for(std::size_t i=0;i<vertices.size();++i) {
+                const auto& skin=draw.mesh->skin[i];
+                Vec3 position{};
+                for(std::size_t j=0;j<4;++j) {
+                    if(skin.weights[j]!=0)
+                        position=position+transformPoint(previous->bones[skin.joints[j]].transform,
+                            vertices[i].position)*skin.weights[j];
+                }
+                aaMotionPositions_[i]=position;
+            }
+            glBindBuffer(GL_ARRAY_BUFFER,aaMotionVertices_);
+            glBufferData(GL_ARRAY_BUFFER,bytes,aaMotionPositions_.data(),GL_STREAM_DRAW);
+            glEnableVertexAttribArray(1);glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,sizeof(Vec3),nullptr);
+            ++counters_.uploadCalls;counters_.uploadBytes+=bytes;historyBytes+=bytes;
+        } else glDisableVertexAttribArray(1);
+        matrix(aaMotionProgram_,"model",constants.model);
+        matrix(aaMotionProgram_,"previous",constants.previous);
+        glUniform4fv(glGetUniformLocation(aaMotionProgram_,"scaleAndJitter"),1,constants.scaleAndJitter.data());
+        glDrawElements(GL_TRIANGLES,draw.indexCount,GL_UNSIGNED_INT,
+            reinterpret_cast<void*>(std::size_t(draw.firstIndex)*sizeof(std::uint32_t)));
+        ++(draw.skinPose?aaMotionSkinDraws_:aaMotionRigidDraws_);
+        ++counters_.drawCalls;counters_.triangles+=draw.indexCount/3;
+    }
+    if(dither)glEnable(GL_DITHER);
+    glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);glBindFramebuffer(GL_FRAMEBUFFER,sceneFramebuffer_);
+    aaMotionEncoded_=true;++counters_.passes;
+}
+void WebGlRenderer::drawAa() {
+    const bool temporal=bool(aaFbo_[1]);
+    const auto params=aaFrame_.parameters(aaOutput_,true,aaMotionEncoded_);
+    glBindFramebuffer(GL_FRAMEBUFFER,temporal?aaFbo_[1+aaIndex_]:0);
+    glViewport(0,0,aaOutput_.width,aaOutput_.height);glDisable(GL_SCISSOR_TEST);glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);glDisable(GL_BLEND);glUseProgram(aaProgram_);glBindVertexArray(postVao_);
+    glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D,aaTexture_[0]);
+    glActiveTexture(GL_TEXTURE1);glBindSampler(1,0);glBindTexture(GL_TEXTURE_2D,aaTexture_[temporal?1+(aaIndex_^1):0]);
+    glActiveTexture(GL_TEXTURE2);glBindSampler(2,0);glBindTexture(GL_TEXTURE_2D,aaMotionEncoded_?aaMotionTexture_:aaTexture_[0]);
+    glUniform1i(glGetUniformLocation(aaProgram_,"motionImage"),2);
+    glUniform1i(glGetUniformLocation(aaProgram_,"sourceImage"),0);glUniform1i(glGetUniformLocation(aaProgram_,"historyImage"),1);
+    glUniform4fv(glGetUniformLocation(aaProgram_,"aaOutput"),1,params.data());glUniform4fv(glGetUniformLocation(aaProgram_,"aaFrame"),1,params.data()+4);
+    glDrawArrays(GL_TRIANGLES,0,3);++counters_.passes;++counters_.drawCalls;++counters_.triangles;
+    if(temporal){
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
+        glBlitFramebuffer(0,0,aaOutput_.width,aaOutput_.height,0,0,aaOutput_.width,aaOutput_.height,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+        aaIndex_^=1;++counters_.passes;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER,0);glActiveTexture(GL_TEXTURE0);
+    counters_.gpuTextureBytes+=std::uint64_t(width_)*height_*(aaMotionTexture_?8:4)+
+        (temporal?std::uint64_t(aaOutput_.width)*aaOutput_.height*8:0);
+}
+void WebGlRenderer::drawPost(double intervalMs) {
     const auto w=std::max(1u,(width_+3)/4),h=std::max(1u,(height_+3)/4);
     if(bloomWidth_!=w||bloomHeight_!=h) {
         glDeleteTextures(1,&bloomTexture_);glDeleteFramebuffers(1,&bloomFramebuffer_);
@@ -2000,16 +2401,55 @@ void WebGlRenderer::drawPost() {
     }
     glDisable(GL_SCISSOR_TEST);glDisable(GL_DEPTH_TEST);glDepthMask(GL_FALSE);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
     glUseProgram(postProgram_);glBindVertexArray(postVao_);const auto& p=quality_.post;
-    glUniform4f(glGetUniformLocation(postProgram_,"params"),std::exp2(p.exposure),p.bloomStrength,p.bloomThreshold,0);
-    glUniform4f(glGetUniformLocation(postProgram_,"grade"),p.saturation,p.contrast,float(p.toneMapper),0);
+    glUniform4f(glGetUniformLocation(postProgram_,"params"),std::exp2(p.exposure),p.bloomStrength,p.bloomThreshold,float(p.autoExposure));
+    glUniform4f(glGetUniformLocation(postProgram_,"grade"),p.saturation,p.contrast,float(p.toneMapper),p.exposureBlend(intervalMs,meterValid_));
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,sceneColor_);glUniform1i(glGetUniformLocation(postProgram_,"sourceColor"),0);
     glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,sceneColor_);glUniform1i(glGetUniformLocation(postProgram_,"bloomColor"),1);
+    GLuint metered=sceneColor_;
+    if(p.autoExposure) {
+        if(!meterTextures_[0]) {
+            glGenTextures(2,meterTextures_);glGenFramebuffers(2,meterFbos_);
+            for(int i=0;i<2;++i) {
+                glBindTexture(GL_TEXTURE_2D,meterTextures_[i]);
+                glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA16F,1,1);
+                glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+                glBindFramebuffer(GL_FRAMEBUFFER,meterFbos_[i]);
+                glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,meterTextures_[i],0);
+                if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)throw std::runtime_error("Cannot create exposure meter");
+            }
+        }
+        const auto next=1u-meterIndex_;
+        glBindFramebuffer(GL_FRAMEBUFFER,meterFbos_[next]);glViewport(0,0,1,1);
+        glBindTexture(GL_TEXTURE_2D,meterValid_?meterTextures_[meterIndex_]:sceneColor_);
+        glUniform1i(glGetUniformLocation(postProgram_,"meterExposure"),1);glDrawArrays(GL_TRIANGLES,0,3);
+        glUniform1i(glGetUniformLocation(postProgram_,"meterExposure"),0);
+        metered=meterTextures_[next];meterIndex_=next;glBindTexture(GL_TEXTURE_2D,metered);
+        ++counters_.passes;++counters_.drawCalls;++counters_.triangles;
+    }
+    meterValid_=p.autoExposure;
     if(p.bloomStrength>0) {
         glBindFramebuffer(GL_FRAMEBUFFER,bloomFramebuffer_);glViewport(0,0,w,h);glUniform1i(glGetUniformLocation(postProgram_,"extractBloom"),1);glDrawArrays(GL_TRIANGLES,0,3);
         ++counters_.passes;++counters_.drawCalls;++counters_.triangles;
     }
-    glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,width_,height_);glBindTexture(GL_TEXTURE_2D,bloomTexture_);
+    glBindFramebuffer(GL_FRAMEBUFFER,aaFbo_[0]);glViewport(0,0,width_,height_);glBindTexture(GL_TEXTURE_2D,p.bloomStrength>0?bloomTexture_:metered);
+    glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,waterDepth_);glUniform1i(glGetUniformLocation(postProgram_,"lensDepth"),2);
+    glUniform4f(glGetUniformLocation(postProgram_,"lensRect"),0,0,0,0);
     glUniform1i(glGetUniformLocation(postProgram_,"extractBloom"),0);glDrawArrays(GL_TRIANGLES,0,3);
+    forLensViews(views_,resolved_,waterTime_,[&](const auto& view,const LensUniform& lens) {
+        glEnable(GL_SCISSOR_TEST);glScissor(view.x,height_-view.y-view.height,view.width,view.height);
+        glUniform4fv(glGetUniformLocation(postProgram_,"lensRect"),1,lens.rect.data());
+        glUniform4fv(glGetUniformLocation(postProgram_,"lensEffects"),1,lens.effects.data());
+        glUniform4fv(glGetUniformLocation(postProgram_,"lensFocus"),1,lens.focus.data());
+        glUniform4fv(glGetUniformLocation(postProgram_,"lensOptions"),1,lens.options.data());
+        if(lens.options[2]>0) {
+            const auto count=GLsizei(lens.options[2]);
+            glUniform4fv(glGetUniformLocation(postProgram_,"lensInstructions[0]"),count,lens.instructions.front().data());
+            glUniform4fv(glGetUniformLocation(postProgram_,"lensConstants[0]"),count,lens.constants.front().data());
+        }
+        glDrawArrays(GL_TRIANGLES,0,3);++counters_.passes;++counters_.drawCalls;++counters_.triangles;
+    });
+    glDisable(GL_SCISSOR_TEST);
     glActiveTexture(GL_TEXTURE0);glDepthMask(GL_TRUE);++counters_.passes;++counters_.drawCalls;++counters_.triangles;
     counters_.gpuTextureBytes+=std::uint64_t(w)*h*8;
 }

@@ -26,6 +26,10 @@ public:
     void clearEffects() noexcept override;
     bool seekStream(std::uint32_t,double) noexcept override;
     double streamPosition(std::uint32_t) const noexcept override;
+    AudioPlaybackSnapshot playbackSnapshot(std::uint32_t) const noexcept override;
+    bool startPcmQueue(std::uint32_t,const AudioPcmQueueOptions&,const AudioPlayOptions&,float) override;
+    bool appendPcm(std::uint32_t,std::uint64_t,std::span<const float>) override;
+    bool finishPcm(std::uint32_t) noexcept override;
 private:
     std::uint32_t device_;
 };

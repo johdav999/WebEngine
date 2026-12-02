@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="editor-layout.css">
   <link rel="stylesheet" href="material-graph.css">
   <link rel="stylesheet" href="audio-system.css">
+  <link rel="stylesheet" href="clip-recorder.css">
   <link rel="stylesheet" href="editor-route.css">
   <script src="performance.js" defer></script>
   <script src="performance-timeline.js" defer></script>
@@ -19,6 +20,7 @@
   <script src="audio.js" defer></script>
   <script src="audio-panel.js" defer></script>
   <script src="audio-system.js" defer></script>
+  <script src="clip-recorder.js" defer></script>
   <script src="audio-system-panel.js" defer></script>
   <script src="cinematic.js" defer></script>
     <script src="replay.js" defer></script>
@@ -93,6 +95,13 @@
           </div>
         </div>
       </div>
+      <div class="clip-controls" aria-label="Gameplay video" role="group">
+        <div class="clip-actions">
+          <button id="clip-toggle" type="button" data-clip-control disabled>Record Clip</button>
+          <a id="clip-download" hidden>Download Clip</a>
+        </div>
+        <output id="clip-status" role="status" hidden></output>
+      </div>
       <div class="view-footer"><span><span class="dot" id="status-dot"></span><span id="status" role="status">Preparing engine…</span></span><button id="mobile-preview-open" type="button" aria-controls="mobile-preview-toolbar" data-preview-control>Mobile preview</button><span>DRAG / ARROWS TO ORBIT <b>·</b> SHIFT TO PAN <b>·</b> SCROLL / PINCH TO ZOOM</span></div>
       <section id="cutscene-game-controls" class="inspector-section" aria-label="The Gate controls" hidden>
         <p id="cutscene-game-status" role="status">Gate closed. Move with A/D or the buttons.</p>
@@ -114,7 +123,8 @@
       <section class="inspector-section" aria-labelledby="quality-heading">
         <h3 id="quality-heading">Rendering quality</h3>
         <label>Profile <select id="quality-profile" disabled><option value="0">Low</option><option value="1" selected>Balanced</option><option value="2">High</option><option value="custom" disabled>Custom</option></select></label>
-        <label>Anti-aliasing <select id="quality-msaa" disabled><option value="1">Off</option><option value="4">4× MSAA</option></select></label>
+        <label>Multisampling <select id="quality-msaa" disabled><option value="1">Off</option><option value="4">4× MSAA</option></select></label>
+        <label>Screen anti-aliasing <select id="quality-screen-aa" disabled><option value="0">Off</option><option value="1">FXAA</option><option value="2">TAA</option><option value="3">TAAU (67% input)</option></select></label>
         <details><summary>Resolution and shadow budgets</summary>
           <form id="quality-form">
             <label>Resolution scale <input id="quality-scale" type="number" min="0.25" max="2" step="0.05" value="1" required disabled></label>
@@ -431,7 +441,10 @@
         <div class="buttons"><button id="water-open">Open water demo</button><button id="water-return">Return to demo</button></div>
         <label><span>View</span><select id="water-view"><option value="0">Above water</option><option value="1">Underwater</option><option value="2">Deep underwater</option></select></label>
         <label><span>Object interactions</span><select id="water-interactions"><option value="1">Ripples and wakes</option><option value="2">Contact ripples</option><option value="3">Moving wake</option><option value="0">Off</option></select></label>
-        <label><span>Water surface</span><select id="water-preset"><option value="0">Animated lake</option><option value="1">Still water</option><option value="29">Calm interaction pool</option><option value="2">Reflections off</option><option value="3">Environment reflections (WebGPU)</option><option value="25">Caustics off</option><option value="26">Still caustics</option><option value="19">Underwater effects off</option><option value="20">Underwater absorption off</option><option value="21">Underwater fog off</option><option value="14">Planar reflections off</option><option value="15">Still planar mirror</option><option value="8">Refraction off</option><option value="9">Shoreline foam off</option><option value="10">Reflective surface only</option></select></label>
+        <label><span>Water surface</span><select id="water-preset"><option value="0">Animated lake</option><option value="30">Spectral ocean · three cascades</option><option value="31">Spectral ocean · one cascade</option><option value="32">Spectral ocean · foam hidden</option><option value="33">Ocean wakes only</option><option value="1">Still water</option><option value="29">Calm interaction pool</option><option value="2">Reflections off</option><option value="3">Environment reflections (WebGPU)</option><option value="25">Caustics off</option><option value="26">Still caustics</option><option value="19">Underwater effects off</option><option value="20">Underwater absorption off</option><option value="21">Underwater fog off</option><option value="14">Planar reflections off</option><option value="15">Still planar mirror</option><option value="8">Refraction off</option><option value="9">Shoreline foam off</option><option value="10">Reflective surface only</option></select></label>
+        <label><input type="checkbox" id="ocean-propulsion" checked> Boat propulsion (spectral ocean)</label>
+        <p>The floating hull uses buoyancy and water drag. Turn propulsion off to watch it drift, pitch and roll.</p>
+        <button id="ocean-reset">Reset ocean and boat</button>
       </section><section class="inspector-section controls"><h3>Scene controls</h3><label><span>Directional light</span><input id="sun" type="checkbox" checked disabled></label><label><span>Sun shadows</span><input id="shadows" type="checkbox" checked disabled></label><label><span>Moving point light</span><input id="point" type="checkbox" checked disabled></label><div class="buttons"><button id="pause" disabled>Pause motion</button><button id="reset" disabled>Reset camera</button></div></section>
       <section class="inspector-section importer"><h3>3D model</h3><div class="buttons"><button id="import-fbx" disabled>Import model</button><button id="restore-demo" disabled>Restore demo</button></div><input id="fbx-file" type="file" accept=".fbx,.glb,.webengine.zip,.png,.jpg,.jpeg,.tga,.bmp" multiple hidden disabled><p id="import-status" role="status">Select an FBX, GLB, or WebEngine bundle · 32 MB each</p><p id="texture-info" role="status">Embedded base-color textures load automatically.</p><button id="apply-texture" disabled>Override texture</button><input id="texture-file" type="file" accept=".png,.jpg,.jpeg,.tga,.bmp" hidden disabled></section>
       <section class="inspector-section animation-panel"><h3>Skeletal animation</h3><button id="skeletal-demo" disabled>Load animated FBX demo</button><p id="animation-info">Import a skeletal FBX or GLB with animation clips.</p>

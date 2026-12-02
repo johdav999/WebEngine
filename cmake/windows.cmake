@@ -38,7 +38,7 @@ if(WEBENGINE_WINDOWS_D3D12)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   set(_d3d_shaders "${CMAKE_CURRENT_BINARY_DIR}/generated/d3d12_shaders.hpp")
   set(_d3d_binary)
-  foreach(_entry meshVS meshPS unlitPS guiVS guiPS shadowVS shadowPS fullVS skyVS skySphereVS skyPS skyVolumePS cloudGridPS cloudShadowPS bloomPS compositePS skinVS skinShadowVS waterCapturePS waterCaptureMsPS underwaterPS particleVS ribbonVS fxPS instanceVS instanceShadowVS instanceSkinVS instanceSkinShadowVS windVS windShadowVS instanceWindVS instanceWindShadowVS fogGridPS fogLightCachePS)
+  foreach(_entry meshVS meshPS unlitPS guiVS guiPS shadowVS shadowPS fullVS skyVS skySphereVS skyPS skyVolumePS cloudGridPS cloudShadowPS bloomPS compositePS skinVS skinShadowVS waterCapturePS waterCaptureMsPS underwaterPS particleVS ribbonVS fxPS instanceVS instanceShadowVS instanceSkinVS instanceSkinShadowVS windVS windShadowVS instanceWindVS instanceWindShadowVS fogGridPS fogLightCachePS screenAaPS meterPS motionRigidVS motionSkinVS motionPS)
     if(_entry MATCHES "VS$")
       set(_profile vs_6_0)
     else()
@@ -48,7 +48,9 @@ if(WEBENGINE_WINDOWS_D3D12)
     add_custom_command(OUTPUT "${_binary}"
       COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
       COMMAND "${WEBENGINE_DXC_DIR}/bin/x64/dxc.exe" -T ${_profile} -E ${_entry} -O3 -WX -Fo "${_binary}" "${_desktop_engine_root}/shaders/desktop_d3d12.hlsl"
-      DEPENDS "${_desktop_engine_root}/shaders/desktop_diffuse_gi.hlsli"
+      DEPENDS "${_desktop_engine_root}/shaders/desktop_screen_aa.hlsli" "${_desktop_engine_root}/shaders/screen_aa.inc"
+              "${_desktop_engine_root}/shaders/camera_lens.inc"
+              "${_desktop_engine_root}/shaders/desktop_diffuse_gi.hlsli"
               "${_desktop_engine_root}/shaders/desktop_screen_reflections.hlsli"
               "${_desktop_engine_root}/shaders/desktop_d3d12.hlsl" "${_desktop_engine_root}/shaders/desktop_fog.hlsli" "${_desktop_engine_root}/shaders/desktop_fog_volume.hlsli" "${_desktop_engine_root}/shaders/desktop_fog_grid.hlsli" "${_desktop_engine_root}/shaders/desktop_environment.hlsli" "${_desktop_engine_root}/shaders/desktop_layers.hlsli" "${_desktop_engine_root}/shaders/desktop_water_surface.hlsli" "${_desktop_engine_root}/shaders/desktop_water_passes.hlsli" "${_desktop_engine_root}/shaders/desktop_fx.hlsli" VERBATIM)
     list(APPEND _d3d_binary "${_binary}")
@@ -62,7 +64,7 @@ if(WEBENGINE_WINDOWS_D3D12)
   target_compile_definitions(engine_renderer_d3d12 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
   target_compile_options(engine_renderer_d3d12 PRIVATE /W4 /utf-8)
 endif()
-add_library(engine_platform_windows STATIC src/desktop/desktop_files.cpp src/desktop/sdl_audio.cpp src/desktop/audio_stream.cpp src/desktop/desktop_assets.cpp)
+add_library(engine_platform_windows STATIC src/desktop/desktop_files.cpp src/desktop/sdl_audio.cpp src/desktop/audio_stream.cpp src/desktop/desktop_assets.cpp src/desktop/clip_encoder.cpp)
 add_library(WebEngine::Platform ALIAS engine_platform_windows)
 target_include_directories(engine_platform_windows PRIVATE "${_desktop_engine_root}/src")
 target_link_libraries(engine_platform_windows PUBLIC engine_core PRIVATE SDL3::SDL3 comdlg32 Threads::Threads mfplat mfreadwrite mfuuid ole32 propsys)
@@ -303,6 +305,10 @@ if(BUILD_TESTING)
     set_tests_properties(desktop_pointer_d3d12 PROPERTIES TIMEOUT 90)
   endif()
   add_executable(webengine_windows_smoke tests/windows_vehicle_smoke.cpp)
+  add_executable(windows_clip_smoke tests/windows_clip_smoke.cpp)
+  target_link_libraries(windows_clip_smoke PRIVATE WebEngine::Desktop SDL3::SDL3)
+  target_compile_options(windows_clip_smoke PRIVATE /W4 /utf-8)
+  add_dependencies(windows_clip_smoke webengine_windows)
   add_executable(windows_replay_smoke tests/windows_replay_smoke.cpp)
   target_link_libraries(windows_replay_smoke PRIVATE WebEngine::Desktop SDL3::SDL3)
   target_compile_options(windows_replay_smoke PRIVATE /W4 /utf-8)
@@ -339,6 +345,7 @@ add_custom_command(TARGET webengine_windows POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_desktop_engine_root}/third_party/cgltf/LICENSE" "$<TARGET_FILE_DIR:webengine_windows>/cgltf-LICENSE.txt"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_desktop_engine_root}/third_party/meshoptimizer/LICENSE.md" "$<TARGET_FILE_DIR:webengine_windows>/meshoptimizer-LICENSE.txt"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_desktop_engine_root}/third_party/stb/LICENSE" "$<TARGET_FILE_DIR:webengine_windows>/stb-LICENSE.txt"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${_desktop_engine_root}/third_party/ocean" "$<TARGET_FILE_DIR:webengine_windows>/licenses/ocean"
   COMMENT "Copying SDL3 runtime beside the Windows proof")
 
 if(WEBENGINE_WINDOWS_DAWN)

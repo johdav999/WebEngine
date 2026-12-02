@@ -184,6 +184,10 @@ before the host destroys its window.
 and captureError while stepping. The callback owns its readback buffer/data and
 does not borrow application objects. Shutdown cancels pending capture and exposes
 its cancellation through captureError. `baseDirectory` resolves bundled files.
+
+For playable video with optional game audio, use `startClipRecording`,
+`stopClipRecording` and `clipRecordingStatus`. See the
+[gameplay video recording contract](clip-recording.md#native-windows).
 Capture/diagnostic APIs are suitable for acceptance tooling, not a claim of a
 complete resource/loading/file service.
 

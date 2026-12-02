@@ -50,6 +50,11 @@ std::shared_ptr<const AudioStreamAsset> AudioStreamAsset::create(std::string uri
     for(unsigned char c:uri)if(c<=32||c==127)throw std::invalid_argument("Invalid audio stream URI");
     return std::shared_ptr<const AudioStreamAsset>(new AudioStreamAsset(std::move(uri)));
 }
+void AudioPcmQueueOptions::validate() const {
+    if(sampleRate<8000||sampleRate>192000||channels<1||channels>2||maxBufferedFrames<2||
+       maxBufferedFrames>sampleRate*30u||std::uint64_t(maxBufferedFrames)*channels>4*1024*1024)
+        throw std::invalid_argument("Invalid incoming PCM format or budget");
+}
 void AudioReverbSettings::validate() const {
     volume(wet);
     if(!std::isfinite(decaySeconds)||decaySeconds<.1f||decaySeconds>8||!std::isfinite(preDelaySeconds)||preDelaySeconds<0||preDelaySeconds>.2f)
@@ -116,7 +121,7 @@ AudioVoiceId AudioSystem::playStream(std::shared_ptr<const AudioStreamAsset> str
     if(!stream)throw std::invalid_argument("Audio requires a stream asset");
     return startVoice({},std::move(stream),options);
 }
-AudioVoiceId AudioSystem::startVoice(std::shared_ptr<const SoundAsset> sound,std::shared_ptr<const AudioStreamAsset> stream,AudioPlayOptions options) {
+AudioVoiceId AudioSystem::startVoice(std::shared_ptr<const SoundAsset> sound,std::shared_ptr<const AudioStreamAsset> stream,AudioPlayOptions options,std::optional<AudioPcmQueueOptions> queue) {
     volume(options.volume);rateValid(options.playbackRate);seconds(options.offsetSeconds);positionValid(options.position);
     volume(options.reverbSend);
     if(options.bus==AudioBusId{}) options.bus=masterBus();
@@ -126,15 +131,40 @@ AudioVoiceId AudioSystem::startVoice(std::shared_ptr<const SoundAsset> sound,std
         throw std::invalid_argument("Invalid audio playback options");
     if(voices_.size()>=maxVoices_||nextVoice_==std::numeric_limits<std::uint32_t>::max()) return {};
     const auto id=nextVoice_++;
-    Voice candidate;candidate.sound=std::move(sound);candidate.stream=std::move(stream);candidate.options=options;
+    Voice candidate;candidate.sound=std::move(sound);candidate.stream=std::move(stream);candidate.options=options;candidate.queue=queue;
     auto [it,inserted]=voices_.emplace(id,std::move(candidate));(void)inserted;
     try {
         const auto& v=it->second;
-        const bool started=v.stream?backend_->startStream(id,*v.stream,options,effectiveGain(v)):backend_->start(id,*v.sound,options,effectiveGain(v));
+        const bool started=v.queue?backend_->startPcmQueue(id,*v.queue,options,effectiveGain(v)):v.stream?backend_->startStream(id,*v.stream,options,effectiveGain(v)):backend_->start(id,*v.sound,options,effectiveGain(v));
         if(!started) { voices_.erase(it);return {}; }
         backend_->environment(id,20000,options.reverbSend);
     } catch(...) { backend_->stop(id);voices_.erase(it);throw; }
     return {identity_,id};
+}
+AudioVoiceId AudioSystem::playPcmQueue(AudioPcmQueueOptions queue,AudioPlayOptions options) {
+    queue.validate();
+    if(options.loop||options.offsetSeconds!=0)throw std::invalid_argument("Incoming PCM cannot loop or start at an offset");
+    return startVoice({},{},options,queue);
+}
+bool AudioSystem::appendPcm(AudioVoiceId id,std::uint64_t firstFrame,std::span<const float> samples) {
+    auto* v=voice(id);if(!v||!v->queue||v->queueFinished)return false;
+    const auto& q=*v->queue;
+    if(samples.empty()||samples.size()%q.channels||samples.size()/q.channels>q.maxBufferedFrames||
+       firstFrame!=v->acceptedFrames||firstFrame>9007199254740991ULL-samples.size()/q.channels)
+        throw std::invalid_argument("Invalid incoming PCM frame sequence or chunk size");
+    for(float x:samples)if(!std::isfinite(x)||x<-1||x>1)throw std::invalid_argument("Invalid incoming PCM sample");
+    if(!backend_->appendPcm(id.value,firstFrame,samples))return false;
+    v->acceptedFrames+=samples.size()/q.channels;return true;
+}
+bool AudioSystem::finishPcm(AudioVoiceId id) {
+    auto* v=voice(id);if(!v||!v->queue||v->queueFinished)return false;
+    if(!backend_->finishPcm(id.value))return false;
+    v->queueFinished=true;return true;
+}
+AudioPlaybackSnapshot AudioSystem::playbackSnapshot(AudioVoiceId id) const {
+    if(id.system!=identity_)return {};
+    if(voices_.contains(id.value))return backend_->playbackSnapshot(id.value);
+    const auto it=finished_.find(id.value);return it==finished_.end()?AudioPlaybackSnapshot{}:it->second;
 }
 AudioVoiceId AudioSystem::playEmitter(const AudioEmitterComponent& emitter,AudioPlayOptions options) {
     if(!emitter.id()||!emitter.isActiveInHierarchy()) return {};
@@ -142,12 +172,12 @@ AudioVoiceId AudioSystem::playEmitter(const AudioEmitterComponent& emitter,Audio
     auto id=play(emitter.sound,options);if(auto* v=voice(id)) v->emitter=emitter.id();return id;
 }
 bool AudioSystem::stop(AudioVoiceId id,double duration) {
-    seconds(duration);auto* v=voice(id);if(!v) return false;
+    seconds(duration);if(id.system==identity_){finished_.erase(id.value);std::erase(finishedOrder_,id.value);}auto* v=voice(id);if(!v) return false;
     if(duration>0) { fadeVoice(id,0,duration);v->stopAfterFade=true; }
     else { backend_->stop(id.value);voices_.erase(id.value); }
     return true;
 }
-void AudioSystem::stopAll() noexcept { for(const auto& [id,v]:voices_) { (void)v;backend_->stop(id); }voices_.clear();backend_->clearEffects(); }
+void AudioSystem::stopAll() noexcept { for(const auto& [id,v]:voices_) { (void)v;backend_->stop(id); }voices_.clear();finished_.clear();finishedOrder_.clear();backend_->clearEffects(); }
 bool AudioSystem::setVoiceVolume(AudioVoiceId id,float value) {
     volume(value);auto* v=voice(id);if(!v) return false;
     v->options.volume=value;v->fade.running=false;v->stopAfterFade=false;refreshGains();return true;
@@ -221,7 +251,14 @@ void AudioSystem::update(double delta,const Scene* scene) {
         }
         advance(v.fade,v.options.volume,dt);
         if(v.stopAfterFade&&!v.fade.running) remove=true;
-        if(remove) { backend_->stop(id);it=voices_.erase(it); }
+        if(remove) {
+            const auto snapshot=backend_->playbackSnapshot(id);
+            if(snapshot.state==AudioPlaybackState::Finished) {
+                finished_[id]=snapshot;finishedOrder_.push_back(id);
+                while(finishedOrder_.size()>maxVoices_){finished_.erase(finishedOrder_.front());finishedOrder_.pop_front();}
+            }
+            backend_->stop(id);it=voices_.erase(it);
+        }
         else ++it;
     }
     updateEnvironment(scene,dt);refreshGains();

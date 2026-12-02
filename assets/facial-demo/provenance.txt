@@ -1,0 +1,2 @@
+Speech and viseme fixture generated locally with Windows System.Speech voice: Microsoft Zira Desktop. Text authored for this demo. This fixture is not NVIDIA Audio2Face output. Character geometry is authored procedurally in examples/facial_demo.cpp.
+Viseme event times normalized to actual PCM duration because this voice reports its internal synthesis timeline. Demonstration curves, not measured lip-sync acceptance.

@@ -39,7 +39,8 @@ void WebGlRenderer::prepareWaterTargets(bool required) {
 }
 void WebGlRenderer::captureWater() {
     const auto source=sampleCount_>1 ? msaaFramebuffer_ : sceneFramebuffer_;
-    glDisable(GL_SCISSOR_TEST);glBindFramebuffer(GL_READ_FRAMEBUFFER,source);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,waterFramebuffer_);
+    // Preserve disjoint viewports in the World depth snapshot used by camera lenses.
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,source);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,waterFramebuffer_);
     // Identical sizes and RGB8/DEPTH_COMPONENT24 formats permit MSAA color/depth resolve.
     glBlitFramebuffer(0,0,width_,height_,0,0,width_,height_,GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT,GL_NEAREST);
     const auto error=glGetError();glBindFramebuffer(GL_FRAMEBUFFER,source);glEnable(GL_SCISSOR_TEST);

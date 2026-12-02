@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Signal Run</title>
+  <link rel="icon" href="data:,">
+  <style>
+    :root{color-scheme:dark;font:16px system-ui;color:#dcf4f3;background:#0b1524}
+    body{margin:0} main{max-width:60rem;margin:auto;padding:1.25rem}
+    h1{font-size:clamp(1.7rem,5vw,2.4rem);margin:0}
+    p{margin:.5rem 0 1rem;color:#a6c5cc}
+    canvas{display:block;width:100%;height:auto;aspect-ratio:16/9;background:#07101c;outline:1px solid #264254}
+    nav{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.85rem}
+    button{min-width:4rem;padding:.65rem .85rem;color:inherit;background:#18384a;border:1px solid #315e70;
+           border-radius:.25rem;font:inherit;touch-action:none;user-select:none}
+    button:active,button:focus-visible{background:#27566b}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Signal Run</h1>
+    <p>Move with A and D or the arrow keys. Hold Space to jump farther. Press R to retry.</p>
+    <canvas id="viewport" width="960" height="540" aria-label="Signal Run playfield"></canvas>
+    <nav aria-label="Game controls">
+      <button data-control="0">Left</button>
+      <button data-control="1">Right</button>
+      <button data-control="2">Jump</button>
+      <button data-control="3">Retry</button>
+    </nav>
+    <p id="status" role="status">Loading the level…</p>
+  </main>
+  <script src="controls.js"></script>
+  <script src="platform2d_demo.js"></script>
+</body>
+</html>

@@ -34,6 +34,8 @@ add_library(engine_core
   src/audio.cpp
   src/cinematic_sequence.cpp
   src/cinematic_runtime.cpp
+  src/character_direction.cpp
+  src/foot_plant.cpp
   src/replay.cpp
   src/replay_ghost.cpp
   src/application.cpp
@@ -71,6 +73,7 @@ add_library(engine_core
   src/fog.cpp
   src/sky.cpp
   src/water.cpp
+  src/ocean.cpp
   src/water_region.cpp
   src/terrain.cpp
   src/terrain_seam.cpp
@@ -94,6 +97,7 @@ add_library(engine_core
   src/shadow.cpp
   src/orbit_controller.cpp
   src/scene.cpp
+  src/scene_spatial_index.cpp
   src/render_frame.cpp
   src/cluster_lod.cpp
   src/cluster_stream.cpp
@@ -101,6 +105,7 @@ add_library(engine_core
   src/render_view.cpp)
 target_sources(engine_core PRIVATE src/animation.cpp src/skeleton_component.cpp
   src/ik.cpp src/animation_retarget.cpp src/animation_component.cpp src/animation_controller.cpp src/animation_library.cpp src/skeletal_mesh_component.cpp src/fbx_animation_import.cpp)
+target_sources(engine_core PRIVATE src/facial_animation.cpp src/facial_stream.cpp)
 target_sources(engine_core PRIVATE src/particle_emitter_component.cpp src/particle_events.cpp src/particle_collision.cpp src/decal.cpp src/mesh_particle.cpp src/trail.cpp src/effect_archive.cpp src/effect_component.cpp src/effect_presets.cpp src/fx_frame.cpp)
 target_include_directories(engine_core PUBLIC include)
 target_link_libraries(engine_core PRIVATE ufbx cgltf meshoptimizer Jolt)
@@ -154,7 +159,7 @@ if(EMSCRIPTEN)
   target_link_options(asset_decode_worker PRIVATE -fexceptions -sALLOW_MEMORY_GROWTH=1
     -sSTACK_SIZE=1048576 -sENVIRONMENT=worker -sFILESYSTEM=0 --no-entry
     -sMODULARIZE=1 -sEXPORT_NAME=createAssetDecoder
-    "-sEXPORTED_FUNCTIONS=['_malloc','_free','_engine_decode_asset','_engine_build_terrain_page','_engine_decode_size','_engine_decode_error']"
+    "-sEXPORTED_FUNCTIONS=['_malloc','_free','_engine_decode_asset','_engine_verify_cooked_object','_engine_build_terrain_page','_engine_decode_size','_engine_decode_error']"
     "-sEXPORTED_RUNTIME_METHODS=['HEAPU8','UTF8ToString']")
   set_target_properties(asset_decode_worker PROPERTIES SUFFIX ".js" OUTPUT_NAME "asset_decode"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/site")
@@ -230,6 +235,16 @@ if(EMSCRIPTEN)
   target_compile_options(material_delivery_wasm PRIVATE -fexceptions)
   target_link_options(material_delivery_wasm PRIVATE -fexceptions -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 -sEXIT_RUNTIME=1)
   set_target_properties(material_delivery_wasm PROPERTIES SUFFIX ".js")
+  add_executable(ocean_wasm EXCLUDE_FROM_ALL tests/ocean_tests.cpp)
+  add_executable(buoyancy_wasm EXCLUDE_FROM_ALL tests/buoyancy_tests.cpp)
+  target_link_libraries(buoyancy_wasm PRIVATE engine_core)
+  target_compile_options(buoyancy_wasm PRIVATE -fexceptions)
+  target_link_options(buoyancy_wasm PRIVATE -fexceptions -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 -sEXIT_RUNTIME=1)
+  set_target_properties(buoyancy_wasm PROPERTIES SUFFIX ".js")
+  target_link_libraries(ocean_wasm PRIVATE engine_core)
+  target_compile_options(ocean_wasm PRIVATE -fexceptions)
+  target_link_options(ocean_wasm PRIVATE -fexceptions -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 -sEXIT_RUNTIME=1)
+  set_target_properties(ocean_wasm PROPERTIES SUFFIX ".js")
   target_compile_options(engine_editor PRIVATE -fexceptions -Wall -Wextra -Wpedantic)
   target_compile_options(engine_gui PRIVATE -fexceptions -Wall -Wextra -Wpedantic)
   target_compile_options(meshoptimizer PRIVATE -fexceptions)
@@ -315,6 +330,8 @@ if(EMSCRIPTEN)
   add_custom_command(TARGET web_assets POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
       "${CMAKE_SOURCE_DIR}/third_party/meshoptimizer/LICENSE.md" "${CMAKE_SOURCE_DIR}/dist/meshoptimizer-LICENSE.txt")
+  add_custom_command(TARGET web_assets POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/third_party/ocean" "${CMAKE_SOURCE_DIR}/dist/licenses/ocean")
 else()
   add_executable(stone_arch_cook tools/stone_arch_cook.cpp)
   target_link_libraries(stone_arch_cook PRIVATE engine_core)
@@ -383,6 +400,12 @@ else()
     add_executable(water_tests tests/water_tests.cpp)
     target_link_libraries(water_tests PRIVATE engine_core)
     add_test(NAME water COMMAND water_tests)
+    add_executable(ocean_tests tests/ocean_tests.cpp)
+    add_executable(buoyancy_tests tests/buoyancy_tests.cpp)
+    target_link_libraries(buoyancy_tests PRIVATE engine_core)
+    add_test(NAME buoyancy COMMAND buoyancy_tests)
+    target_link_libraries(ocean_tests PRIVATE engine_core)
+    add_test(NAME ocean COMMAND ocean_tests)
     add_executable(fog_tests tests/fog_tests.cpp)
     target_link_libraries(fog_tests PRIVATE engine_core)
     add_test(NAME fog COMMAND fog_tests)
@@ -627,6 +650,23 @@ else()
 endif()
 
 # Explicit portable Wasm regressions; building does not publish the playground.
+foreach(feature IN ITEMS foot_plant character_direction glb_morph_animation)
+  if(EMSCRIPTEN OR NOT BUILD_TESTING)
+    add_executable(${feature}_tests EXCLUDE_FROM_ALL tests/${feature}_tests.cpp)
+  else()
+    add_executable(${feature}_tests tests/${feature}_tests.cpp)
+    add_test(NAME ${feature} COMMAND ${feature}_tests)
+  endif()
+  target_link_libraries(${feature}_tests PRIVATE engine_core)
+  if(EMSCRIPTEN)
+    target_compile_options(${feature}_tests PRIVATE -fexceptions)
+    target_link_options(${feature}_tests PRIVATE -fexceptions -sALLOW_MEMORY_GROWTH=1
+      -sSTACK_SIZE=1048576 -sEXIT_RUNTIME=1 -sENVIRONMENT=web,node -sMODULARIZE=1
+      -sEXPORT_NAME=createDirectionTest)
+    set_target_properties(${feature}_tests PROPERTIES SUFFIX ".js")
+  endif()
+endforeach()
+
 if(EMSCRIPTEN)
   add_executable(physics_joint_wasm_tests EXCLUDE_FROM_ALL tests/physics_joint_tests.cpp)
   target_link_libraries(physics_joint_wasm_tests PRIVATE engine_core)
@@ -776,6 +816,7 @@ endif()
 # Optional portable compiled modules and host examples.
 include(cmake/modules.cmake)
 include(cmake/quests.cmake)
+include(cmake/platform2d.cmake)
 include(cmake/rpg.cmake)
 if(WEBENGINE_BUILD_RPG_TESTS)
   enable_testing()
@@ -785,9 +826,39 @@ include(cmake/network.cmake)
 include(cmake/planet.cmake)
 
 include(cmake/browser.cmake)
+include(cmake/platform2d_demo.cmake)
 include(cmake/rpg_hosts.cmake)
 include(cmake/host_integration.cmake)
 
 include(cmake/simulator.cmake)
 include(cmake/clothing.cmake)
 include(cmake/foliage.cmake)
+include(cmake/facial.cmake)
+include(cmake/metahuman.cmake)
+include(cmake/hair.cmake)
+include(cmake/cooking.cmake)
+include(cmake/cooked_render_tests.cmake)
+include(cmake/texture_mip_render_tests.cmake)
+
+if(BUILD_TESTING)
+  add_executable(scene_spatial_index_tests tests/scene_spatial_index_tests.cpp)
+  target_link_libraries(scene_spatial_index_tests PRIVATE engine_ai)
+  if(EMSCRIPTEN)
+    enable_testing()
+    target_compile_options(scene_spatial_index_tests PRIVATE -fexceptions)
+    target_link_options(scene_spatial_index_tests PRIVATE -fexceptions
+      -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 -sENVIRONMENT=node -sEXIT_RUNTIME=1)
+    set_target_properties(scene_spatial_index_tests PROPERTIES SUFFIX ".cjs")
+  endif()
+  add_test(NAME scene_spatial_index COMMAND scene_spatial_index_tests)
+endif()
+include(cmake/scene_tool.cmake)
+include(cmake/scene_validation.cmake)
+
+if(EMSCRIPTEN)
+  add_executable(instancing_wasm_tests EXCLUDE_FROM_ALL tests/instancing_tests.cpp)
+  target_link_libraries(instancing_wasm_tests PRIVATE engine_core)
+  target_compile_options(instancing_wasm_tests PRIVATE -fexceptions)
+  target_link_options(instancing_wasm_tests PRIVATE -fexceptions -sALLOW_MEMORY_GROWTH=1 -sENVIRONMENT=node -sEXIT_RUNTIME=1)
+  set_target_properties(instancing_wasm_tests PROPERTIES SUFFIX ".cjs")
+endif()

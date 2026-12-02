@@ -106,9 +106,11 @@ void WaterDemo::start(Scene& scene,OrbitController& orbit) {
     SkyBackground sky;sky.horizon={.65f,.8f,1};sky.zenith={.06f,.2f,.45f};scene.setSky(sky);
     scene.ambient={.16f,.19f,.22f};scene.environmentIntensity=0; // Shared analytic reflection on both backends.
     orbit.restore({{0,0,0},{0,0,0},.65f,.28f,16});active_=true;interactionMode_=1;still_=false;
+    ocean_.reset();preset_=0;
 }
 void WaterDemo::stop(Scene& scene,OrbitController& orbit) {
     if(!active_) return;
+    if(auto* boat=floatingBoat(scene))boat->destroy();floatingBoat_={};
     if(auto* root=scene.findActor(root_)) root->enabled=false;
     for(const auto& [id,enabled]:previousNodes_) if(auto* node=scene.findSavedNode(id)) node->enabled=enabled;
     scene.setSky(previousSky_);scene.ambient=previousAmbient_;scene.environmentIntensity=previousEnvironmentIntensity_;
@@ -118,14 +120,30 @@ void WaterDemo::stop(Scene& scene,OrbitController& orbit) {
         if(previousProjection_==ProjectionMode::Orthographic) camera->setOrthographic(previousOrthoHeight_,previousNear_,previousFar_);
         else camera->setPerspective(previousFov_,previousNear_,previousFar_);
     }
-    camera_={};previousNodes_.clear();active_=false;
+    camera_={};previousNodes_.clear();active_=false;ocean_.reset();
 }
 void WaterDemo::appearance(Scene& scene,int preset) {
-    if(preset<0||preset>29) throw std::invalid_argument("Unknown water preset");
+    if(preset<0||preset>33) throw std::invalid_argument("Unknown water preset");
     still_=preset==1;
     auto* mesh=dynamic_cast<MeshComponent*>(scene.findComponent(water_));
     if(!active_||!mesh) throw std::invalid_argument("Water demo is inactive");
     auto m=std::make_shared<Material>(mesh->resolvedMaterial(0));
+    const bool spectral=preset>=30;
+    if(spectral) {
+        const bool retain=ocean_&&(preset==30||preset==32)&&(preset_==30||preset_==32);
+        if(!retain) {
+            if(auto* boat=floatingBoat(scene))boat->destroy();
+            ocean_=std::make_shared<ocean_example::Surface>();ocean_->reset(preset==31?1:3,preset==33);
+            auto& boat=scene.spawn<ocean_example::FloatingBoat>(ocean_);floatingBoat_=boat.id();
+            boat.propulsion=propulsion_;
+            boat.interactionMode=interactionMode_;boat.setVisible(interactionMode_==1||interactionMode_==3);
+            scene.synchronize();
+        }
+    } else if(ocean_||m->water.spectralSurface) {
+        if(auto* boat=floatingBoat(scene))boat->destroy();floatingBoat_={};ocean_.reset();mesh->mesh=surface();
+    }
+    preset_=preset;m->water.spectralSurface=spectral;m->water.spectralFoamStrength=preset==32?0.f:1.f;
+    if(!spectral)m->baseColorTexture.reset();
     m->water.amplitude=preset==1||preset==5 ? 0 : .16f;m->water.rippleStrength=preset==1||preset==4 ? 0 : .18f;
     m->alphaMode=preset==6 ? AlphaMode::Blend : AlphaMode::Opaque;m->opacity=preset==6 ? .6f : 1;
     m->doubleSided=true; // The submerged view can see the underside.
@@ -147,6 +165,8 @@ void WaterDemo::appearance(Scene& scene,int preset) {
     if(preset>=15&&preset<=18) {m->water.amplitude=0;m->water.rippleStrength=0;m->water.refractionStrength=0;m->water.foamStrength=0;}
     if(preset==12) {m->water.refractionDistortion=.08f;m->water.foamStrength=0;m->water.reflectionStrength=0;}
     if(preset==29) {m->water.amplitude=0;m->water.rippleStrength=0;m->water.foamStrength=0;m->water.refractionStrength=0;m->water.planarReflectionStrength=0;}
+    if(spectral) {m->water.amplitude=0;m->water.rippleStrength=.07f;}
+    if(preset==33) {m->water.rippleStrength=0;m->water.foamStrength=0;}
     scene.environmentIntensity=preset==3 ? 1 : 0;
     mesh->setMaterial(0,MaterialInstance(m));
 }
@@ -187,18 +207,19 @@ void WaterDemo::interactions(int mode) {
     if(mode<0||mode>7) throw std::invalid_argument("Unknown water interaction mode");
     interactionMode_=mode;
 }
-void WaterDemo::update(Scene& scene,Renderer& renderer,double time) {
+void WaterDemo::update(Scene& scene,Renderer& renderer,double time,bool exact) {
     if(!active_) {renderer.setWaterInteractions({});return;}
     const double t=still_ ? 0 : time;
     const auto position=[](double t) {return Vec3{float(3*std::cos(t*.35)),.12f,float(2*std::sin(t*.35))};};
     const auto heading=normalized(Vec3{float(-1.05*std::sin(t*.35)),0,float(.7*std::cos(t*.35))});
-    if(auto* boat=scene.findComponent(boat_)) {boat->enabled=interactionMode_==1||interactionMode_==3;boat->transform.position=position(t);boat->transform.rotation.y=std::atan2(heading.x,heading.z);}
+    if(auto* boat=scene.findComponent(boat_)) {boat->enabled=!ocean_&&(interactionMode_==1||interactionMode_==3);boat->transform.position=position(t);boat->transform.rotation.y=std::atan2(heading.x,heading.z);}
+    if(auto* boat=floatingBoat(scene)) {boat->interactionMode=interactionMode_;boat->setVisible(interactionMode_==1||interactionMode_==3);renderer.setWaterTime(boat->seconds);}
     if(auto* impact=scene.findComponent(impact_)) {impact->enabled=interactionMode_==1||interactionMode_==2;
         impact->transform.position={-4,.2f+float(std::abs(std::sin(t*pi/4))*1.4),2};}
     std::array<WaterInteraction,5> inputs{};std::size_t count=0;
     if(interactionMode_==1||interactionMode_==3) {
         auto& wake=inputs[count++];wake.position=position(t);wake.position.y=0;wake.direction=heading;
-        wake.startTime=t;wake.wakeLength=4;wake.radius=.28f;wake.strength=.9f;wake.wavelength=.55f;
+        wake.startTime=ocean_?std::max(0.0,t-1.0/30.0):t;wake.wakeLength=4;wake.radius=.28f;wake.strength=.9f;wake.wavelength=.55f;
     }
     if(interactionMode_==1||interactionMode_==2) {
         auto& ring=inputs[count++];ring.position={-4,0,2};ring.startTime=std::floor(t/4)*4;
@@ -217,5 +238,8 @@ void WaterDemo::update(Scene& scene,Renderer& renderer,double time) {
     }
     // Preserve the visible still-water preset without advancing interaction age.
     if(still_) for(std::size_t i=0;i<count;++i) inputs[i].startTime+=time;
-    renderer.setWaterInteractions({inputs.data(),count});
+    if(ocean_) {
+        if(auto* mesh=dynamic_cast<MeshComponent*>(scene.findComponent(water_)))ocean_->update(*mesh,time,{inputs.data(),count},exact);
+        renderer.setWaterInteractions({}); // Ocean field already contains these sources.
+    } else renderer.setWaterInteractions({inputs.data(),count});
 }

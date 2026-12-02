@@ -50,9 +50,19 @@ SamplerState repeatClamp : register(s2);
 SamplerState clampClamp : register(s3);
 SamplerState environmentSampler : register(s4);
 SamplerComparisonState shadowSampler : register(s5);
+SamplerState materialRepeatRepeat : register(s6);
+SamplerState materialClampRepeat : register(s7);
+SamplerState materialRepeatClamp : register(s8);
+SamplerState materialClampClamp : register(s9);
 float3 safeNormal(float3 v,float3 fallback) {return dot(v,v)>1e-12?v*rsqrt(max(dot(v,v),1e-12)):fallback;}
 float4 sampleMap(Texture2D image,uint slot,float2 uv) {
     const uint wrap=(uint(maps.y)>>(slot*2))&3;
+    if(outputOptions.z>.5){
+        if(wrap==1)return image.Sample(materialClampRepeat,uv);
+        if(wrap==2)return image.Sample(materialRepeatClamp,uv);
+        if(wrap==3)return image.Sample(materialClampClamp,uv);
+        return image.Sample(materialRepeatRepeat,uv);
+    }
     if(wrap==1)return image.Sample(clampRepeat,uv);
     if(wrap==2)return image.Sample(repeatClamp,uv);
     if(wrap==3)return image.Sample(clampClamp,uv);
@@ -74,7 +84,7 @@ struct MeshOutput {float4 position:SV_Position;float3 world:POSITION;float3 norm
 #include "desktop_layers.hlsli"
 #include "desktop_water_surface.hlsli"
 MeshOutput surfaceVertexFor(float3 position,float3 normal,float3 tangent,float3 bitangent,float2 uv,column_major float4x4 objectModel,column_major float4x4 objectNormal,float4 objectTint,float4 objectFlags) {
-    if(options.x>1.5)waterVertex(position,normal,tangent,bitangent);
+    if(options.x==2)waterVertex(position,normal,tangent,bitangent);
     if(advanced[5].w>0) {
         const float3 direction=normalize(advanced[6].xyz),q=float3(.73,.19,.51)*advanced[6].w;
         const float phase=dot(position,q)+waterClock.x*advanced[7].x;
@@ -139,7 +149,7 @@ MeshOutput skinShadowVS(SkinInput input) {
     MeshOutput output=skinVS(input);output.position=mul(shadowMatrix,float4(output.world,1));return output;
 }
 void shadowPS(MeshOutput input) {
-    const float alpha=(maps.w>.5?layerSurface(input).color.a:sampleMap(baseImage,0,input.uv).a)*input.instanceColor.a;
+    const float alpha=(options.x==2&&waterZenith.w>.5?1:maps.w>.5?layerSurface(input).color.a:sampleMap(baseImage,0,input.uv).a)*input.instanceColor.a;
     if(options.y==1&&alpha<emissionCutoff.w)discard;
 }
 float sampleShadow(uint index,MeshOutput input,float3 n,float3 l) {
@@ -278,10 +288,68 @@ float4 unlitPS(MeshOutput input):SV_Target {
     const float3 display=surfaceFog(color,input);
     return float4(outputOptions.x>.5?display:srgb(display),options.y<2?1:alpha);
 }
+// Fiber scattering: R surface reflection, TT transmission and TRT internal reflection.
+// Gaussian longitudinal / normalized approximate von-Mises azimuthal lobes.
+// Deliberately bounded realtime approximation, not Unreal's visibility/scattering renderer.
+float hairGaussian(float x,float width) {return exp(-.5*x*x/(width*width))/(2.50662827*width);}
+float hairAzimuth(float cosine,float concentration) {
+    return exp(concentration*(cosine-1.0))*sqrt(concentration/6.2831853)/(1.0+1.0/(8.0*concentration)+9.0/(128.0*concentration*concentration));
+}
+float3 hairDirect(float3 axis,float3 view,float3 light,float3 color,float rough,float specular) {
+    float sv=clamp(dot(axis,view),-.9999,.9999),sl=clamp(dot(axis,light),-.9999,.9999);
+    float cv=sqrt(max(1.0-sv*sv,.0001)),cl=sqrt(max(1.0-sl*sl,.0001));
+    float phi=clamp((dot(view,light)-sv*sl)/max(cv*cl,.0001),-1.0,1.0);
+    float halfAngle=.5*(asin(sv)+asin(sl));
+    float width=.10+.65*rough*rough;
+    float fresnel0=.0465*clamp(2.0*specular,0.0,2.0);
+    float fresnel=fresnel0+(1.0-fresnel0)*pow(1.0-clamp(cv*sqrt(.5+.5*phi),0.0,1.0),5.0);
+    float3 transmittance=pow(clamp(color,.0001,.9999),.5/max(cl,.25));
+    float3 tt=(1.0-fresnel)*(1.0-fresnel)*transmittance;
+    float3 trt=tt*transmittance*fresnel;
+    float3 reflected=fresnel*hairGaussian(halfAngle+.07,width)*hairAzimuth(phi,3.0);
+    float3 transmitted=tt*hairGaussian(halfAngle-.035,width*.6)*hairAzimuth(-phi,6.0);
+    float3 internal=trt*hairGaussian(halfAngle-.14,width*1.6)*hairAzimuth(phi,1.5);
+    // Low-frequency inter-fiber fill only consumes remaining per-channel energy.
+    float3 remaining=max(0,1.0-fresnel-tt-trt);
+    float3 multiple=remaining*clamp(color,0,1)*(.25/3.14159265);
+    return min(8,max(0,(reflected+transmitted+internal+multiple)*cl));
+}
+float reliefHeight(float2 uv,float2 dx,float2 dy) {
+    const uint wrap=(uint(maps.y)>>4)&3;
+    if(wrap==1)return normalImage.SampleGrad(clampRepeat,uv,dx,dy).a;
+    if(wrap==2)return normalImage.SampleGrad(repeatClamp,uv,dx,dy).a;
+    if(wrap==3)return normalImage.SampleGrad(clampClamp,uv,dx,dy).a;
+    return normalImage.SampleGrad(repeatRepeat,uv,dx,dy).a;
+}
+float2 parallaxUv(MeshOutput input,bool front) {
+    const float3 n=safeNormal(input.normal,float3(0,1,0));
+    const float3 t=safeNormal(input.tangent.xyz-n*dot(n,input.tangent.xyz),float3(1,0,0));
+    const float3 b=cross(n,t)*input.tangent.w;
+    const bool perspective=dot(abs(viewProjection[3].xyz),float3(1,1,1))>.00001;
+    const float3 eye=perspective?safeNormal(cameraEnvironment.xyz-input.world,n):-viewForward.xyz;
+    const float cosine=abs(dot(eye,n));
+    const float layer=1.0/ceil(lerp(32.0,8.0,saturate(cosine)));
+    const float2 direction=float2(dot(eye,t),dot(eye,b))*sign(uvTransform.xy)*(front?1:-1);
+    const float2 increment=direction*(advanced[7].w*layer/max(cosine,.12));
+    const float2 dx=ddx(input.uv),dy=ddy(input.uv);
+    float2 location=input.uv;
+    float gap=1-reliefHeight(location,dx,dy);
+    [loop]for(int i=1;i<=32&&gap>0;++i) {
+        const float2 next=location-increment;
+        const float nextGap=1-reliefHeight(next,dx,dy)-i*layer;
+        if(nextGap<=0)return lerp(location,next,saturate(gap/max(gap-nextGap,.00001)));
+        location=next;gap=nextGap;
+    }
+    return location;
+}
 float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
+    if(advanced[7].w>0 && (uint(maps.x)&1)!=0)input.uv=parallaxUv(input,front);
     loadAdvanced(input.uv);
     const bool layered=maps.w>.5;LayerSurface layer=(LayerSurface)0;if(layered)layer=layerSurface(input);
-    const float4 texel=layered?layer.color:sampleMap(baseImage,0,input.uv);
+    float4 texel=layered?layer.color:sampleMap(baseImage,0,input.uv);
+    const bool spectral=options.x==2&&waterZenith.w>.5;
+    const float spectralFoam=spectral?saturate(texel.r*(waterZenith.w-1)):0;
+    if(spectral)texel=1;
     const float4 packedSurface=layered?float4(1,layer.roughness,1,1):sampleMap(surfaceImage,1,input.uv);
     const float3 normalSample=layered?float3(0,0,1):sampleMap(normalImage,2,input.uv).xyz*2-1;
     const float aoSample=layered?1:sampleMap(occlusionImage,3,input.uv).r;
@@ -290,7 +358,7 @@ float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
     if(options.y==1&&alpha<emissionCutoff.w)discard;
     const float3 base=max(input.instanceColor.rgb*texel.rgb,0);
     if(options.x>.5&&options.x<1.5){float3 color=base+emission;if(maps.z>.5)color=cloudApply(color,input.world,maps.z>1.5);float3 display=surfaceFog(color,input);return float4(outputOptions.x>.5?display:srgb(display),options.y<2?1:alpha);}
-    const bool water=options.x>1.5;
+    const bool water=options.x==2;
     float3 n=safeNormal(input.normal,float3(0,1,0));const float3 t=safeNormal(input.tangent.xyz-n*dot(n,input.tangent.xyz),float3(1,0,0)),b=cross(n,t)*input.tangent.w;
     if(layered)n=layer.normal;
     if(!layered&&(uint(maps.x)&1)!=0) {
@@ -313,6 +381,22 @@ float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
     const float rough=clamp(surface.x*packedSurface.g,.045,1),metal=saturate(surface.y*packedSurface.b),ao=lerp(1,aoSample,surface.w);
     const float dielectric=pow((surfaceAdvanced[0].w-1)/(surfaceAdvanced[0].w+1),2)*(surfaceAdvanced[5].x*2);
     const float3 v=safeNormal(cameraEnvironment.xyz-input.world,n),f0=lerp(dielectric.xxx,base,metal);const float nv=max(dot(n,v),.001);
+    if(options.x==3) {
+        const float variance=dot(ddx(t),ddx(t))+dot(ddy(t),ddy(t));
+        const float fiberRough=clamp(sqrt(surface.x*surface.x+min(.25,variance*.25)),.18,1);
+        const float3 fiberNormal=safeNormal(v-t*dot(v,t),n);
+        const float3 diffuseEnv=diffuseEnvironment.SampleLevel(environmentSampler,float4(environmentDirection(fiberNormal,environmentOptions.x),0),0).rgb*cameraEnvironment.w;
+        const float3 reflectEnv=specularEnvironment.SampleLevel(environmentSampler,float4(environmentDirection(reflect(-v,fiberNormal),environmentOptions.x),0),fiberRough*environmentOptions.y).rgb*cameraEnvironment.w;
+        float3 fiberLight=ao*(base*(diffuseEnv+ambientCount.rgb)*.6+reflectEnv*(.0465*surfaceAdvanced[5].x));
+        for(uint i=0;i<uint(ambientCount.w);i++) {
+            const Light light=lights[i];float3 l=safeNormal(-light.directionRange.xyz,n);float attenuation=1;
+            if(light.positionType.w>.5){const float3 delta=light.positionType.xyz-input.world;const float distance=max(length(delta),.001);l=delta/distance;attenuation=pow(saturate(1-distance/max(light.directionRange.w,.001)),2);if(light.positionType.w>1.5)attenuation*=smoothstep(light.cone.y,light.cone.x,dot(light.directionRange.xyz,-l));}
+            fiberLight+=hairDirect(t,v,l,base,fiberRough,surfaceAdvanced[5].x)*light.colorIntensity.rgb*light.colorIntensity.w*attenuation*surfaceLightVisibility(i,input,n,l,light,attenuation);
+        }
+        const float3 combined=maps.z>.5?cloudApply(fiberLight+emission,input.world,maps.z>1.5):fiberLight+emission;
+        const float3 display=surfaceFog(outputOptions.x>.5?combined:combined/(1+combined),input);
+        return float4(outputOptions.x>.5?display:srgb(display),options.y<2?1:alpha);
+    }
     float3 radiance=0;
     if(!water) {
         for(uint i=0;i<uint(ambientCount.w);i++) {
@@ -391,15 +475,19 @@ float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
     const float3 combined=maps.z>.5?cloudApply(radiance+emission,input.world,maps.z>1.5):radiance+emission;
     float3 display=outputOptions.x>.5?combined:combined/(1+combined);
     display=surfaceFog(display,input);
+    if(reflectionOptions.x>.5&&input.planarSurface>.5&&foamColor.w>0){
+        const float4 clip=mul(reflectionViewProjection,float4(input.world,1));const float2 uv=clip.xy/max(clip.w,.0001)*float2(.5,-.5)+.5;
+        const float2 distorted=water?uv+n.xz*.008*(1-rough):uv;const bool inside=clip.w>0&&all(distorted>0)&&all(distorted<1)&&clip.z>=0&&clip.z<=clip.w;
+        const float2 pixel=clamp(waterViewport.xy+distorted*waterViewport.zw,waterViewport.xy+.5,waterViewport.xy+waterViewport.zw-.5)/waterExtent.xy;
+        const float4 reflected=planarReflection.SampleLevel(clampClamp,pixel,0);
+        const float grazing=pow(1-saturate(nv),5);
+        const float3 response=water?waterHorizon.w*(.02+.98*grazing):(saturate(f0)+(1-saturate(f0))*grazing)*(1-rough*rough);
+        const float3 weight=inside?foamColor.w*response*reflected.a:0;
+        display=lerp(display,linearDisplay(reflected.rgb),weight);
+    }
     if(water){
-        if(reflectionOptions.x>.5&&input.planarSurface>.5&&foamColor.w>0){
-            const float4 clip=mul(reflectionViewProjection,float4(input.world,1));const float2 uv=clip.xy/max(clip.w,.0001)*float2(.5,-.5)+.5;
-            const float2 distorted=uv+n.xz*.008*(1-rough);const bool inside=clip.w>0&&all(distorted>0)&&all(distorted<1)&&clip.z>=0&&clip.z<=clip.w;
-            const float2 pixel=clamp(waterViewport.xy+distorted*waterViewport.zw,waterViewport.xy+.5,waterViewport.xy+waterViewport.zw-.5)/waterExtent.xy;
-            const float4 reflected=planarReflection.SampleLevel(clampClamp,pixel,0);const float weight=inside?foamColor.w*waterHorizon.w*(.02+.98*pow(1-nv,5))*reflected.a:0;
-            display=lerp(display,linearDisplay(reflected.rgb),weight);
-        }
         display=waterComposite(input,n,base,display,waterClock.x*wave.z,nv)+fogVolumeApply(cloudApply(min(abs(interaction.w)*.18,.25).xxx,input.world,true),input.world,true);
+        if(spectral)display=lerp(display,surfaceFog(foamColor.rgb,input),spectralFoam);
     }
     if(!water&&surfaceAdvanced[0].z>0)display=glassComposite(input,n,display,v,nv);
     return float4(outputOptions.x>.5?display:srgb(display),options.y<2?1:alpha);
@@ -409,4 +497,5 @@ struct GuiOutput {float4 position:SV_Position;float2 uv:TEXCOORD;float4 color:CO
 GuiOutput guiVS(GuiInput input) {GuiOutput output;output.position=float4(input.position.x/screen.x*2-1,1-input.position.y/screen.y*2,0,1);output.uv=input.uv;output.color=input.color;return output;}
 float4 guiPS(GuiOutput input):SV_Target {const float4 color=baseImage.Sample(clampClamp,input.uv)*input.color;return float4(color.rgb*color.a,color.a);}
 #include "desktop_environment.hlsli"
+#include "desktop_screen_aa.hlsli"
 #include "desktop_water_passes.hlsli"

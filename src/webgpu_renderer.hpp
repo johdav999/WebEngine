@@ -1,4 +1,5 @@
 #pragma once
+#include "screen_aa.hpp"
 #include "webgpu_cluster_batches.hpp"
 #include "webgpu_cluster_depth.hpp"
 #include "webgpu_cluster_hierarchy.hpp"
@@ -15,10 +16,13 @@
 #include "engine/upload_budget.hpp"
 #include "webgpu_host.hpp"
 #include "fog_light_cache.hpp"
+#include "texture_mip_residency.hpp"
+#include "texture_upload.hpp"
 #include <array>
 #include <atomic>
 #include <unordered_map>
 #include <map>
+#include <tuple>
 
 namespace engine {
 class GuiSystem;
@@ -90,6 +94,9 @@ private:
         wgpu::BindGroup binding;
         std::uint64_t bytes=0;
         bool compressed=false;
+        TextureMipRange mips;
+        const CompressedTexture* variant=nullptr; // Borrowed only while source is locked.
+        std::vector<TextureMip> generated;
     };
     struct MaterialKey {
         std::array<const Texture*,9> textures;
@@ -120,6 +127,7 @@ private:
         wgpu::Buffer buffer;wgpu::BindGroup binding;
         std::array<std::shared_ptr<const Texture>,9> sources;
         std::uint64_t used=0;
+        std::uint64_t mipRevision=0;
     };
     static constexpr std::uint32_t timingQueriesPerView=38;
     struct TimingSlot {
@@ -157,15 +165,41 @@ private:
     wgpu::Surface surface_;
     wgpu::TextureFormat format_{};
     bool hdr_=false;
+    RenderExtent aaOutput_{};
+    ScreenAaFrame aaFrame_;
+    wgpu::Texture aaInput_,aaHistory_[2];
+    wgpu::TextureView aaInputView_,aaHistoryView_[2];
+    wgpu::RenderPipeline aaResolve_,aaPresent_;
+    wgpu::Buffer aaBuffer_;
+    wgpu::Sampler aaSampler_;
+    wgpu::Texture aaMotion_;
+    wgpu::TextureView aaMotionView_;
+    wgpu::RenderPipeline aaMotionRigid_,aaMotionSkin_;
+    wgpu::Buffer aaMotionObjects_;
+    std::size_t aaMotionCapacity_=0;
+    bool aaMotionEncoded_=false;
+    std::uint32_t aaMotionRigidDraws_=0,aaMotionSkinDraws_=0;
+    unsigned aaIndex_=0;
+    void prepareAa();
+    void drawAa(wgpu::CommandEncoder&,wgpu::TextureView);
+    void drawAaMotion(wgpu::CommandEncoder&,const ResolvedRenderView&,const SceneFrame&,const Mat4&);
     wgpu::TextureFormat colorFormat() const {return hdr_?wgpu::TextureFormat::RGBA16Float:format_;}
     wgpu::Texture bloomTexture_;
+    std::array<wgpu::Texture,2> meterTextures_;
+    std::array<wgpu::TextureView,2> meterViews_;
+    wgpu::RenderPipeline meterPipeline_;
+    unsigned meterIndex_=0;
+    bool meterValid_=false;
     wgpu::TextureView bloomView_;
     wgpu::BindGroupLayout postLayout_;
+    wgpu::PipelineLayout postPipelineLayout_;
+    wgpu::ShaderModule postShader_;
     wgpu::RenderPipeline bloomPipeline_,postPipeline_;
-    wgpu::Buffer postBuffer_;
+    std::array<wgpu::RenderPipeline,2> lensPipelines_;
+    wgpu::Buffer postBuffer_,neutralLensBuffer_;
     std::array<float,8> postValues_{};
     std::uint32_t postWidth_=0,postHeight_=0;
-    void drawPost(wgpu::CommandEncoder&,wgpu::TextureView);
+    void drawPost(wgpu::CommandEncoder&,wgpu::TextureView,double intervalMs);
 
     wgpu::Texture depth_;
     wgpu::TextureView depthView_;
@@ -245,6 +279,7 @@ private:
     bool fogGridActive_=false;
     wgpu::BindGroupLayout bindLayout_;
     wgpu::BindGroupLayout textureLayout_;
+    std::array<wgpu::Sampler,4> anisotropicMaterialSamplers_;
     wgpu::BindGroupLayout materialLayout_;
     wgpu::BindGroupLayout skinLayout_;
     wgpu::BindGroupLayout windLayout_;
@@ -258,7 +293,10 @@ private:
     void bindWind(wgpu::RenderPassEncoder&,const MeshDraw&);
 
     std::unordered_map<const Mesh*,GpuMesh> meshes_;
-    std::map<std::pair<const Texture*,TextureSemantic>,GpuTexture> textures_;
+    using TextureKey=std::tuple<const Texture*,TextureSemantic,bool>;
+    std::map<TextureKey,GpuTexture> textures_;
+    TextureMipRequests textureMipRequests_;
+    std::uint64_t textureMipRevision_=0;
     std::unordered_map<MaterialKey,GpuMaterial,MaterialKeyHash> materials_;
     std::uint64_t frameSerial_=0;
     std::shared_ptr<const Environment> environment_;
@@ -275,7 +313,7 @@ private:
         ViewLightSelection lightSelection;
         FxFrame fxFrame;
         wgpu::BindGroup binding,reflectionBinding,underwaterBinding,particleBinding,clearBinding;
-        wgpu::Buffer underwaterBuffer;
+        wgpu::Buffer underwaterBuffer,lensBuffer;
         UnderwaterUniform underwaterShadow{};
         bool underwaterValid=false;
         std::uint64_t underwaterRevision=0;
@@ -359,7 +397,10 @@ private:
     void reserveObjects(std::size_t count);
     GpuMesh& upload(const std::shared_ptr<const Mesh>& mesh);
     wgpu::Buffer clusterSourceIndices(const std::shared_ptr<const Mesh>& mesh);
-    GpuTexture& uploadTexture(const std::shared_ptr<const Texture>& texture,TextureSemantic semantic=TextureSemantic::Color);
+    GpuTexture& uploadTexture(const std::shared_ptr<const Texture>& texture,TextureSemantic semantic=TextureSemantic::Color,bool material=false);
+    void writeTextureMip(GpuTexture& texture,std::uint32_t mip,const TextureUploadLevel& level);
+    void updateTextureView(GpuTexture& texture);
+    void promoteTextureMips();
     GpuMaterial& uploadMaterial(const Material& material,const GpuRenderSurface* surface=nullptr);
     wgpu::RenderPipeline materialPipeline(const MeshDraw& draw,bool shadow=false,bool reflection=false,bool surfaceCapture=false,bool screenReflection=false);
     void uploadEnvironment();

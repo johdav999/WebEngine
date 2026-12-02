@@ -50,6 +50,11 @@ int main(int argc,char** argv){try{
     auto additive=GlbImporter::loadMemory(glb(R"({"version":1,"materials":[{"index":0,"shader":"unlit","alphaMode":"additive","alphaCutoff":0.3,"doubleSided":true}]})"));check(additive->materials.at(0)->alphaMode==AlphaMode::Additive&&additive->materials.at(0)->doubleSided,"Unreal additive and sidedness settings preserved");
     rejects([&]{GlbImporter::loadMemory(glb(R"({"version":1,"materials":[{"index":0,"shader":"pbr","alphaMode":"other"}]})"));},"Unknown alpha mode rejected");
     rejects([&]{GlbImporter::loadMemory(glb(R"({"version":1,"materials":[{"index":0,"shader":"pbr","doubleSided":1}]})"));},"Non-Boolean sidedness rejected");
+    const auto hairBytes=glb(R"({"version":1,"materials":[{"index":0,"shader":"hair","parameters":{"specular":0.35}}]})");
+    auto hair=GlbImporter::loadMemory(hairBytes);
+    check(hair->materials.at(0)->shader==MaterialShader::Hair&&hair->materials.at(0)->advanced.specular==.35f,"Hair recipe selects dedicated fiber shading with explicit specular");
+    auto hairWorker=std::get<std::shared_ptr<const Mesh>>(hydrateDecodedAsset(decodeAssetBytes(hairBytes,AssetDecodeKind::Glb),AssetDecodeKind::Glb));
+    check(hairWorker->materials.at(0)->shader==MaterialShader::Hair,"Dedicated hair shading survives worker/native decode transport");
     auto bytes=glb(manifest);auto mesh=GlbImporter::loadMemory(bytes);auto& material=*mesh->materials.at(mesh->parts.at(0).materialIndex);
     check(material.name=="Glass"&&material.advanced.clearcoat==.8f&&material.advanced.transmission==.7f,"Index-bound manifest applies complete advanced factors");
     check(material.advanced.uvSpeed.y==-.2f&&material.advanced.windAmplitude==.4f&&material.advanced.sheenColor.z==.7f,"Dynamic and color parameters preserved");

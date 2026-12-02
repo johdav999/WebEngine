@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "id": "level/model",
+      "kind": "mesh",
+      "source": "cook-grid.glb",
+      "settings": {"lods": true},
+      "dependencies": ["level/color", "level/ground"]
+    },
+    {"id": "level/color", "kind": "texture", "source": "uv-colors.png"},
+    {
+      "id": "level/ground",
+      "kind": "terrain",
+      "source": "uv-colors.png",
+      "settings": {"page": 0, "chunkCells": 1, "minHeight": 0, "maxHeight": 10}
+    }
+  ]
+}

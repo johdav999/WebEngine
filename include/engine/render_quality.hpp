@@ -6,12 +6,20 @@
 
 namespace engine {
 enum class ToneMapper { Reinhard, PbrNeutral };
+enum class ScreenAntiAliasing { Off, Fxaa, Taa, Taau };
 struct PostProcessing {
     bool enabled=false;
     float exposure=0, bloomStrength=.15f, bloomThreshold=1, saturation=1, contrast=1;
     ToneMapper toneMapper=ToneMapper::Reinhard;
+    bool autoExposure=false;
+    float exposureHalfLife=.5f; // Seconds to move halfway to the metered EV.
+    float exposureBlend(double frameMs,bool previous) const {
+        if(!previous || exposureHalfLife==0) return 1;
+        return std::isfinite(frameMs)?float(-std::expm1(-.6931471805599453*std::max(0.0,frameMs)/1000/exposureHalfLife)):1.f;
+    }
     void validate() const {
-        if(!std::isfinite(exposure)||exposure< -8||exposure>8||!std::isfinite(bloomStrength)||bloomStrength<0||bloomStrength>2||
+        if(!std::isfinite(exposureHalfLife)||exposureHalfLife<0||exposureHalfLife>60||
+           !std::isfinite(exposure)||exposure< -8||exposure>8||!std::isfinite(bloomStrength)||bloomStrength<0||bloomStrength>2||
            !std::isfinite(bloomThreshold)||bloomThreshold<0||bloomThreshold>32||!std::isfinite(saturation)||saturation<0||saturation>2||
            !std::isfinite(contrast)||contrast<0||contrast>2||
            (toneMapper!=ToneMapper::Reinhard&&toneMapper!=ToneMapper::PbrNeutral))
@@ -42,6 +50,17 @@ struct ResolutionBudget {
             throw std::invalid_argument("Invalid rendering resolution budget");
     }
 };
+struct TextureMipResidencySettings {
+    bool enabled=false;
+    std::uint32_t initialMaxDimension=128;
+    std::uint32_t promotionsPerFrame=4;
+    std::uint64_t promotionBytesPerFrame=8*1024*1024;
+    void validate() const {
+        if(!initialMaxDimension||initialMaxDimension>4096||!promotionsPerFrame||promotionsPerFrame>256||
+           !promotionBytesPerFrame||promotionBytesPerFrame>256*1024*1024)
+            throw std::invalid_argument("Invalid material texture mip residency settings");
+    }
+};
 struct RenderQuality {
     PostProcessing post;
     std::uint32_t directionalCascades=1; // 1 preserves authored fixed volumes; 2..4 fit camera slices.
@@ -53,6 +72,8 @@ struct RenderQuality {
     bool gpuClusterHierarchy=false; // GPU camera LOD cut and streaming feedback when GPU submission is enabled.
     float detailScale=1; // Projected LOD pixels/texels multiplier; .25..1, presentation only.
     std::uint32_t msaaSamples=1; // Presentation only: 1 (off) or 4.
+    ScreenAntiAliasing screenAntiAliasing=ScreenAntiAliasing::Off;
+    float temporalRenderScale=.67f; // TAAU scene extent relative to budgeted output.
     std::uint32_t volumetricFogSteps=16; // Zero selects analytic fog.
     std::uint32_t volumetricCloudSteps=0; // Zero keeps legacy 2D sky clouds; maximum 64.
     bool volumetricCloudDepth=true,volumetricCloudShadows=false;
@@ -67,8 +88,16 @@ struct RenderQuality {
     std::uint32_t volumetricFogMaxLights=1;
     bool rankedLights=false; // Opt in to view-dependent selection with authored light priorities.
     std::uint32_t localShadowReserve=0; // Maximum maps to reserve for selected shadowed spotlights.
+    bool anisotropicMaterialFiltering=false; // 8x on material maps; capped by the backend.
+    static constexpr std::uint16_t anisotropicMaterialSamples=8;
+    TextureMipResidencySettings textureMipResidency;
+    std::uint16_t materialAnisotropy() const {return anisotropicMaterialFiltering?anisotropicMaterialSamples:1;}
     void validate() const {
         post.validate();
+        textureMipResidency.validate();
+        if(screenAntiAliasing<ScreenAntiAliasing::Off || screenAntiAliasing>ScreenAntiAliasing::Taau ||
+           !std::isfinite(temporalRenderScale) || temporalRenderScale<.5f || temporalRenderScale>1)
+            throw std::invalid_argument("Invalid screen anti-aliasing policy");
         if(volumetricFogSteps>32) throw std::invalid_argument("Invalid volumetric fog sample budget");
         if(volumetricCloudSteps>64) throw std::invalid_argument("Invalid volumetric cloud sample budget");
         if(!std::isfinite(volumetricCloudShadowDistance)||volumetricCloudShadowDistance<128||volumetricCloudShadowDistance>100000||
@@ -97,6 +126,11 @@ struct RenderQuality {
     }
 };
 struct RenderExtent { std::uint32_t width=1,height=1; };
+inline RenderExtent antiAliasingSceneExtent(RenderExtent output,const RenderQuality& quality) {
+    if(quality.screenAntiAliasing!=ScreenAntiAliasing::Taau) return output;
+    return {std::max(1u,std::uint32_t(std::ceil(output.width*quality.temporalRenderScale))),
+            std::max(1u,std::uint32_t(std::ceil(output.height*quality.temporalRenderScale)))};
+}
 inline std::uint32_t resolveMsaaSamples(const RenderQuality& quality,const RenderCapabilities& caps) {
     quality.validate();
     return quality.msaaSamples==4&&caps.msaa4x ? 4u : 1u;

@@ -56,6 +56,29 @@ with sync_playwright() as p:
             mapped=capture(1,0,'maps',True)
             metrics={'surfaceChanges':changed(baseline,enabled),'animationChanges':changed(enabled,animated),'restoreChanges':changed(enabled,restored)}
             width,height=Image.open(enabled).size
+            flat=capture(2,0,'flat')
+            bump=capture(3,0,'bump')
+            relief=capture(4,0,'parallax')
+            middle=(width//3,height//3,2*width//3,2*height//3)
+            metrics['bump']=changed(flat,bump,middle)
+            metrics['parallax']=changed(bump,relief,middle)
+            assert min(metrics['bump'],metrics['parallax'])>200,(backend,metrics)
+            lens_neutral=capture(5,0,'lens-neutral')
+            def target(x):
+                center=width*.5+x*height/9
+                return (int(center-height*.1),int(height*.4),int(center+height*.1),int(height*.6))
+            for mode,label in enumerate(('camcorder','dreamscape','focus','custom-lens'),6):
+                image=capture(mode,0,label)
+                metrics[label]=changed(lens_neutral,image,target(3))
+                assert metrics[label]>100,(backend,label,metrics[label])
+                if label=='focus':
+                    metrics['focusedPlaneChanges']=changed(lens_neutral,image,target(-3))
+                    assert metrics['focusedPlaneChanges']<50,(backend,metrics)
+            neutral_inset=capture(5,0,'inset-neutral',True)
+            styled_inset=capture(9,0,'inset-custom',True)
+            assert changed(neutral_inset,styled_inset,(0,0,width//2-2,height))>200
+            metrics['neutralInsetChanges']=changed(neutral_inset,styled_inset,(width//2+2,0,width,height))
+            assert metrics['neutralInsetChanges']==0,(backend,metrics)
             for index,name in enumerate(('clearcoat','glass','skin','foliage','sheen','anisotropy','uv','wind')):
                 x=width/2+((index%4)-1.5)*3.1*height/9
                 y=height/2-(1.7 if index<4 else -1.7)*.993*height/9

@@ -12,6 +12,25 @@ profile or supply a validated custom budget. Optional
 adjusts resolution, shadows and available LOD from sustained frame intervals.
 Profiles themselves remain explicit settings, without device classification.
 
+`RenderQuality::anisotropicMaterialFiltering` defaults to `false`. Enable it in
+`DesktopSettings::quality` or pass it to `Renderer::setQuality` or
+`DesktopHost::setQuality`. The opt-in requests 8× for repeating and clamped
+material textures, including masked foliage and layered terrain. Direct D3D12
+uses dedicated material samplers. WebGPU and Dawn use filtering samplers with
+linear minification, magnification and mip filtering. WebGL 2 uses generated
+material mipmaps and caps the setting to the adapter's
+`EXT_texture_filter_anisotropic` limit. Its effective level is 1 when the
+extension is unavailable. `materialAnisotropy` in renderer diagnostics shows
+the configured level with WebGL 2's extension cap applied.
+
+Verification used the three Sprucewood Trail capture cameras on Windows Direct
+D3D12 and Dawn. The browser foliage fixture toggled 1× to 8× and back on forced
+WebGPU and WebGL 2 in Edge. A separate WebGL 2 run hid the anisotropy extension
+and rendered at level 1.
+
+[WebGPU sampler contract](https://www.w3.org/TR/webgpu/#samplers) ·
+[WebGL extension contract](https://registry.khronos.org/webgl/extensions/EXT_texture_filter_anisotropic/)
+
 Optional native Windows startup selection also exposes `RenderBackend::Direct3D12`.
 Its conventional mesh rendering uses the same resolution budget, camera/caster
 LOD and shadow planner, with PBR/IBL, point/spot lighting, cascaded/spot shadows
@@ -70,6 +89,103 @@ geometry or change collision/simulation. See [mesh detail](mesh-detail-validatio
 Settings are runtime presentation policy, not scene archive data or saved preferences.
 
 ## Optional MSAA
+
+### Screen anti-aliasing and temporal upscaling
+
+`RenderQuality::screenAntiAliasing` selects `ScreenAntiAliasing::Off` (default),
+`Fxaa`, `Taa` or `Taau`. Set quality on the browser renderer or Windows desktop
+host. The browser playground exposes these modes under **Screen anti-aliasing**.
+The Windows lighting gallery accepts `--screen-aa off|fxaa|taa|taau`.
+
+```cpp
+auto q = renderer.quality();
+q.screenAntiAliasing = engine::ScreenAntiAliasing::Taau;
+q.temporalRenderScale = .67f;
+renderer.setQuality(q);
+```
+
+The resolution budget determines the output extent. TAAU renders scene color,
+depth and intermediate post processing at `ceil(output * temporalRenderScale)`
+per axis, then reconstructs an output-resolution image. The scale accepts .5
+through 1 and defaults to .67. FXAA and TAA use the full budgeted extent. The
+quality report identifies the mode, scene `width` and `height`, and presentation
+`outputWidth` and `outputHeight`. GUI rendering uses the presentation extent.
+
+FXAA follows luminance edges with directional samples. TAA and TAAU apply an
+eight-phase subpixel jitter to window geometry and accumulate a separate
+output-resolution color history. For an eligible single-view window at 1×
+MSAA, WebGPU, WebGL2, Dawn and direct D3D12 write motion vectors for depth-matched
+World meshes. The renderer uses each object's previous model transform and, for
+skinned meshes, its previous bone palette. The resolve reprojects the history
+using the vectors, clips it to the current neighborhood and reduces its weight
+when color correspondence is poor.
+
+Pixels without an eligible draw use local image correspondence. That includes
+water, transparent effects, bent or wind-animated meshes, CPU morphs and
+clustered LOD geometry. Multiple window views, 4× MSAA, an active camera lens,
+underwater composition and views that exceed motion-pass budgets use the
+image-based resolve. Rapid movement, thin geometry and specular highlights
+can still lose detail or trail. Inspect `temporalMotionRigidDraws` and
+`temporalMotionSkinnedDraws` in the renderer's quality report to see motion-pass
+submissions.
+
+Viewport or camera identity changes, camera cuts, AA mode changes, resize and
+device recovery restart accumulation. Geometry with a missing compatible
+previous draw starts a new history sample. The simulation and picking camera
+use their ordinary matrices. Offscreen render surfaces retain their original
+sampling policy.
+
+Screen AA runs on the composited window after tone mapping and before GUI. It
+works with SDR and HDR scene rendering and can follow hardware MSAA. Filtering
+can cross adjacent view boundaries. Temporal modes use history bandwidth and
+the eligible motion path draws depth-tested geometry again. TAAU
+reduces scene shading resolution but its overall cost depends on the scene,
+backend and GPU. Physical mobile performance has not been measured.
+
+Run `node scripts/screen-aa-smoke.cjs` against the built browser playground and
+`python scripts/screen-aa-windows-smoke.py <webengine_lighting_windows.exe>`
+against a Release Windows gallery. Browser coverage checks the drawn diagonal,
+mode switches, real input/output extents, a moving object's exposed background,
+rigid and skeletal motion, camera replacement and device recovery.
+Pass `--motion-only` to compare the first shifted frame from a moving rigid
+object and skinned object with a control that recreates both draws at the same
+new positions. The native gallery also covers the fixed SDR lighting doorway and
+HDR dynamic-GI scene. The focused native CTest is `render_quality`.
+
+On November 19, 2026, desktop Edge passed all three modes on WebGPU and WebGL2.
+The diagonal fixture had zero partially covered edge pixels with screen AA off
+and over 670 with each mode enabled. TAAU reconstructed 480×320 from 322×215.
+After rotating the foreground object, fewer than 3.1% of the newly exposed
+background pixels exceeded the test's brightness threshold. Both backends
+recovered their graphics resources and restored the selected mode.
+
+Windows Dawn and direct D3D12 passed 16 fixed captures in total, including
+controls, FXAA, TAA and TAAU with each of the SDR and HDR scenes. TAAU
+reconstructed 800×450 from 536×302. The Dawn matrix used
+`WEBENGINE_GPU_TIMING=0`; a separate TAAU capture also passed with default
+timestamp policy. Some initial hidden-window Dawn launches timed out before
+presenting their first frame. The focused Windows `render_quality` CTest passed.
+
+The November 20 motion fixture compared stable draw identity with recreated
+draws at the same settled simulation pose. It captured the first shifted frame.
+Both image halves changed when the resolve was able to reuse the previous
+transform or skin palette. The table counts pixels with a difference of at
+least two 8-bit levels in an RGB channel.
+
+| Target and mode | Rigid half | Skinned half |
+| --- | ---: | ---: |
+| Edge WebGPU TAAU | 5,371 | 5,250 |
+| Edge WebGL2 TAAU | 5,659 | 5,543 |
+| Windows Dawn TAA | 4,720 | 4,327 |
+| Windows Dawn TAAU | 5,580 | 5,421 |
+| Windows D3D12 TAA | 4,720 | 4,327 |
+| Windows D3D12 TAAU | 5,580 | 5,421 |
+
+These measurements verify local rendered behavior. The depth-matched pass
+depends on repeatable position calculations across the two pipelines on the
+selected GPU and driver. Physical mobile devices were outside this run.
+
+### Hardware multisampling
 
 `RenderQuality::msaaSamples` accepts 1 (off) or 4. All profiles default to 1;
 applications opt into 4x independently of resolution or shadow filtering:
@@ -270,12 +386,12 @@ configuration initially encountered not-yet-created sources, and a broad native
 build encountered an unfinished prefab test. Validation used the explicit targets
 above once their sources were ready.
 
-## Planar water reflection captures
+## Planar water and PBR reflection captures
 
 Opt-in `planarReflectionStrength` adds one single-sample World capture per view,
 independent of main 1x/4x MSAA. The first visible requesting plane wins; coplanar
 surfaces share it. Reflection color/depth storage is reported and shrinks to 1x1
-fallbacks when camera-mask preflight finds no requesting water. WebGPU World
+fallbacks when camera-mask preflight finds no requesting water or PBR receiver. WebGPU World
 GPU timing includes the reflection pass. Reflection targets rebuild on resize and
 recovery; each ordered view captures and consumes its pixels before the next.
 See [water contracts](water.md) and `scripts/water-planar-smoke.cjs`.

@@ -6,6 +6,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <cstring>
+#include <utility>
 #include <dawn/native/DawnNative.h>
 
 namespace engine {
@@ -15,6 +16,15 @@ struct SdlGpuHost::Capture {
     std::uint32_t width=0,height=0,stride=0;
     bool bgra=false,submitted=false,done=false;
     std::string error;
+};
+struct SdlGpuHost::ClipReadback {
+    enum class State { Idle, Encoded, Waiting, Mapped, Failed };
+    wgpu::Buffer buffer;
+    std::uint64_t capacity=0, bytes=0, serial=0;
+    std::uint32_t width=0, height=0, stride=0;
+    bool bgra=false;
+    State state=State::Idle;
+    ClipFrameCallback callback;
 };
 double SdlGpuHost::nowMs() const { return double(SDL_GetTicksNS())/1e6; }
 bool SdlGpuHost::timingRequested() const {const auto* value=SDL_getenv("WEBENGINE_GPU_TIMING");return !value||std::string_view(value)!="0";}
@@ -76,7 +86,104 @@ void SdlGpuHost::cancelCapture() {
     if(capture_->buffer)capture_->buffer.Destroy();
 }
 std::string SdlGpuHost::captureError() const { return capture_?capture_->error:std::string{}; }
+bool SdlGpuHost::requestClipFrame(ClipFrameCallback callback) {
+    if(!callback||requestedClip_)return false;
+    const auto free=std::ranges::any_of(clipSlots_,[](const auto& slot){
+        return !slot||slot->state==ClipReadback::State::Idle;
+    });
+    if(!free)return false;
+    requestedClip_=std::move(callback);
+    return true;
+}
+void SdlGpuHost::cancelClipFrames() {
+    requestedClip_={};
+    for(auto& slot:clipSlots_) {
+        if(!slot)continue;
+        slot->callback={};
+        if(slot->state==ClipReadback::State::Idle)slot.reset();
+    }
+}
+void SdlGpuHost::releaseClipFrames() {
+    cancelClipFrames();
+    for(const auto& slot:clipSlots_)if(slot&&slot->buffer)slot->buffer.Destroy();
+    encodedClip_.reset();
+    clipSlots_={};
+}
+void SdlGpuHost::copyClipFrame(const wgpu::Device& device,const wgpu::CommandEncoder& encoder,const wgpu::Texture& texture) {
+    if(!requestedClip_)return;
+    auto callback=std::exchange(requestedClip_,{});
+    const auto format=texture.GetFormat();
+    const bool bgra=format==wgpu::TextureFormat::BGRA8Unorm||format==wgpu::TextureFormat::BGRA8UnormSrgb;
+    if(!bgra&&format!=wgpu::TextureFormat::RGBA8Unorm&&format!=wgpu::TextureFormat::RGBA8UnormSrgb)return;
+    const auto width=texture.GetWidth(),height=texture.GetHeight();
+    const auto stride=(width*4+255)&~255u;
+    const auto bytes=std::uint64_t(stride)*height;
+    if(!bytes||bytes>maxClipReadbackBytes)return;
+    const auto free=std::ranges::find_if(clipSlots_,[](const auto& slot){
+        return !slot||slot->state==ClipReadback::State::Idle;
+    });
+    if(free==clipSlots_.end())return;
+    auto& slot=*free;
+    if(!slot)slot=std::make_shared<ClipReadback>();
+    if(slot->capacity<bytes) {
+        wgpu::BufferDescriptor descriptor{};
+        descriptor.size=bytes;
+        descriptor.usage=wgpu::BufferUsage::CopyDst|wgpu::BufferUsage::MapRead;
+        slot->buffer=device.CreateBuffer(&descriptor);
+        slot->capacity=bytes;
+    }
+    wgpu::TexelCopyTextureInfo source{};
+    source.texture=texture;
+    wgpu::TexelCopyBufferInfo destination{};
+    destination.buffer=slot->buffer;
+    destination.layout.bytesPerRow=stride;
+    destination.layout.rowsPerImage=height;
+    const wgpu::Extent3D extent{width,height,1};
+    encoder.CopyTextureToBuffer(&source,&destination,&extent);
+    slot->bytes=bytes;
+    slot->width=width;
+    slot->height=height;
+    slot->stride=stride;
+    slot->bgra=bgra;
+    slot->serial=++clipSerial_;
+    slot->callback=std::move(callback);
+    slot->state=ClipReadback::State::Encoded;
+    encodedClip_=slot;
+}
+void SdlGpuHost::mapClipFrame() {
+    auto slot=std::exchange(encodedClip_,{});
+    if(!slot)return;
+    slot->state=ClipReadback::State::Waiting;
+    slot->buffer.MapAsync(wgpu::MapMode::Read,0,slot->bytes,callbackMode(),
+        [slot](wgpu::MapAsyncStatus status,wgpu::StringView) {
+            slot->state=status==wgpu::MapAsyncStatus::Success?ClipReadback::State::Mapped:ClipReadback::State::Failed;
+        });
+}
+void SdlGpuHost::finishClipFrames() {
+    using State=ClipReadback::State;
+    // Multiple maps can finish in one event pump. Publish in submit order.
+    for(;;) {
+        std::shared_ptr<ClipReadback> oldest;
+        for(const auto& slot:clipSlots_) {
+            if(slot&&slot->state!=State::Idle&&(!oldest||slot->serial<oldest->serial))oldest=slot;
+        }
+        if(!oldest||oldest->state==State::Waiting||oldest->state==State::Encoded)return;
+        auto callback=std::exchange(oldest->callback,{});
+        const bool mapped=oldest->state==State::Mapped;
+        if(mapped) {
+            const auto* pixels=static_cast<const std::uint8_t*>(oldest->buffer.GetConstMappedRange(0,oldest->bytes));
+            if(pixels&&callback)deliverClipFrame(callback,{{pixels,std::size_t(oldest->bytes)},oldest->width,oldest->height,oldest->stride,oldest->bgra});
+            oldest->buffer.Unmap();
+        }
+        oldest->state=State::Idle;
+        if(!callback||!mapped) {
+            const auto slot=std::ranges::find(clipSlots_,oldest);
+            if(slot!=clipSlots_.end())slot->reset();
+        }
+    }
+}
 void SdlGpuHost::beforeSubmit(const wgpu::Device& device,const wgpu::CommandEncoder& encoder,const wgpu::Texture& texture) {
+    copyClipFrame(device,encoder,texture);
     if(requestedCapture_.empty()) return;
     auto c=std::make_shared<Capture>();c->path=std::move(requestedCapture_);requestedCapture_.clear();
     c->width=width_;c->height=height_;c->stride=(width_*4+255)&~255u;
@@ -93,6 +200,7 @@ void SdlGpuHost::beforeSubmit(const wgpu::Device& device,const wgpu::CommandEnco
 }
 void SdlGpuHost::present(const wgpu::Surface& surface) {
     surface.Present();++presentedFrames;
+    mapClipFrame();
     if(!capture_||capture_->submitted) return;
     auto c=capture_;c->submitted=true;
     c->buffer.MapAsync(wgpu::MapMode::Read,0,std::uint64_t(c->stride)*c->height,callbackMode(),

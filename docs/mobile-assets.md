@@ -69,7 +69,7 @@ renderer.setAssetUploadBudget({
 
 All limits default to zero (unlimited), preserving existing host policy. Setters
 validate before replacing a valid budget. One resource is indivisible: a mesh's
-vertex/index/skin buffers, a semantic texture with its complete mip chain, a
+vertex/index/skin buffers, a semantic texture with its initial mip range, a
 material binding/uniform, a new bone/morph buffer, or an environment's cubemaps/LUT.
 WebGL 2 budgets its mesh and RGBA texture cache creation. WebGPU uses the existing
 device-supported compressed variant selection; WebGL 2 retains RGBA fallback.
@@ -93,8 +93,53 @@ unused LODs are no longer eagerly allocated with the base mesh.
 Dynamic instance/camera/light/bone/morph/particle writes, GUI, framebuffer/shadow
 allocation and pipeline creation are outside admission. They remain necessary
 presentation work. RGBA semantic mip generation runs inside an admitted texture
-unit on the owner; compressed mips avoid that work when supported. Asset scene
-preparation still gates CPU readiness, not GPU prewarming or full visual readiness.
+unit on the owner for ordinary source textures. Cooked textures supply finished
+RGBA levels, and compressed variants supply pre-encoded blocks when supported.
+See [asset cooking](asset-cooking.md). Asset scene
+preparation gates CPU readiness. A scene can be ready while the renderer is
+still preparing its resources.
+
+## Material texture mip residency
+
+```cpp
+auto quality = renderer.quality();
+quality.textureMipResidency.enabled = true;
+quality.textureMipResidency.initialMaxDimension = 128;
+quality.textureMipResidency.promotionsPerFrame = 4;
+quality.textureMipResidency.promotionBytesPerFrame = 8 * 1024 * 1024;
+renderer.setQuality(quality);
+```
+
+The policy defaults to disabled. When enabled, WebGPU, WebGL2, Dawn and direct
+D3D12 can upload a coarse tail of a material texture on first use and draw with
+that tail immediately once the material's other dependencies are ready. The
+texture view or base level exposes the contiguous range of uploaded levels.
+Visible mesh demand uses conservative projected bounds and the largest demand
+across views. Promotion exposes one finer level at a time under the frame's
+promotion limits. The first promotion may exceed the byte target if one whole
+level is larger than the target.
+
+The renderer retains finer mips for the life of the corresponding GPU cache
+entry. Resource recovery reloads its initial range. The policy changes how many
+bytes are uploaded up front. The CPU asset still retains its data, and GPU
+allocation reserves the full mip chain. Existing texture formats and the
+upload path for ordinary, non-streaming textures retain their existing defaults.
+
+The performance report includes `partialMipTextures`,
+`textureMipResidentBytes`, `textureMipFullBytes`, `textureMipPromotions` and
+`textureMipPromotionBytes`. Compare filled mip payload and transfer counts
+separately from the renderer's GPU allocation estimate.
+
+Build the `texture_mip_render_tests` target. Run
+`scripts/texture-mip-residency-smoke.py` with `--site <build>/texture-mip-render`
+for desktop Edge and `--exe <build>/texture-mip-render/Release/texture_mip_render_tests.exe`
+for Windows. The fixture checks the GPU output of a deliberately color-coded
+RGBA mip chain. WebGPU, WebGL2, Dawn and direct D3D12 drew the coarse red
+texture, promoted to its fine green texture and returned to coarse red after
+simulated device or context loss. Each backend reported 21,844 initially
+uploaded bytes of 349,524 full bytes. Browser WebGPU, WebGL2 and direct
+D3D12 recorded separate 65,536-byte and 262,144-byte promotions. Dawn's
+performance sampling captured the starting and final ranges.
 
 Performance JSON `current` includes `assetUploadBytes`, `assetUploadResources`,
 `deferredAssetUploads` and `deferredAssetDraws`. Deferral counts are attempts/draw

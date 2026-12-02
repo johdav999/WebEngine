@@ -64,3 +64,24 @@ save('data_uri_strip.glb',uri)
 # Matrix node decomposes to reflected TRS in the skeleton hierarchy.
 matrix=copy.deepcopy(doc);matrix['nodes'][2].pop('translation');matrix['nodes'][2]['matrix']=[-1,0,0,0,0,2,0,0,0,0,1,0,2,0,0,1]
 save('matrix_skin.glb',matrix)
+
+# A reducible static surface for cooked mesh/texture and GPU admission tests.
+bin, views, access = bytearray(), [], []
+grid_size = 9
+positions, coordinates, triangles = [], [], []
+for y in range(grid_size):
+ for x in range(grid_size):
+  u, v = x / (grid_size - 1), y / (grid_size - 1)
+  positions.extend([2 * u - 1, 2 * v - 1, 0])
+  coordinates.extend([u, v])
+  if x + 1 < grid_size and y + 1 < grid_size:
+   a = y * grid_size + x
+   triangles.extend([a, a + 1, a + grid_size, a + 1, a + grid_size + 1, a + grid_size])
+grid = dict(attributes=dict(POSITION=accessor(positions, 'VEC3', 3),
+                            TEXCOORD_0=accessor(coordinates, 'VEC2', 2)),
+            indices=accessor(triangles, 'SCALAR', 1, 'H', 5123), material=0)
+save('cook-grid.glb', dict(asset=dict(version='2.0'), buffers=[dict(byteLength=len(bin))],
+     bufferViews=views, accessors=access, meshes=[dict(primitives=[grid])],
+     materials=[dict(doubleSided=True, pbrMetallicRoughness=dict(baseColorTexture=dict(index=0)))],
+     images=[dict(uri='uv-colors.png')], textures=[dict(source=0)],
+     nodes=[dict(mesh=0)], scenes=[dict(nodes=[0])], scene=0))

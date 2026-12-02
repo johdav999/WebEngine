@@ -1,7 +1,7 @@
 # Reflective animated water
 
 `MaterialShader::Water` renders an optional presentation surface on ordinary mesh
-components on browser WebGPU/WebGL 2 and native Dawn/direct D3D12. It combines three bounded Gerstner waves,
+components on browser WebGPU/WebGL 2 and native Dawn/direct D3D12. Its default path combines three bounded Gerstner waves,
 analytic geometric normals, two moving normal-map samples and procedural fine
 ripples, dielectric Fresnel reflections and directional/point highlights.
 Existing alpha modes, winding, double-sided state, layers, masks and material
@@ -9,6 +9,10 @@ instances apply. Opt-in refraction and shoreline foam capture opaque World color
 and depth before drawing water on either backend. Optional planar reflections
 capture nearby opaque objects with a mirrored camera. With all scene effects
 disabled, water retains the original rendering path.
+
+For optional FFT waves, cascades, persistent foam and geometric wakes, see
+[spectral ocean](ocean.md). That path preserves generated mesh derivatives and
+uses a linear foam map while sharing the surface effects below.
 
 Native direct D3D12 milestone 6 implements the same surface, depth/refraction/foam,
 planar reflection, underwater and contact/wake contracts. Use the shared material
@@ -325,15 +329,15 @@ paused recovery and archive restoration on both backends.
 
 Set `planarReflectionStrength` to [0,1] (default 0) to capture nearby objects on
 both backends. `reflectionStrength` also scales this contribution; zero disables
-all reflection/highlight paths. `waterPlanarReflectionRequired(scene, mask)` gates
-optional target allocation using active World water and camera masks. The first
-camera-visible World water requesting reflections selects **one plane per view**,
-from its transformed local XZ plane at local Y=0. Coplanar water shares the capture;
+all reflection/highlight paths. `planarReflectionRequired(scene, mask)` gates
+optional target allocation using active World water and PBR receivers and camera masks. The first
+camera-visible World receiver requesting reflections selects **one plane per view**,
+from its transformed local XZ plane at local Y=0. Coplanar receivers share the capture;
 other planes retain their environment/analytic fallback. Planes must match within
 0.01 world units and their normals within dot 0.999. This bounded policy avoids
 unbounded per-surface passes. A wave crest does not move the capture plane.
 
-`waterReflection(draws, eye)` returns the normalized camera-facing plane and mirror
+`planarReflection(draws, eye)` returns the normalized camera-facing plane and mirror
 matrix. Backends multiply the original view-projection by that matrix, preserving
 perspective or orthographic lens/viewport settings without changing scene cameras.
 Winding reverses once in addition to each object's mirrored transform. A fragment
@@ -342,6 +346,19 @@ so submerged objects do not appear reflected. The capture uses opaque/masked Wor
 batches, including retained geometry outside the main camera frustum, the same
 visibility mask, material resources, skin/morph poses and selected mesh LODs.
 There is no second simulation tick or independent reflection LOD selection.
+
+For a PBR mirror or wet floor, set `Material::planarReflectionStrength` or its
+optional instance override in [0,1]. The default zero skips planar reflection.
+Use a flat opaque or alpha-masked World mesh aligned with its local XZ plane
+and rotate its component to orient a wall mirror. For silver, use a light base
+color, metallic 1 and low roughness. Set the component tint to white to retain
+the authored color. Dielectric floors reflect more at grazing angles. Roughness
+attenuates the sharp reflection; the capture has a single mip level. The
+material's ordinary lighting shows through clear capture pixels. Meshes in a
+reflected view use their ordinary shading, preventing recursive mirror passes.
+Archive v44 stores asset and per-instance strengths. Older archives load with
+the PBR setting off. The water-only query functions retain their water-only
+selection semantics.
 
 The single-sample color/depth targets are canvas-sized and reused serially across
 ordered views. Each view clears its capture to transparent, renders objects, and
@@ -390,7 +407,8 @@ Water settings and optional instance overrides are preserved in scene/asset/
 application archives. Version 9 adds planar strength; version 8 retains depth-aware
 water with planar capture off, and version 7 retains animated reflective water
 with refraction/foam off. Formats 1-6 retain original PBR/unlit behavior. The current
-writer uses version 14, which also includes terrain/material-layer records. Version
+writer uses version 42, which includes spectral-water flags. Version 14 added
+terrain/material-layer records. Version
 11 adds underwater settings; formats 1-10 keep underwater rendering disabled. Renderer clock policy/time
 is not part of a scene archive; saved games should store their chosen time in
 application state if required. Backend handles never enter archives.
@@ -437,10 +455,17 @@ absorption, capped paths, plane/footprint exits, optional captures, above/below-
 ordered cameras, Overlay, 1x/4x, orthographic projection, resize/recovery and actual
 scene archive restoration on both backends.
 
-Limits: physically traced caustics, FFT oceans and fluid simulation are not implemented. Screen-space
+Optional [spectral oceans](ocean.md) now provide CPU FFT waves, wavelength cascades,
+persistent foam and finite propagating wakes through `engine/ocean.hpp`. Set
+`spectralSurface=true` to preserve generated positions/normals and interpret the
+base-colour texture's red channel as linear foam coverage; `spectralFoamStrength`
+controls its visibility. Scene archive v42 retains both settings, defaulting older
+archives to ordinary water. The ocean runtime and history remain caller-owned.
+
+Limits: physically traced caustics and general fluid simulation are not implemented. Screen-space
 refraction cannot reconstruct hidden/offscreen or transparent geometry, and
 multiple water surfaces do not refract each other. Transparent water retains the existing mesh-origin sorting
-limitations. GPU displacement does not alter collision, buoyancy or CPU triangle
+limitations. Gerstner GPU displacement does not alter collision, buoyancy or CPU triangle
 picking; applications own those independent simulation policies. Desktop Chrome
 verification does not establish physical Android/iOS acceptance or sustained
 mobile performance.

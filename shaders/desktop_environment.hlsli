@@ -7,9 +7,23 @@ cbuffer Sky : register(b4) {
     CloudData skyCloud;float4 skyOutput;
 };
 Texture2D skyCloudNoise : register(t27);
-cbuffer Post : register(b5) {float4 postParams,postGrade;};
+cbuffer Post : register(b5) {
+    float4 postParams,postGrade,lensRect,lensEffects,lensFocus,lensOptions,lensInstructions[16],lensConstants[16];
+};
 Texture2D postScene : register(t9);
 Texture2D postBloom : register(t10);
+float3 lensSceneAt(float2 pixel) {
+    uint w,h;postScene.GetDimensions(w,h);
+    float2 texel=clamp(pixel,lensRect.xy+.5,lensRect.xy+lensRect.zw-.5);
+    return postScene.SampleLevel(environmentSampler,texel/float2(w,h),0).rgb;
+}
+float lensDepthAt(float2 pixel) {return sceneWaterDepth.Load(int3(int2(pixel),0));}
+#define LENS2 float2
+#define LENS3 float3
+#define LENS4 float4
+#define LENS_MIX lerp
+#define LENS_FRAC frac
+#include "camera_lens.inc"
 struct SkyOutput {float4 clip:SV_Position;float3 direction:TEXCOORD0;float3 offset:TEXCOORD1;};
 float2 fullPosition(uint i) {return i==0?float2(-1,-1):i==1?float2(3,-1):float2(-1,3);}
 float4 fullVS(uint i:SV_VertexID):SV_Position {return float4(fullPosition(i),0,1);}
@@ -215,12 +229,21 @@ float cloudShadowPS(float4 pixel:SV_Position):SV_Depth {
     }
     return exp(-min(80.0,optical*skyCloudLayer.z));
 }
+float4 meterPS(float4 p:SV_Position):SV_Target {
+    uint w,h;postScene.GetDimensions(w,h);float sum=0;
+    [loop]for(int y=0;y<16;y++) [loop]for(int x=0;x<16;x++) {
+        int2 pixel=min((int2(x,y)*2+1)*int2(w,h)/32,int2(w,h)-1);
+        sum+=log2(max(dot(postScene.Load(int3(pixel,0)).rgb,float3(.2126,.7152,.0722)),.0001));
+    }
+    float target=clamp(log2(.18)-sum/256,-8,8);
+    return float4(0,0,0,lerp(postBloom.Load(int3(0,0,0)).a,target,postGrade.w));
+}
 float4 bloomPS(float4 p:SV_Position):SV_Target {
     uint w,h;postScene.GetDimensions(w,h);float3 sum=0;
     [unroll]for(int y=0;y<4;y++)[unroll]for(int x=0;x<4;x++) {
         const float3 c=postScene.Load(int3(clamp(int2(p.xy)*4+int2(x,y),int2(0,0),int2(w,h)-1),0)).rgb;
         const float peak=max(max(c.x,c.y),c.z);sum+=c*(max(peak-postParams.z,0)/max(peak,1e-5));
-    }return float4(sum/16,1);
+    }return float4(sum/16,postParams.w>0?postBloom.Load(int3(0,0,0)).a:0);
 }
 // Khronos PBR Neutral. Nonnegative linear Rec.709 in, bounded linear Rec.709 out.
 float3 pbrNeutral(float3 color) {
@@ -243,8 +266,9 @@ float4 compositePS(float4 p:SV_Position):SV_Target {
             glow+=postBloom.SampleLevel(environmentSampler,uv+float2(x,y)*2/float2(bw,bh),0).rgb*v;
         }glow/=weight;
     }
-    float3 c=max(postScene.Load(int3(int2(p.xy),0)).rgb+glow*postParams.y,0)*postParams.x;
+    float3 c=max(lensSurface(p.xy,postScene.Load(int3(int2(p.xy),0)).rgb)+glow*postParams.y,0)*postParams.x;
+    if(postParams.w>0)c*=exp2(postBloom.Load(int3(0,0,0)).a);
     c=postGrade.z==1 ? pbrNeutral(c) : c/(1+c);
     c=lerp(dot(c,float3(.2126,.7152,.0722)),c,postGrade.x);c=saturate((c-.18)*postGrade.y+.18);
-    return float4(srgb(c),1);
+    return float4(srgb(lensFinish(p.xy,c)),1);
 }

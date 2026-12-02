@@ -1,16 +1,83 @@
 #include "engine/render_quality.hpp"
 #include "engine/renderer.hpp" // Public facade must compile without browser/backend headers.
 #include "engine/texture.hpp"
+#include "../src/screen_aa.hpp"
 #include <cassert>
 #include <limits>
 
 using namespace engine;
 template<class F> void rejects(F f) { bool threw=false;try { f(); } catch(const std::invalid_argument&) { threw=true; }assert(threw); }
 int main() {
+    {
+        Scene scene("Temporal motion history");
+        auto& camera=scene.addChild<CameraComponent>("Camera");
+        camera.setOrthographic(4,.1f,50);
+        RenderViews views;
+        const RenderView view{&camera};
+        views.set({&view,1});
+        std::vector<ResolvedRenderView> resolved;
+        views.resolve(640,480,resolved);
+        assert(resolved.size()==1);
+        const auto viewport=resolved.front().viewport;
+        const auto projection=camera.viewProjection(640.f/480.f);
+        const RenderExtent extent{640,480};
+        MeshDraw rigid;
+        rigid.mesh=Mesh::cube();rigid.model=Mat4::identity();
+        rigid.layer=RenderLayer::World;rigid.indexCount=36;
+        rigid.component={1,1,scene.runtimeIdentity()};
+        auto skinned=rigid;
+        skinned.component.index=2;
+        auto palette=std::make_shared<SkinPose>();
+        palette->bones={{Mat4::identity(),Mat4::identity()}};
+        skinned.skinPose=palette;
+        ScreenAaFrame aa;
+        aa.begin(ScreenAntiAliasing::Taau,views.views(),resolved);
+        assert(aa.motionView()&&!aa.reuse);
+        assert(ScreenAaFrame::motionDrawEligible(rigid));
+        assert(aa.motionDraw(rigid,projection,viewport,extent).first.previous.m==Mat4{}.m);
+        aa.motionDraw(skinned,projection,viewport,extent);
+        rigid.model.m[12]=1;
+        palette->bones.front().transform.m[12]=.7f;
+        ++palette->revision;
+
+        aa.begin(ScreenAntiAliasing::Taau,views.views(),resolved);
+        assert(aa.reuse);
+        const auto [motion,oldPose]=aa.motionDraw(skinned,projection,viewport,extent);
+        assert(motion.previous.m==projection.m);
+        assert(oldPose&&oldPose->revision==0&&oldPose->bones.front().transform.m[12]==0);
+        const auto [translation,noPose]=aa.motionDraw(rigid,projection,viewport,extent);
+        assert(translation.previous.m==projection.m && translation.model.m[12]==1 && !noPose);
+
+        // A reused scene slot or a distinct bulk instance has no correspondence.
+        ++rigid.component.generation;
+        assert(aa.motionDraw(rigid,projection,viewport,extent).first.previous.m==Mat4{}.m);
+        --rigid.component.generation;
+        rigid.instanceKey=1;
+        assert(aa.motionDraw(rigid,projection,viewport,extent).first.previous.m==Mat4{}.m);
+        auto overlay=rigid;overlay.layer=RenderLayer::Overlay;
+        assert(!ScreenAaFrame::motionDrawEligible(overlay));
+        camera.transform.position.x=5;
+        aa.begin(ScreenAntiAliasing::Taau,views.views(),resolved);
+        assert(!aa.reuse);
+        assert(aa.motionDraw(skinned,projection,viewport,extent).first.previous.m==Mat4{}.m);
+        aa.begin(ScreenAntiAliasing::Fxaa,views.views(),resolved);
+        assert(!aa.motionView()&&!aa.reuse);
+    }
+    {
+        RenderQuality q;assert(q.screenAntiAliasing==ScreenAntiAliasing::Off);
+        q.screenAntiAliasing=ScreenAntiAliasing::Taau;q.temporalRenderScale=.5f;q.validate();
+        const auto scene=antiAliasingSceneExtent({101,51},q);assert(scene.width==51&&scene.height==26);
+        q.screenAntiAliasing=ScreenAntiAliasing::Taa;assert(antiAliasingSceneExtent({101,51},q).width==101);
+        q.temporalRenderScale=.49f;rejects([&]{q.validate();});q.temporalRenderScale=.67f;
+        q.screenAntiAliasing=static_cast<ScreenAntiAliasing>(10);rejects([&]{q.validate();});
+    }
     { RenderQuality post;assert(!post.post.enabled&&post.post.toneMapper==ToneMapper::Reinhard&&post.directionalCascades==1);
     post.post.enabled=true;post.post.exposure=2;post.directionalCascades=4;post.validate();
     post.post.toneMapper=ToneMapper::PbrNeutral;post.validate();
     auto invalid=post;invalid.post.exposure=std::numeric_limits<float>::quiet_NaN();rejects([&]{invalid.validate();});
+    post.post.autoExposure=true;post.post.exposureHalfLife=.5f;
+    assert(post.post.exposureBlend(0,false)==1&&std::abs(post.post.exposureBlend(500,true)-.5f)<1e-5f);
+    invalid=post;invalid.post.exposureHalfLife=-1;rejects([&]{invalid.validate();});
     invalid=post;invalid.post.bloomStrength=-1;rejects([&]{invalid.validate();});
     invalid=post;invalid.post.toneMapper=static_cast<ToneMapper>(-1);rejects([&]{invalid.validate();});
     invalid=post;invalid.directionalCascades=5;rejects([&]{invalid.validate();});

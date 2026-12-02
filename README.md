@@ -1,5 +1,39 @@
 # WebEngine
 
+For scripted scene editing, repeatable asset import and fixed-view browser and
+Windows checks, see the [scriptable scene pipeline](docs/scene-pipeline.md).
+
+Optional MetaHuman head import is documented in [docs/metahuman.md](docs/metahuman.md):
+prepared DNA/material/hair-card and source-groom strand packages, facial expressions, Audio2Face streams
+and calibrated eye movement on browser and Windows. Enable
+`WEBENGINE_BUILD_METAHUMAN=ON`; see the [milestone plan](docs/metahuman-plan.md)
+and [validation record](docs/metahuman-validation.md) for actual coverage and limits.
+The Studio also has a [full-character demo](docs/metahuman.md#gavin-with-an-animated-body)
+with an animated Edrin Vale FBX body and Gavin lip sync on browser and Windows.
+Both MetaHuman Studio hosts play [baked dialogue](docs/metahuman-dialogue.md)
+with the audio source cursor driving facial animation. The sample includes two
+Audio2Face performances playable without an inference service.
+Both hosts expose [emotion presets and intensity](docs/metahuman.md#studio-emotion-presets)
+for shaping the performance while a line plays, and
+[per-line emotion timelines](docs/metahuman-dialogue.md#emotion-timelines)
+for tagging expressions at specific times.
+
+Optional [strand hair](docs/hair-strands.md) provides immutable curve assets,
+bounded tapered tube meshes, facial-surface root attachment and optional
+[particle dynamics](docs/hair-dynamics.md) through
+`WebEngine::Hair`. Enable `WEBENGINE_BUILD_HAIR=ON` (also enabled by MetaHuman).
+The shared Mesh/MorphPose path supports browser WebGPU/WebGL2 and Windows
+Dawn/D3D12. The [MetaHuman groom exporter](tools/metahuman/unreal_strands/README.md)
+imports actual Unreal render curves; Unreal is required only for offline export.
+`MaterialShader::Hair` supplies [portable fiber lighting](docs/hair-shading.md).
+MetaHuman Studio defaults to Gavin's denser strand package, staged for both hosts
+with `WEBENGINE_METAHUMAN_DEFAULT_HEAD=/absolute/path/GavinStrands.wemh`.
+The sample requests 2x resolution scale and 4x MSAA; effective device limits apply.
+This is not full Unreal groom-renderer parity. See the
+[upgrade plan](docs/hair-strands-upgrade-plan.md) for integration and acceptance.
+See the [strand milestones](docs/hair-strands-plan.md) and
+[validation record](docs/hair-strands-validation.md) for tested coverage.
+
 Optional [foliage](docs/foliage.md) adds seeded surface placement, bounded visual
 and independent trunk-collision streaming, masked mesh rendering, distance detail,
 GPU wind, bulk instancing and saved plant removals. Enable `WEBENGINE_BUILD_FOLIAGE`,
@@ -231,6 +265,9 @@ See [Persistence and browser storage](docs/persistence.md).
 Asset identifiers, asynchronous loading, caching, progress, cancellation, unloading
 and preparation before scene activation are available through `AssetManager`,
 `AssetPreparation` and `Application::prepareScene`. See [asset resource contracts](docs/assets.md).
+Games can attach a recipe to their build to ship finished mesh LODs, texture mip
+chains and individually loadable terrain patches. A persistent build cache tracks
+consumed inputs and dependencies. See [asset cooking and release packages](docs/asset-cooking.md).
 Windows also supplies an explicitly owned background file/decode executor with
 bounded workers/queue, progress, timeout and cancellation using the same asset
 requests and preparation API. The vehicle menu imports models asynchronously and
@@ -239,6 +276,8 @@ can cancel an import while retaining its previous preview. See
 
 Optional isolated decode workers, GPU upload admission and KTX2/fallback packaging
 are documented in [Mobile asset pipeline](docs/mobile-assets.md).
+Games can also enable coarse-first material texture uploads and refine visible
+textures under per-frame limits. See [material texture mip residency](docs/mobile-assets.md#material-texture-mip-residency).
 
 Reusable object definitions are available through `Prefab`: instantiate configured
 actor/component hierarchies with shared assets, per-instance overrides and
@@ -672,6 +711,9 @@ Culling covers opaque and transparent meshes in every layer, preserves traversal
 
 Use `MeshComponent::frustumCulling=false` for custom vertex deformation or `Renderer::setFrustumCullingEnabled(false)` to disable culling globally (`?culling=off` in the demo). Bounds with no usable positions conservatively remain visible. Mesh resources are immutable after publication; call `Mesh::invalidateBounds()` after editing static vertex positions in place before reuse. Camera-free `Scene::collect()` stays unculled; supply a `Frustum*` to scene/frame collection for visibility classification. Performance JSON reports `visibleMeshes` and `culledMeshes` alongside the original `meshes` count, summed across views.
 
+For repeated visibility and AI candidate queries, publish a `SceneSpatialIndex`
+snapshot and reuse its box, radius or frustum queries. See [scene spatial queries](docs/scene-spatial-index.md).
+
 `frustum_culling_tests` covers clipping planes, camera/aspect changes, transformed and animated bounds, masks, hierarchy, transparent meshes, stable object uploads and warm frame capacities. `scripts/frustum-culling-smoke.cjs` compares WebGPU pixels and submissions with culling on/off for two camera positions. Run it against a browser build using the same Playwright setup as the browser acceptance script; evidence is saved under `build/evidence/frustum-culling/`.
 
 ## Reflective animated water
@@ -694,7 +736,13 @@ presets. Both backends capture current-view opaque World color/depth, support
 1x/4x MSAA and preserve ordered cameras, resize and recovery. Opt into nearby-object
 reflections with `planarReflectionStrength` (default zero). A mirrored camera captures
 opaque/masked World objects above the transformed water plane, once per view;
-coplanar water shares it. The demo includes colored landmarks and planar-off/still
+coplanar water shares it. Ordinary PBR wall mirrors and wet floors can share this
+capture using `Material::planarReflectionStrength` (default zero). Place the
+flat receiver at local Y=0 and orient its component toward the scene.
+[Planar reflection materials](docs/water.md#planar-reflections)
+
+Window rendering also supports FXAA, TAA and temporal upscaling with rigid and skinned object motion, automatic HDR exposure, and camera-local lens effects and custom pixel programs. Opaque PBR surfaces accept packed normal-height textures for parallax occlusion mapping. The offline Blender baker exports diffuse lightmaps to ordinary GLB materials. See [anti-aliasing](docs/rendering-quality.md#screen-anti-aliasing-and-temporal-upscaling), [camera lenses](docs/camera-lens.md), [exposure](docs/lighting-post-processing.md#automatic-exposure), [material relief](docs/material-relief.md) and [baked GI](docs/baked-lightmaps.md).
+The demo includes colored landmarks and planar-off/still
 mirror comparisons. `underwaterStrength` (default zero) enables depth-based fog
 and color absorption inside the water footprint on both backends. Configure
 `underwaterFogDensity`, `underwaterColor`, `underwaterMaxDistance` and existing
@@ -709,6 +757,15 @@ headings and emission times; the demo includes moving sources and an Object
 interactions selector. Both backends perturb water normals and crest highlights
 without changing geometry, collision or picking.
 See [water APIs, defaults, limitations and validation](docs/water.md).
+
+Optional [spectral ocean](docs/ocean.md) adds Wicked-derived FFT waves and
+Dagor-inspired wavelength cascades, persistent foam and local propagating wakes.
+The portable CPU implementation supports browser WebGPU/WebGL2 and Windows
+Dawn/direct D3D12 with the same fields. Select a **Spectral ocean** water preset,
+or run `webengine_water_windows --backend dawn|d3d12 --ocean`.
+See the [milestone plan](docs/ocean-upgrade-plan.md),
+[donor provenance](docs/ocean-donor-provenance.md) and
+[actual validation](docs/ocean-validation.md).
 
 ## Materials and image-based lighting
 
@@ -1011,6 +1068,9 @@ The demo additionally centers the imported geometry, places it above the ground,
 
 ## GLB mesh importer
 
+Use the optional [local TRELLIS.2 authoring workflow](docs/trellis.md) to generate
+a textured GLB from a reference image and preview it through the existing import paths.
+
 `GlbImporter` loads binary glTF 2.0 with vendored [cgltf 1.15](https://github.com/jkuhlmann/cgltf/tree/v1.15). It produces the same immutable `Mesh`, PBR `Material`, `Skeleton`, sampled clips, and morph targets used by FBX. Use the existing **Import FBX / GLB** picker, material inspector, morph sliders, and skeletal playback/blending controls.
 
 ```cpp
@@ -1031,7 +1091,7 @@ Supported conversion:
 - The default scene (or first scene) merges its mesh instances in right-handed Y-up meters, baking world transforms and correcting mirrored winding. Indexed/non-indexed triangles, strips, fans, interleaved and sparse vertex accessors, normalized attributes, missing normals, and regenerated tangents are supported.
 - Metallic-roughness PBR retains all five texture slots, factors, normal scale, occlusion strength, emission, alpha mask/blend, and double-sidedness. PNG/JPEG images may be embedded in BIN, base64 data URIs, or explicit companions. Repeated texture references share decoded pixels. Unlit, emissive strength, quantized mesh attributes, and a shared `KHR_texture_transform`/UV set are supported. glTF UVs already have the engine's top-left origin.
 - Skinning retains ancestor transforms, per-instance inverse binds, normalized strongest-four weights from `JOINTS_0/1` and `WEIGHTS_0/1`, and rigid bindings for unskinned parts. Translation, quaternion rotation, and scale animation support LINEAR, STEP, and CUBICSPLINE source interpolation. Clips are resampled at the configured rate (30 Hz by default) into the existing runtime, including both endpoints. As with FBX, runtime interpolation between sampled frames approximates source curves and STEP boundaries. Existing limits are 256 hierarchy joints, 1024 bindings, and 64 clips.
-- Morph position/normal offsets, sparse targets, default weights, generated tangent offsets, and optimization preserve matching vertex streams. Morph-weight animation is warned about and omitted, matching the current FBX runtime limitation.
+- Morph position/normal offsets, sparse targets, default weights, generated tangent offsets, and optimization preserve matching vertex streams. Skeletal and weight-only GLB clips retain STEP, LINEAR and CUBICSPLINE morph channels for playback, blending and cinematic tracks. See [glTF shape-key playback](docs/glb-morph-playback.md).
 
 Scope: `.gltf` JSON/external geometry buffers, Draco/meshopt compression, GPU-instancing extensions, sparse index accessors, and sheared skeletal local transforms are rejected. Unsupported required extensions fail explicitly. Non-triangle primitives and vertex colors are warned about; advanced optional material lobes use metallic-roughness fallback. Per-map UV sets/transforms differing from the material's primary texture are warned about and omitted. Mirrored-repeat samplers approximate repeat; sampler filtering follows the renderer. Cameras/lights and original node actors are not recreated.
 
@@ -1382,6 +1442,15 @@ GPU clip evaluation is not implemented.
 
 ### Morph targets
 
+Audio-driven facial animation builds on these existing morph and skinning paths.
+`FacialAnimationClip`, `FacialRigMapping`, `FacialAnimationComponent` and bounded
+live frame buffers support audio-source-time sampling, expression composition and
+authored facial bone contributions. Both Web Audio and Windows SDL expose playback
+snapshots and bounded incoming PCM queues. NVIDIA inference is an optional external
+tool/service, never a dependency of the portable engine. See
+[facial API contracts](docs/facial-animation.md), [Audio2Face tools](docs/audio2face.md)
+and [the browser/Windows facial studio](docs/facial-studio.md).
+
 `Mesh::morphTargets` stores named additive mesh-local position offsets and optional
 normal/tangent offsets. Position streams must match the vertex count; empty normal
 or tangent streams preserve the base attributes. Publish the mesh as an immutable
@@ -1450,6 +1519,14 @@ native Windows vehicle app use the same portable capture/playback policy, with
 `.weghost` files shared across compatible scenes. Review pauses live physics;
 recorded commands are diagnostics and are not rerun through the solver.
 See [workflow, APIs and limits](docs/replay-recording.md).
+
+## Gameplay video recording
+
+Use **Record clip** in the browser playground or Windows vehicle demo to save
+the rendered viewport, engine HUD and game audio. Clips target 1280×720 at
+30 FPS for up to two minutes. The browser offers a local MP4 or WebM download,
+depending on encoder support. The Windows demo saves an MP4 in its profile's
+Saves directory. See [host integration and validation](docs/clip-recording.md).
 
 ## Cinematic sequencer
 
@@ -1793,7 +1870,8 @@ character motor with grounding, slopes, steps, jumping, wall sliding and per-ste
 movement results. Collision-free XYZ movement is also available.
 
 Jolt Physics runs inside the C++/WebAssembly engine with reusable rigid-body and
-collider components, a scene-owned physics world, fixed steps, render
+collider components, fluid buoyancy impulses (submerged volume, lift torque,
+linear/angular drag), a scene-owned physics world, fixed steps, render
 interpolation, collision events/layers, forces/impulses, filtered raycasts,
 convex-shape overlaps/sweeps, and sensor enter/exit events. Use
 the optional [physics joint APIs](docs/physics-joints.md) for hinges, sliders,
@@ -1956,6 +2034,11 @@ movement gating and restore handoff. See [contracts](docs/region-streaming.md) a
 [validation](docs/region-streaming-validation.md).
 
 ## Optional compiled code modules
+
+For a side-view platformer, enable `WEBENGINE_BUILD_PLATFORM2D` and link
+`WebEngine::Platform2D`. The plugin supplies fixed-step movement, swept XY
+contact and sprite-atlas presentation. See the [Platform2D integration guide](docs/platform2d.md)
+for the plugin and game responsibilities, build commands and sample.
 
 Use `WebEngine::Modules` and the [external plugin template](examples/modules/README.md)
 for optional reusable C++ code plugins. The library has no rendering or platform

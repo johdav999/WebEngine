@@ -60,8 +60,9 @@ independently of subsequent CWD changes. `decodedAssetLoader(files, relative, ..
 copies DesktopFiles configuration and rechecks its directory confinement on the
 worker. Existing path/alias/traversal rules still apply; this is not a security
 boundary against another process replacing junctions during an open. No implicit
-companion-file discovery, HTTP download, terrain paging executor, hot reload or
-package mount is added.
+companion-file discovery or HTTP download occurs in this adapter. For a cooked
+manifest, use `cookedAssetLoader` to verify and hydrate the referenced object
+on the worker. See [asset cooking](asset-cooking.md).
 
 `fileLoader<T>(path, decoder, sourcePolicy)` and
 `assetLoader<T>(files, relative, decoder, sourcePolicy)` support custom decoders,

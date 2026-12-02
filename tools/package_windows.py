@@ -13,6 +13,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import zipfile
 import uuid
 
@@ -21,7 +22,7 @@ SYSTEM_DLLS = set('''advapi32 avrt bcrypt bcryptprimitives cabinet cfgmgr32 comc
 crypt32 cryptbase d3d11 d3d12 d3dcompiler_47 dbghelp dinput8 dnsapi dsound dwmapi dxcore
 dxgi gdi32 hid imm32 iphlpapi kernel32 kernelbase mmdevapi mpr msacm32 msvcrt mswsock
 mf mfplat mfreadwrite mfuuid normaliz ntdll ole32 oleaut32 opengl32 powrprof propsys psapi rpcrt4 secur32 setupapi
-shell32 shlwapi synchronization ucrtbase user32 userenv usp10 uxtheme version winhttp
+shell32 shlwapi synchronization ucrtbase uiautomationcore user32 userenv usp10 uxtheme version winhttp
 winmm winspool wintrust winusb ws2_32 wtsapi32 xinput1_4'''.split())
 
 
@@ -179,6 +180,10 @@ def package(build, output, version, crt):
         shutil.copyfile(source, target)
     for name in ['Install.cmd', 'Install.ps1', 'Uninstall.ps1', 'Package.ps1', 'README.txt']:
         shutil.copyfile(ROOT/'distribution/windows'/name, stage/name)
+    cache = build/'CMakeCache.txt'
+    if cache.is_file() and re.search(r'^WEBENGINE_ASSET_RECIPE:FILEPATH=.+$', cache.read_text(encoding='utf-8'), re.M):
+        subprocess.run([sys.executable, str(ROOT/'tools/stage_cooked_package.py'),
+                        str(binary/'assets/cooked'), str(stage/'assets/cooked')], check=True)
     modules = dependency_closure(stage, crt)
     json_file(stage/'dependencies.json', {'architecture': 'x64', 'minimumWindowsBuild': 19041, 'imports': modules,
                                         'vcRuntimeSource': str(crt.relative_to(crt.parents[2])).replace('\\','/'),
@@ -193,7 +198,10 @@ def package(build, output, version, crt):
     lines = ['WEBENGINE_PACKAGE 1', 'version\t'+version]
     for file in sorted(p for p in stage.rglob('*') if p.is_file()):
         lines.append(f'{sha(file)}\t{file.stat().st_size}\t{file.relative_to(stage).as_posix()}')
-    (stage/'package.manifest').write_text('\n'.join(lines)+'\n', encoding='utf-8', newline='\n')
+    manifest = ('\n'.join(lines)+'\n').encode('utf-8')
+    if len(lines) - 2 > 4096 or len(manifest) > 1024 * 1024:
+        raise ValueError('Release exceeds the Windows launcher and installer manifest limits')
+    (stage/'package.manifest').write_bytes(manifest)
     archive = output/f'WebEngineVehicle-{version}-windows-x64.zip'
     deterministic_zip(stage, archive, f'WebEngineVehicle-{version}')
     symbols = output/'symbols'

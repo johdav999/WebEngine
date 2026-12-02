@@ -79,6 +79,8 @@ public:
     void capture(const std::filesystem::path& path)override{if(!active_)throw std::logic_error("D3D12 capture requires a ready device");active_->capture(path);captureError_.clear();}
     bool capturePending()const override{return active_&&active_->capturePending();}
     std::string captureError()const override{return !captureError_.empty()?captureError_:active_?active_->captureError():std::string{};}
+    bool requestClipFrame(ClipFrameCallback callback) override {return active_&&active_->requestClipFrame(std::move(callback));}
+    void cancelClipFrames() override {if(active_)active_->cancelClipFrames();}
 };
 }
 std::unique_ptr<DesktopGraphics> makeRecoveringD3D12Graphics(DesktopGraphicsFactory f,const RenderQuality& q,std::function<double()> clock){return std::make_unique<RecoveringGraphics>(std::move(f),q,std::move(clock));}
