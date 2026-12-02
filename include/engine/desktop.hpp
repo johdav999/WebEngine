@@ -64,6 +64,7 @@ struct DesktopDiagnostics {
     struct Attempt {DesktopBackend backend;std::string error;};
     DesktopBackend requestedBackend=DesktopBackend::Dawn,backend=DesktopBackend::Dawn;
     std::vector<Attempt> graphicsAttempts;
+    bool staticUploadsPending=false; // A draw was deferred by the static upload limit last frame.
 };
 
 // Optional engine_desktop target (WebEngine::Desktop). No platform/GPU headers required.

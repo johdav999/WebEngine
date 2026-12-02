@@ -119,14 +119,23 @@ std::array<std::shared_ptr<const Texture>,9> drawTextures(const MeshDraw& draw) 
     if(!draw.material.layers.enabled&&!draw.material.baseColorTexture&&draw.texture&&!(draw.material.shader==MaterialShader::Water&&draw.material.water.usesFoamTexture()))sources[0]=draw.texture;
     return sources;
 }
-D3D12_GPU_DESCRIPTOR_HANDLE materialBinding(Frame& frame,const MeshDraw& draw,const std::shared_ptr<SurfaceTarget>& surface) {
-    const auto sources=drawTextures(draw);
+D3D12_GPU_DESCRIPTOR_HANDLE materialBinding(Frame& frame,const MeshDraw& draw,const std::shared_ptr<SurfaceTarget>& surface,
+                                             const std::array<std::shared_ptr<const Texture>,9>& sources) {
     std::array<const Texture*,9> identities{};
     for(UINT i=0;i<9;++i)identities[i]=sources[i].get();
     const MaterialKey key{identities,draw.material.layers.enabled,draw.material.shader==MaterialShader::Water&&draw.material.water.usesFoamTexture(),surface.get()};
     if(auto it=frame.materialSlots.find(key);it!=frame.materialSlots.end())return srvGpu(frame,it->second);
-    const auto first=reserveDescriptors(frame,9);
     const auto semantics=materialTextureSemantics(draw.material);
+    if(quality_.desktopStaticUploadMiB) {
+        for(UINT i=surface?1:0;i<sources.size();++i) {
+            const auto& source=sources[i];
+            const bool streamed=streamsMaterialTexture(*source,quality_.textureMipResidency);
+            if(textures_.contains({source.get(),semantics[i],false,streamed}))continue;
+            if(!admitStaticUpload(std::uint64_t(source->pixels.size())*4/3))return {};
+            prepareTexture(frame,source,semantics[i],false,streamed);
+        }
+    }
+    const auto first=reserveDescriptors(frame,9);
     for(UINT i=0;i<9;++i){
         if(i==0&&surface){
             imageView(frame,first,surface->color.Get(),DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);

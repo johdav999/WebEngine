@@ -12,6 +12,13 @@ profile or supply a validated custom budget. Optional
 adjusts resolution, shadows and available LOD from sustained frame intervals.
 Profiles themselves remain explicit settings, without device classification.
 
+On Windows, `RenderQuality::desktopStaticUploadMiB` sets a soft per-frame
+budget for new Direct D3D12 draw meshes and material textures. Zero selects
+unlimited uploads. The last admitted resource can cross the limit. The budget
+uses nominal mesh and RGBA mip sizes. Deferred draws retry on a subsequent
+frame, and `DesktopDiagnostics::staticUploadsPending` reports whether a draw
+was deferred in the last frame. Mip promotions retain their own budget.
+
 `RenderQuality::anisotropicMaterialFiltering` defaults to `false`. Enable it in
 `DesktopSettings::quality` or pass it to `Renderer::setQuality` or
 `DesktopHost::setQuality`. The opt-in requests 8× for repeating and clamped

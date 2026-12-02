@@ -91,6 +91,7 @@ struct RenderQuality {
     bool anisotropicMaterialFiltering=false; // 8x on material maps; capped by the backend.
     static constexpr std::uint16_t anisotropicMaterialSamples=8;
     TextureMipResidencySettings textureMipResidency;
+    std::uint32_t desktopStaticUploadMiB=0; // Per-frame soft limit for new Direct D3D12 draw resources.
     std::uint16_t materialAnisotropy() const {return anisotropicMaterialFiltering?anisotropicMaterialSamples:1;}
     void validate() const {
         post.validate();

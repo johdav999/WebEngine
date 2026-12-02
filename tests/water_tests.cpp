@@ -226,7 +226,12 @@ int main() {try {
         crc=~crc;for(int i=0;i<4;++i) data[20+i]=std::byte((crc>>(i*8))&255);
     };
     auto depthAsset=std::make_shared<Material>(*material);depthAsset->water.refractionStrength=.7f;depthAsset->water.foamStrength=.6f;assets.materials={depthAsset};
+    depthAsset->water.spectralFoamStrength=fixtureSpectralFoamStrength;
     auto currentMaterial=SceneArchive::saveAssets(assets);
+    stripShorelineFoamMode(currentMaterial);
+    auto version46=currentMaterial;repair(version46,46);
+    check(SceneArchive::loadAssets(version46).materials[0]->water.foamMode==WaterFoamMode::Contact,
+          "Upstream v46 water uses contact foam by default");
     // Format 42 appends a bool and float to each water settings record.
     const std::array<float,4> oldCaustics={0,2,1,8};
     const auto oldCausticsBytes=std::as_bytes(std::span(oldCaustics));

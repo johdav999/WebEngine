@@ -129,23 +129,35 @@ int main() {try {
     AssetLibrary hairLibrary;hairLibrary.materials={hairMaterial};
     auto hairBytes=SceneArchive::saveAssets(hairLibrary);auto hairLoaded=SceneArchive::loadAssets(hairBytes);
     check(hairLoaded.materials.at(0)->shader==MaterialShader::Hair&&hairLoaded.materials.at(0)->roughness==.6f&&hairLoaded.materials.at(0)->advanced.specular==.35f,"Hair factors survive archive round trip");
-    const auto legacyHair=legacyMaterialArchive(MaterialShader::Hair,42);
-    rejects([&]{SceneArchive::loadAssets(legacyHair);},"Archive 42 cannot introduce a new hair shader enum");
     auto relief=std::make_shared<Material>();relief->normalTexture=packed;
     relief->advanced.parallaxDepth=.127123f;relief->planarReflectionStrength=.734567f;
+    relief->water.spectralFoamStrength=fixtureSpectralFoamStrength;
     AssetLibrary reliefLibrary;reliefLibrary.materials={relief};
     auto legacyPbr=SceneArchive::saveAssets(reliefLibrary);
     const auto restoredRelief=SceneArchive::loadAssets(legacyPbr).materials.at(0);
     check(restoredRelief->advanced.parallaxDepth==relief->advanced.parallaxDepth&&restoredRelief->planarReflectionStrength==relief->planarReflectionStrength&&restoredRelief->normalTexture->pixels==packed->pixels,"Archive 44 retains normal-height assets, depth and mirror strength");
     const auto extension=std::bit_cast<std::array<std::byte,8>>(std::array{relief->advanced.parallaxDepth,relief->planarReflectionStrength});
-    const auto fields=std::search(legacyPbr.begin()+24,legacyPbr.end(),extension.begin(),extension.end());
-    check(fields!=legacyPbr.end(),"Expected v44 material extension in fixture");
-    legacyPbr.erase(fields,fields+extension.size());
+    auto stripNewerFields=[&](std::vector<std::byte>& bytes) {
+        stripShorelineFoamMode(bytes);
+        const auto fields=std::search(bytes.begin()+24,bytes.end(),extension.begin(),extension.end());
+        check(fields!=bytes.end(),"Expected v44 material extension in fixture");
+        bytes.erase(fields,fields+extension.size());
+    };
+    stripNewerFields(legacyPbr);
     for(auto version:{42u,43u}) {
         repairFixture(legacyPbr,version);
         const auto previous=SceneArchive::loadAssets(legacyPbr).materials.at(0);
         check(previous->shader==MaterialShader::Pbr&&previous->advanced.parallaxDepth==0&&previous->planarReflectionStrength==0,"Existing PBR archives load with relief and planar capture disabled");
     }
+    auto legacyHairMaterial=std::make_shared<Material>(*relief);
+    legacyHairMaterial->shader=MaterialShader::Hair;
+    hairLibrary.materials={legacyHairMaterial};
+    auto legacyHair=SceneArchive::saveAssets(hairLibrary);
+    stripNewerFields(legacyHair);
+    repairFixture(legacyHair,43);
+    check(SceneArchive::loadAssets(legacyHair).materials[0]->shader==MaterialShader::Hair,"Archive 43 can store hair");
+    repairFixture(legacyHair,42);
+    rejects([&]{SceneArchive::loadAssets(legacyHair);},"Archive 42 cannot introduce a new hair shader enum");
     MaterialInstance hairInstance(material);hairInstance.shader=MaterialShader::Hair;component.setMaterial(0,hairInstance);
     auto hairScene=SceneArchive::load(SceneArchive::save(scene));
     const auto* hairActor=dynamic_cast<const Actor*>(hairScene.scene->children().at(0).get());

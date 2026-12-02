@@ -171,6 +171,8 @@ class D3D12Graphics final:public DesktopGraphics {
     bool aaMotionEncoded_=false;
     std::uint32_t aaMotionRigidDraws_=0,aaMotionSkinDraws_=0;
     std::uint64_t nextFence_=0,presented_=0,generation_=0,draws_=0,triangles_=0,guiDraws_=0;
+    std::uint64_t staticUploadBytes_=0;
+    bool staticUploadsPending_=false;
     std::string error_,adapter_,captureError_;
     bool initialized_=false,debug_=false;
     bool shadowsEnabled_=true;
@@ -397,13 +399,29 @@ class D3D12Graphics final:public DesktopGraphics {
         instanceUploadBudget_=std::size_t(objectBytes);
         validateDeformation();
     }
+    bool admitStaticUpload(std::uint64_t bytes) {
+        const auto limit=std::uint64_t(quality_.desktopStaticUploadMiB)*1024*1024;
+        if(!limit)return true;
+        // Let one resource cross the soft limit so a large mesh or texture makes progress.
+        if(staticUploadBytes_>=limit) {
+            staticUploadsPending_=true;
+            return false;
+        }
+        staticUploadBytes_+=bytes;
+        return true;
+    }
     void draw(Frame& frame,const MeshDraw& draw,bool shadow=false,UINT instances=1,D3D12_GPU_VIRTUAL_ADDRESS objects=0) {
         if(draws_>=40960)throw std::runtime_error("Direct D3D12 total draw budget exceeded");
+        const Mesh& source=*draw.mesh;
+        if(quality_.desktopStaticUploadMiB&&!meshes_.contains(&source)&&!admitStaticUpload(source.vertices.size()*sizeof(Vertex)+
+            source.indices.size()*sizeof(std::uint32_t)+source.skin.size()*sizeof(SkinVertex)))return;
         auto& gpu=mesh(frame,draw.mesh);const auto& m=draw.material;
         UINT wraps=0;const auto textures=drawTextures(draw);for(UINT i=0;i<9;++i)if(textures[i]){
             const UINT mode=(textures[i]->wrapU==TextureWrap::Clamp?1u:0u)|(textures[i]->wrapV==TextureWrap::Clamp?2u:0u);wraps|=mode<<(i*2);
         }
         const auto surface=sampledSurface(m,shadow);
+        auto material=materialBinding(frame,draw,surface,textures);
+        if(!material.ptr)return;
         if(surface)wraps|=3u;
         std::array<float,28> water{};const auto parameters=waterParameters(m.water);std::copy_n(parameters.begin(),water.size(),water.begin());
         water[27]=m.planarCaptureStrength();
@@ -412,7 +430,7 @@ class D3D12Graphics final:public DesktopGraphics {
             {m.uvScale.x,m.uvScale.y,m.uvOffset.x,m.uvOffset.y},
             {float(m.shader),float(m.alphaMode),m.doubleSided?1.f:0.f,draw.receivesShadow?1.f:0.f},
             {m.normalTexture?1.f:0.f,float(wraps),draw.layer==RenderLayer::World?(draw.blend==BlendMode::Additive?2.f:1.f):0.f,m.layers.enabled?1.f:0.f},materialLayerParameters(m.layers),water,materialAdvancedParameters(m.advanced),{draw.windPhase,0,0,0}};
-        list_->SetGraphicsRootConstantBufferView(1,upload(frame,&object,sizeof(object)));auto material=materialBinding(frame,draw,surface);
+        list_->SetGraphicsRootConstantBufferView(1,upload(frame,&object,sizeof(object)));
         list_->SetGraphicsRootDescriptorTable(2,material);material.ptr+=5*srvStride_;list_->SetGraphicsRootDescriptorTable(11,material);
         if(m.layers.enabled)++layeredDraws_;if(m.shader==MaterialShader::Water)++waterDraws_;
         auto vertices=gpu.vb;
@@ -604,6 +622,7 @@ public:
             list_->SetGraphicsRootSignature(root_.Get());ID3D12DescriptorHeap* heaps[]{frame.descriptors.Get()};list_->SetDescriptorHeaps(1,heaps);list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             bindDiffuseGi(frame);
             draws_=triangles_=guiDraws_=shadowDraws_=shadowPasses_=shadowTriangles_=fogGridPasses_=skyDraws_=postPasses_=bloomPasses_=0;
+            staticUploadBytes_=0;staticUploadsPending_=false;
             fogLightCacheBuilds_=0;fogLightCacheSlots_=0;
             cloudGridPasses_=cloudShadowPasses_=0;
             reportedLighting_={};
@@ -884,7 +903,9 @@ public:
                    <<",\"particles\":"<<particles_<<",\"meshParticles\":"<<meshParticles_<<",\"particleDrawCalls\":"<<particleDraws_<<",\"trailDrawCalls\":"<<trailDraws_<<",\"trailSegments\":"<<trailSegments_<<",\"particleUploadBytes\":"<<particleUploadBytes_<<",\"trailUploadBytes\":"<<trailUploadBytes_
                     <<",\"windUploadBytes\":"<<windUploadBytes_<<",\"bendUploadBytes\":"<<bendUploadBytes_<<",\"windDraws\":"<<windDraws_<<",\"submittedInstances\":"<<submittedInstances_<<",\"instancedDrawCalls\":"<<instancedDraws_<<",\"maxInstancesPerDraw\":"<<maxInstances_<<",\"objectUploadBytes\":"<<objectUploadBytes_<<",\"textureUploadBytes\":"<<textureUploadBytes_<<",\"gpuTextureBytes\":"<<gpuTextureBytes<<",\"compressedTextureCount\":"<<compressedCount<<",\"fogGridPasses\":"<<fogGridPasses_
                       <<",\"cachedSkinPoses\":"<<skins_.size()<<",\"cachedMorphPoses\":"<<morphs_.size()<<",\"cachedMeshes\":"<<meshes_.size()<<",\"cachedTextures\":"<<textures_.size()<<",\"cachedMaterialPipelines\":"<<meshPipelines_.size()<<"},\"gpu\":"<<gpuMeasurements_.gpuJson(gpuNow(),gpuState())<<",\"gpuProfile\":"<<gpuProfileCached_<<",\"lightingSlots\":"<<reportedLighting_.diagnosticsJson()<<'}';
-        return {initialized_&&scene_&&error_.empty(),presented_,aaOutput_.width,aaOutput_.height,sampleCount_,error_,state.str(),performance.str()};
+        DesktopDiagnostics diagnostics{initialized_&&scene_&&error_.empty(),presented_,aaOutput_.width,aaOutput_.height,sampleCount_,error_,state.str(),performance.str()};
+        diagnostics.staticUploadsPending=staticUploadsPending_;
+        return diagnostics;
     }
     void retry() override {throw std::logic_error("Direct D3D12 milestone requires restarting the host after device failure");}
     bool simulateLoss() override {ComPtr<ID3D12Device5> device;if(!initialized_||FAILED(device_.As(&device)))return false;device->RemoveDevice();return true;}

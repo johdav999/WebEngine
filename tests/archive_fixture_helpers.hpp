@@ -1,10 +1,20 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <stdexcept>
 #include <vector>
 #include <cstddef>
 #include <cstdint>
+// Give the preceding spectral foam scalar a unique value in single-material fixtures.
+inline constexpr float fixtureSpectralFoamStrength=.619875f;
+inline void stripShorelineFoamMode(std::vector<std::byte>& bytes) {
+    const auto marker=std::bit_cast<std::array<std::byte,4>>(fixtureSpectralFoamStrength);
+    auto it=std::search(bytes.begin()+24,bytes.end(),marker.begin(),marker.end());
+    if(it==bytes.end()||bytes.end()-it<8||!std::all_of(it+4,it+8,[](auto b){return b==std::byte{};}))
+        throw std::runtime_error("Expected v48 contact foam field in material fixture");
+    bytes.erase(it+4,it+8);
+}
 inline void stripEmptyLightingZones(std::vector<std::byte>& bytes) {
     constexpr std::size_t countBytes=sizeof(std::uint32_t);
     if(bytes.size()<24+countBytes||
