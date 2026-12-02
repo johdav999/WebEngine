@@ -4,6 +4,7 @@
 #include "engine/dynamic_reflections.hpp"
 #include "engine/mesh_instances.hpp"
 #include "engine/decal.hpp"
+#include "engine/water_ripple_source.hpp"
 #include "engine/effect_component.hpp"
 #include "engine/cinematic_runtime.hpp"
 #include "engine/mesh_component.hpp"
@@ -281,7 +282,7 @@ void Scene::synchronizePhysics() {
     if(physics_) physics_->synchronize();
 }
 void SceneFrame::clear() {
-    meshes.clear();lights.clear();particles.clear();ribbons.clear();
+    meshes.clear();lights.clear();particles.clear();ribbons.clear();waterRipples.clear();
     for(auto& layer:layerDraws) layer.clear();
     meshCount=meshParticleCount=decalCount=storageGrowths=culledMeshes=0;
     transformRebuilds={};
@@ -289,7 +290,7 @@ void SceneFrame::clear() {
 std::size_t SceneFrame::storageBytes() const {
     auto bytes=meshes.capacity()*sizeof(MeshDraw)+lights.capacity()*sizeof(SceneLight)+particles.capacity()*sizeof(ParticleDraw)+ribbons.capacity()*sizeof(RibbonDraw);
     for(const auto& layer:layerDraws) bytes+=layer.capacity()*sizeof(std::uint32_t);
-    return bytes;
+    return bytes+waterRipples.capacity()*sizeof(PeriodicWaterRipple);
 }
 SceneFrame Scene::collect(std::uint32_t visibilityMask,const Frustum* frustum) const {
     SceneFrame frame;collect(frame,visibilityMask,frustum);return frame;
@@ -357,6 +358,11 @@ void Scene::collect(SceneFrame& frame,std::uint32_t visibilityMask,const Frustum
             const auto capacity=frame.particles.capacity();emitter->appendDraws(frame.particles,world);
             frame.storageGrowths+=capacity!=frame.particles.capacity();
             const auto rc=frame.ribbons.capacity();emitter->appendRibbons(frame.ribbons,world);frame.storageGrowths+=rc!=frame.ribbons.capacity();
+        }
+        if(const auto* source=dynamic_cast<const WaterRippleSourceComponent*>(&node); source && (source->ripple.visibilityMask&visibilityMask)) {
+            const auto capacity=frame.waterRipples.capacity();
+            frame.waterRipples.push_back(source->worldRipple(world));
+            frame.storageGrowths+=capacity!=frame.waterRipples.capacity();
         }
         if(const auto* light=dynamic_cast<const LightComponent*>(&node); light && (light->visibilityMask&visibilityMask)) {
             light->validateSettings();

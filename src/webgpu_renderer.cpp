@@ -1739,7 +1739,7 @@ void WebGpuRenderer::render(double updateMs,double intervalMs) {
             FrameUniform uniforms{};uniforms.cloud=prepareRenderClouds(scene_->sky(),*activeCamera_,quality_,renderView.skyEnabled,shadowResolution_,shadowReceivingEnabled_&&shadowsEnabled_);uniforms.fog=prepareRenderFog(scene_->fog(),*activeCamera_,renderView.fogEnabled,quality_,surfaceCapture);
             uniforms.fog.volumeOptions[1]=!surfaceCapture&&fogGridActive_&&uniforms.fog.volumeMinSteps[3]>0?1.f:0.f;
             uniforms.waterClock.y=!surfaceCapture&&waterCapture_?1.f:0.f;uniforms.waterClock.x=std::any_of(frame.meshes.begin(),frame.meshes.end(),[](const MeshDraw& draw){return draw.material.shader==MaterialShader::Water||draw.material.advanced.animated();}) ? float(waterTime_) : 0;uniforms.viewProjection=aaFrame_.projection(activeCamera_->viewProjection(viewport.width/viewport.height),viewport.width,viewport.height,surfaceCapture);
-            uniforms.interactions=waterInteractionParameters(waterInteractions_,waterTime_,activeCamera_->visibilityMask());
+            uniforms.interactions=waterInteractionParameters(waterInteractions_,waterTime_,activeCamera_->visibilityMask(),frame.waterRipples);
             uniforms.inverseViewProjection=surfaceCapture||aaFrame_.jitter.x==0?activeCamera_->inverseViewProjection(viewport.width/viewport.height):inverse(uniforms.viewProjection);
             uniforms.viewport={viewport.x,viewport.y,viewport.width,viewport.height};
             uniforms.extent={float(targetWidth),float(targetHeight),0,0};

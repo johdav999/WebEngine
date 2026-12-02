@@ -1,9 +1,64 @@
 #include "water_gallery.hpp"
+#include "waterfall_gallery.hpp"
 #include "volumetric_water_fixture.hpp"
 #include "ocean_windows.hpp"
 #include "engine/desktop.hpp"
 #include <iostream>
 using namespace engine;
+
+static int runWaterfall(DesktopHost& host,const std::filesystem::path& capture,float height,bool side) {
+    auto scene=std::make_unique<Scene>("Waterfall");
+    scene->ambient={.16f,.19f,.22f};
+    scene->environmentIntensity=0;
+    scene->setSky(SkyBackground{});
+    scene->adoptChild(waterfall_example::makeGallery(height));
+    auto& camera=scene->addChild<CameraComponent>("Camera");
+    camera.setPerspective(pi/3,.1f,100);
+    OrbitController orbit(camera);
+    orbit.restore(waterfall_example::cameraView(height,side));
+    orbit.orbit(0,0);
+    const auto id=host.application().loadScene(std::move(scene));
+    const DesktopView view{camera.id()};
+    host.setViews(id,{&view,1});
+    host.application().start(id);
+    if(capture.empty()) {
+        host.setEventHandler([&](const DesktopEvent& event) {
+            if(event.type!=DesktopEventType::Control||!event.down||event.guiConsumed) return false;
+            switch(event.control) {
+                case DesktopControl::Left: orbit.orbit(12,0);break;
+                case DesktopControl::Right: orbit.orbit(-12,0);break;
+                case DesktopControl::Up: orbit.orbit(0,8);break;
+                case DesktopControl::Down: orbit.orbit(0,-8);break;
+                case DesktopControl::Space:
+                    if(!event.repeat) host.setPaused(host.application().state()!=ApplicationState::Paused);
+                    break;
+                case DesktopControl::Escape: host.requestClose();break;
+                default: return false;
+            }
+            return true;
+        });
+        const auto result=host.run();
+        host.setEventHandler({});
+        return result;
+    }
+
+    // Warm up the live emitters and capture one complete frame at a repeatable time.
+    const double deadline=host.nowSeconds()+90;
+    double stamp=0,simulation=0;
+    ApplicationFrameCallbacks callbacks;
+    callbacks.present=[&](Scene&,const ApplicationFrame& frame){simulation=frame.simulation.seconds;};
+    auto step=[&] {
+        if(!host.step(callbacks,stamp)) throw std::runtime_error("Waterfall gallery closed during capture");
+        stamp+=1.0/30;
+        if(host.nowSeconds()>deadline) throw std::runtime_error("Waterfall capture timed out");
+    };
+    while(simulation<1) step();
+    host.setPaused(true);
+    host.captureFrame(capture);
+    do {step();} while(host.capturePending());
+    if(!host.captureError().empty()) throw std::runtime_error(host.captureError());
+    return 0;
+}
 
 static int captureVolumetricWater(DesktopHost& host,const std::filesystem::path& directory) {
     using namespace volumetric_water_example;
@@ -48,13 +103,29 @@ static int captureVolumetricWater(DesktopHost& host,const std::filesystem::path&
 }
 
 int main(int argc,char** argv){try{
-    DesktopSettings settings;settings.title="WebEngine | Water";settings.quality.post.enabled=true;std::filesystem::path capture,volumetricSmoke,oceanSmoke;bool ocean=false;
+    DesktopSettings settings;settings.title="WebEngine | Water";settings.quality.post.enabled=true;std::filesystem::path capture,volumetricSmoke,oceanSmoke;bool ocean=false,waterfall=false;
+    float dropHeight=waterfall_example::standardDrop;
+    bool side=false;
     for(int i=1;i<argc;i++){const std::string key=argv[i];if(key=="--backend"&&i+1<argc){const std::string value=argv[++i];if(value=="d3d12")settings.backend=DesktopBackend::Direct3D12;else if(value=="dawn")settings.backend=DesktopBackend::Dawn;else throw std::invalid_argument("Backend must be dawn or d3d12");}
         else if(key=="--capture"&&i+1<argc){capture=argv[++i];settings.hidden=true;}
         else if(key=="--volumetric-smoke"&&i+1<argc){volumetricSmoke=argv[++i];settings.hidden=true;}
         else if(key=="--ocean"){ocean=true;settings.title="WebEngine | Spectral ocean";}
+        else if(key=="--waterfall"){waterfall=true;settings.title="WebEngine | Waterfall | Arrow keys orbit, Space pauses";}
+        else if(key=="--drop"&&i+1<argc){
+            const std::string value=argv[++i];
+            if(value=="short") dropHeight=waterfall_example::shortDrop;
+            else if(value=="tall") dropHeight=waterfall_example::tallDrop;
+            else if(value=="standard") dropHeight=waterfall_example::standardDrop;
+            else throw std::invalid_argument("Waterfall drop must be short, standard or tall");
+        }
+        else if(key=="--view"&&i+1<argc){
+            const std::string value=argv[++i];
+            if(value!="front"&&value!="side") throw std::invalid_argument("Waterfall view must be front or side");
+            side=value=="side";
+        }
         else if(key=="--ocean-smoke"&&i+1<argc){ocean=true;oceanSmoke=argv[++i];settings.hidden=true;}
-        else{std::cout<<"webengine_water_windows [--backend dawn|d3d12] [--capture image.ppm] [--volumetric-smoke output-directory] [--ocean] [--ocean-smoke output-directory]\n";return key=="--help"?0:1;}}
+        else{std::cout<<"webengine_water_windows [--backend dawn|d3d12] [--capture image.ppm] [--waterfall [--drop short|standard|tall] [--view front|side]] [--volumetric-smoke output-directory] [--ocean] [--ocean-smoke output-directory]\n";return key=="--help"?0:1;}}
+    if(waterfall){DesktopHost host(settings);return runWaterfall(host,capture,dropHeight,side);}
     if(ocean){if(!oceanSmoke.empty()){settings.quality.post.enabled=false;settings.width=640;settings.height=480;}DesktopHost host(settings);return ocean_example::runWindows(host,oceanSmoke);}
     if(!volumetricSmoke.empty()){
         settings.quality.post.enabled=false;

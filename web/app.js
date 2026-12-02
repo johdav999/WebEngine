@@ -317,10 +317,24 @@ async function loadFbxBytes(name, readBytes, companions = []) {
     window.engineShipStressControls?.(runtimeReady && !fatal);
   }
 }
+const lakeDescription='Lake water · reflections, refraction, foam, underwater fog and caustics';
+function selectWaterPreset(preset) {
+  const control=document.querySelector('#water-preset');
+  if(!Module._engine_water_preset(preset)) return false;
+  const waterfall=preset>=34;
+  const view=document.querySelector('#water-view');
+  if(waterfall || control.dataset.waterfall==='true') view.value='0';
+  view.querySelector('[value="8"]').hidden=!waterfall;
+  control.value=String(preset);
+  control.dataset.waterfall=String(waterfall);
+  document.querySelector('#water-interactions').closest('label').style.display=waterfall ? 'none' : '';
+  document.querySelector('#scene-description').textContent=waterfall ? 'Waterfall · drag to orbit the plunge pool'
+    : preset>=30 ? 'Spectral ocean · wavelength cascades, persistent foam and vessel wakes' : lakeDescription;
+  return true;
+}
 document.querySelector('#water-open').addEventListener('click',()=>{
   if(runtimeReady && Module._engine_water_demo(1)) {
-    document.querySelector('#water-view').value='0';document.querySelector('#water-interactions').value='1';document.querySelector('#water-preset').value='0';Module._engine_water_preset(0);
-    document.querySelector('#scene-description').textContent='Lake water · reflections, refraction, foam, underwater fog and caustics';
+    document.querySelector('#water-view').value='0';document.querySelector('#water-interactions').value='1';selectWaterPreset(0);
   }
 });
 document.querySelector('#water-return').addEventListener('click',()=>{
@@ -329,16 +343,12 @@ document.querySelector('#water-return').addEventListener('click',()=>{
 document.querySelector('#water-view').addEventListener('change',event=>{if(runtimeReady) Module._engine_water_view(Number(event.target.value));});
 document.querySelector('#water-interactions').addEventListener('change',event=>{if(runtimeReady) Module._engine_water_interactions(Number(event.target.value));});
 document.querySelector('#water-preset').addEventListener('change',event=>{
-  if(runtimeReady && Module._engine_water_preset(Number(event.target.value))) {
-    document.querySelector('#scene-description').textContent=Number(event.target.value)>=30
-      ? 'Spectral ocean · wavelength cascades, persistent foam and vessel wakes'
-      : 'Lake water · reflections, refraction, foam, underwater fog and caustics';
-  }
+  if(runtimeReady) selectWaterPreset(Number(event.target.value));
 });
 document.querySelector('#ocean-reset').addEventListener('click',()=>{
   if(!runtimeReady)return;
   const preset=Number(document.querySelector('#water-preset').value);
-  if(preset>=30) {Module._engine_water_preset(0);Module._engine_water_preset(preset);}
+  if(preset>=30&&preset<=33) {Module._engine_water_preset(0);Module._engine_water_preset(preset);}
 });
 document.querySelector('#ocean-propulsion').addEventListener('change',event=>{if(runtimeReady)Module._engine_ocean_propulsion(event.target.checked?1:0);});
 window.engineAiState = state => {
@@ -388,10 +398,17 @@ async function loadDefaultModel() {
     document.querySelector('#scene-description').textContent='Terrain hills · solid ground, height queries and scene saves';return;
   }
   if (new URLSearchParams(location.search).get('fxTest') === '1') { document.body.dataset.defaultModel = 'ready'; return; }
-  if (new URLSearchParams(location.search).get('scene') === 'water') {
-    const ok=Module._engine_water_demo(1);
+  const waterParams=new URLSearchParams(location.search);
+  const waterScene=waterParams.get('scene');
+  if (waterScene==='water' || waterScene==='waterfall') {
+    const drop=waterParams.get('drop');
+    const waterfallPreset=drop==='short' ? 35 : drop==='tall' ? 36 : 34;
+    let ok=Module._engine_water_demo(1) && selectWaterPreset(waterScene==='waterfall' ? waterfallPreset : 0);
+    if(ok && waterScene==='waterfall' && waterParams.get('view')==='side') {
+      ok=Module._engine_water_view(8);
+      if(ok) document.querySelector('#water-view').value='8';
+    }
     document.body.dataset.defaultModel=ok ? 'ready' : 'error';
-    document.querySelector('#scene-description').textContent='Lake water · reflections, refraction, foam, underwater fog and caustics';
     return;
   }
   if (new URLSearchParams(location.search).get('scene') === 'materials') { Module._engine_material_scene(1); document.body.dataset.defaultModel = 'ready'; document.querySelector('#scene-description').textContent='Material showcase · drag to inspect surfaces'; return; }
