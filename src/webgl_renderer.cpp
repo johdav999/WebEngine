@@ -1753,6 +1753,7 @@ void WebGlRenderer::drawRibbon(const FxBatch& batch,const Mat4& vp) {
     glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_2D,waterDepth_);glUniform1i(glGetUniformLocation(meshProgram_,"sceneDepth"),3);glActiveTexture(GL_TEXTURE0);
     matrix(meshProgram_,"model",Mat4::identity());matrix(meshProgram_,"normalMatrix",Mat4::identity());matrix(meshProgram_,"vp",vp);
     const auto neutralAdvanced=materialAdvancedParameters(MaterialAdvanced{});glUniform4fv(glGetUniformLocation(meshProgram_,"advanced"),9,neutralAdvanced.data());
+    for(const auto* name:{"layered","water","sceneWater","masked"})glUniform1i(glGetUniformLocation(meshProgram_,name),0);
     for(const auto* name:{"ribbon","unlit","fogWorld","toneMapped"})glUniform1i(glGetUniformLocation(meshProgram_,name),1);
     glUniform1i(glGetUniformLocation(meshProgram_,"fogAdditive"),batch.blend==BlendMode::Additive);
     glUniform1f(glGetUniformLocation(meshProgram_,"particleSoftDistance"),batch.softDistance);

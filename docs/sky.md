@@ -164,9 +164,12 @@ origins remain zero, preserving the legacy translation-invariant payload.
 Validated settings allow base height -10000..100000, thickness 1..20000,
 extinction 0..1, distance 1..200000, detail 0..1 and anisotropy 0..0.95.
 Invalid data is rejected before scene replacement. These settings persist in
-archive format 41; earlier formats load with volumetric clouds disabled. Format 42
-persists the optional billowing profile. Older scenes use the smooth profile. Renderer
-quality and the generated noise resource are not serialized.
+archive format 41; earlier formats load with volumetric clouds disabled. Racing
+format 47 persists the optional billowing profile. Canonical archives through
+version 46 use the smooth profile. The historical Racing fork used the same
+version-42 header as the canonical spectral-water format with a different
+payload. Use the originating engine revision when opening those fork-specific
+files. Renderer quality and the generated noise resource are not serialized.
 
 `RenderQuality::volumetricCloudDepth=true` (default) extends an active volume to
 World surfaces. A camera-space 64×36×32 cumulative radiance/transmission field

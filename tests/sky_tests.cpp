@@ -261,13 +261,18 @@ int main() try {
     auto copied=SceneArchive::clone(scene);
     check(copied.scene->sky()->clouds.volumetric&&copied.scene->sky()->clouds.billowing&&copied.scene->sky()->clouds.detail==.7f,"Clone retains volumetric clouds");
     constexpr std::size_t volumetricCloudBytes=1+6*sizeof(float);
-    auto legacy41=SceneArchive::save(scene);
-    legacy41.erase(legacy41.end()-6); // No fog and empty lighting zones follow the sky.
-    repairFixture(legacy41,41);
-    const auto previousClouds=SceneArchive::load(legacy41).scene->sky()->clouds;
-    check(previousClouds.volumetric&&!previousClouds.billowing&&previousClouds.detail==.7f,
-          "Version 41 retains its original volumetric cloud profile");
-    auto legacy40=legacy41;
+    // Keep the fixture independent of unrelated camera, material and component extensions.
+    Scene skyOnly;
+    skyOnly.setSky(sky);
+    auto smooth=SceneArchive::save(skyOnly);
+    check(smooth[smooth.size()-6]==std::byte{1},"Expected billowing flag before absent fog and empty lighting zones");
+    smooth.erase(smooth.end()-6);
+    for(unsigned version=41;version<=46;++version) {
+        repairFixture(smooth,version);
+        const auto previous=SceneArchive::load(smooth).scene->sky()->clouds;
+        check(previous.volumetric&&!previous.billowing&&previous.detail==.7f,"Canonical sky profile changed");
+    }
+    auto legacy40=smooth;
     legacy40.erase(legacy40.end()-5-volumetricCloudBytes,legacy40.end()-5);
     repairFixture(legacy40,40);
     const auto oldClouds=SceneArchive::load(legacy40).scene->sky()->clouds;
@@ -275,17 +280,15 @@ int main() try {
           oldClouds.extinction==.006f&&oldClouds.maxDistance==30000&&oldClouds.detail==.35f&&oldClouds.anisotropy==.55f,
           "Version 40 retains legacy clouds and defaults the volumetric extension");
     // Version 5 ends at brightness. Strip the 95-byte, field-encoded v6 extension.
-    auto legacy=SceneArchive::save(scene);stripEmptyLightingZones(legacy);stripDefaultCameraFollow(legacy);
+    auto legacy=SceneArchive::save(skyOnly);stripEmptyLightingZones(legacy);
     // Format 10 adds an empty terrain-library list before metadata and the sky record.
-    scene.setSky(std::nullopt);auto withoutSky=SceneArchive::save(scene);stripEmptyLightingZones(withoutSky);stripDefaultCameraFollow(withoutSky);scene.setSky(sky);
+    skyOnly.setSky(std::nullopt);auto withoutSky=SceneArchive::save(skyOnly);stripEmptyLightingZones(withoutSky);
     const auto skyBytes=legacy.size()-withoutSky.size()+1;legacy.pop_back();
     legacy.erase(legacy.end()-skyBytes-8,legacy.end()-skyBytes-4); // Empty v25 physical surface catalog.
     legacy.erase(legacy.end()-skyBytes-8,legacy.end()-skyBytes-4);
     legacy.erase(legacy.end()-volumetricCloudBytes-1,legacy.end());
-    legacy.erase(legacy.end()-95,legacy.end());legacy[8]=std::byte{5};
-    const auto length=std::uint64_t(legacy.size()-24);for(int i=0;i<8;++i) legacy[12+i]=std::byte((length>>(8*i))&255);
-    std::uint32_t crc=0xffffffffu;for(std::size_t i=24;i<legacy.size();++i) {crc^=std::to_integer<unsigned>(legacy[i]);for(int b=0;b<8;++b)crc=(crc>>1)^((crc&1)?0xedb88320u:0u);}
-    crc=~crc;for(int i=0;i<4;++i) legacy[20+i]=std::byte((crc>>(8*i))&255);
+    legacy.erase(legacy.end()-95,legacy.end());
+    repairFixture(legacy,5);
     auto old=SceneArchive::load(legacy);check(old.scene->sky()->mode==SkyMode::Panorama&&old.scene->sky()->geometry==SkyGeometry::Fullscreen&&!old.scene->sky()->clouds.enabled&&!old.scene->sky()->dayNight.enabled,"Version 5 defaults not restored");
     const auto sphere=skySphereMesh();check(sphere==skySphereMesh(),"Sphere must share immutable geometry");
     check(sphere->materials[0]->shader==MaterialShader::Unlit,"Sphere material must be unlit");
