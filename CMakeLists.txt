@@ -73,6 +73,9 @@ add_library(engine_core
   src/fog.cpp
   src/sky.cpp
   src/water.cpp
+  src/waterfall.cpp
+  src/waterfall_visuals.cpp
+  src/waterfall_impacts.cpp
   src/ocean.cpp
   src/water_region.cpp
   src/terrain.cpp
@@ -334,6 +337,8 @@ if(EMSCRIPTEN)
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/third_party/ocean" "${CMAKE_SOURCE_DIR}/dist/licenses/ocean")
 else()
   add_executable(stone_arch_cook tools/stone_arch_cook.cpp)
+  add_executable(waterfall_prefab tools/waterfall_prefab.cpp)
+  target_link_libraries(waterfall_prefab PRIVATE engine_core)
   target_link_libraries(stone_arch_cook PRIVATE engine_core)
   add_executable(texture_tool tools/texture_tool.cpp)
   target_link_libraries(texture_tool PRIVATE engine_core)
@@ -400,6 +405,9 @@ else()
     add_executable(water_tests tests/water_tests.cpp)
     target_link_libraries(water_tests PRIVATE engine_core)
     add_test(NAME water COMMAND water_tests)
+    add_executable(waterfall_tests tests/waterfall_tests.cpp)
+    target_link_libraries(waterfall_tests PRIVATE engine_editor)
+    add_test(NAME waterfall COMMAND waterfall_tests "${CMAKE_CURRENT_SOURCE_DIR}/assets/prefabs/waterfall.weprefab")
     add_executable(ocean_tests tests/ocean_tests.cpp)
     add_executable(buoyancy_tests tests/buoyancy_tests.cpp)
     target_link_libraries(buoyancy_tests PRIVATE engine_core)

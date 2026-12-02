@@ -217,6 +217,11 @@ remain application-owned.
 
 ## Interaction ripples and moving-object wakes
 
+For a repeating scene-owned contact, use `WaterRippleSourceComponent`. The
+[waterfall prefab](waterfall.md) includes these sources along its impact line.
+Each view fills the existing 16 slots with active manual inputs first, then
+active scene sources in traversal order.
+
 Both backends accept up to 16 copied, transient `WaterInteraction` values through
 `Renderer::setWaterInteractions(span)`. Empty input clears them. This is an optional
 presentation mechanism; applications detect contacts, track objects and choose

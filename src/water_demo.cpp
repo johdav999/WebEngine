@@ -1,5 +1,6 @@
 #include "water_demo.hpp"
 #include "engine/mesh_component.hpp"
+#include "../examples/waterfall_gallery.hpp"
 
 using namespace engine;
 namespace {
@@ -110,6 +111,8 @@ void WaterDemo::start(Scene& scene,OrbitController& orbit) {
 }
 void WaterDemo::stop(Scene& scene,OrbitController& orbit) {
     if(!active_) return;
+    if(auto* gallery=scene.findActor(waterfallGallery_)) gallery->destroy();
+    waterfallGallery_={};
     if(auto* boat=floatingBoat(scene))boat->destroy();floatingBoat_={};
     if(auto* root=scene.findActor(root_)) root->enabled=false;
     for(const auto& [id,enabled]:previousNodes_) if(auto* node=scene.findSavedNode(id)) node->enabled=enabled;
@@ -122,13 +125,31 @@ void WaterDemo::stop(Scene& scene,OrbitController& orbit) {
     }
     camera_={};previousNodes_.clear();active_=false;ocean_.reset();
 }
+float WaterDemo::waterfallHeight(int preset) {
+    if(preset==shortWaterfallPreset) return waterfall_example::shortDrop;
+    if(preset==tallWaterfallPreset) return waterfall_example::tallDrop;
+    return waterfall_example::standardDrop;
+}
+
 void WaterDemo::appearance(Scene& scene,int preset) {
-    if(preset<0||preset>33) throw std::invalid_argument("Unknown water preset");
+    if(preset<0||preset>tallWaterfallPreset) throw std::invalid_argument("Unknown water preset");
     still_=preset==1;
     auto* mesh=dynamic_cast<MeshComponent*>(scene.findComponent(water_));
     if(!active_||!mesh) throw std::invalid_argument("Water demo is inactive");
     auto m=std::make_shared<Material>(mesh->resolvedMaterial(0));
-    const bool spectral=preset>=30;
+    const bool spectral=preset>=30&&preset<=33;
+    if(preset>=waterfallPreset) {
+        auto* previous=scene.findActor(waterfallGallery_);
+        if(!previous||preset!=preset_) {
+            auto gallery=waterfall_example::makeGallery(waterfallHeight(preset));
+            waterfallGallery_=static_cast<Actor&>(scene.adoptChild(std::move(gallery))).id();
+            if(previous) previous->destroy();
+        }
+    } else if(auto* gallery=scene.findActor(waterfallGallery_)) {
+        gallery->destroy();
+        waterfallGallery_={};
+    }
+    scene.findActor(root_)->enabled=preset<waterfallPreset;
     if(spectral) {
         const bool retain=ocean_&&(preset==30||preset==32)&&(preset_==30||preset_==32);
         if(!retain) {
@@ -183,7 +204,8 @@ void WaterDemo::depthFixture(Scene& scene,int mode) {
 }
 
 void WaterDemo::view(Scene& scene,OrbitController& orbit,CameraComponent& camera,int mode) {
-    if(!active_||camera.scene()!=&scene||mode<0||mode>7) throw std::invalid_argument("Invalid water camera view");
+    const bool waterfallSide=mode==8&&showingWaterfall();
+    if(!active_||camera.scene()!=&scene||mode<0||(mode>7&&!waterfallSide)) throw std::invalid_argument("Invalid water camera view");
     if(!camera_) {
         camera_=camera.id();previousCamera_=camera.transform;previousProjection_=camera.projectionMode();
         previousFov_=camera.fieldOfView;previousOrthoHeight_=camera.orthographicHeight();previousNear_=camera.nearPlane;previousFar_=camera.farPlane;
@@ -195,7 +217,8 @@ void WaterDemo::view(Scene& scene,OrbitController& orbit,CameraComponent& camera
     }
     if(auto* overlay=scene.findComponent(underwaterOverlay_)) overlay->enabled=mode==6;
     camera.setPerspective(pi/3,.1f,100);
-    if(mode==0) orbit.restore({{0,0,0},{0,0,0},.65f,.28f,16});
+    if((mode==0&&showingWaterfall())||waterfallSide) orbit.restore(waterfall_example::cameraView(waterfallHeight(preset_),waterfallSide));
+    else if(mode==0) orbit.restore({{0,0,0},{0,0,0},.65f,.28f,16});
     else {const Vec3 target{mode==4 ? 25.0f : 0.0f,mode==2 ? -1.9f : mode==3 ? -.6f : -1.2f,-2};
         orbit.restore({target,target,0,mode==3 ? .12f : .05f,8});}
     orbit.orbit(0,0);
@@ -208,7 +231,7 @@ void WaterDemo::interactions(int mode) {
     interactionMode_=mode;
 }
 void WaterDemo::update(Scene& scene,Renderer& renderer,double time,bool exact) {
-    if(!active_) {renderer.setWaterInteractions({});return;}
+    if(!active_||showingWaterfall()) {renderer.setWaterInteractions({});return;}
     const double t=still_ ? 0 : time;
     const auto position=[](double t) {return Vec3{float(3*std::cos(t*.35)),.12f,float(2*std::sin(t*.35))};};
     const auto heading=normalized(Vec3{float(-1.05*std::sin(t*.35)),0,float(.7*std::cos(t*.35))});

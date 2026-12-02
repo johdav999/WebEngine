@@ -1,5 +1,6 @@
 #include "engine/scene_archive.hpp"
 #ifndef __EMSCRIPTEN__
+#include "engine/prefab_asset.hpp"
 #include <atomic>
 #include <chrono>
 #include <fstream>
@@ -64,6 +65,9 @@ void write(const std::filesystem::path& path,std::span<const std::byte> bytes) {
 }
 void SceneArchive::saveFile(const std::filesystem::path& path,const Scene& scene,std::span<const RenderView> views,const AssetLibrary& assets,std::span<const std::byte> data,const ArchiveLimits& limits,const ComponentCodecs& codecs) {
     const auto bytes=save(scene,views,assets,data,limits,codecs);write(path,bytes);
+}
+void PrefabAssetArchive::saveFile(const std::filesystem::path& path,std::shared_ptr<const PrefabAsset> prefab) {
+    write(path,save(std::move(prefab)));
 }
 SceneDocument SceneArchive::loadFile(const std::filesystem::path& path,const ArchiveLimits& limits,const ComponentCodecs& codecs) { const auto bytes=read(path,limits);return load(bytes,limits,codecs); }
 void SceneArchive::saveAssetsFile(const std::filesystem::path& path,const AssetLibrary& assets,const ArchiveLimits& limits) { const auto bytes=saveAssets(assets,limits);write(path,bytes); }

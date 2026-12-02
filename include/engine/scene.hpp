@@ -55,6 +55,7 @@ struct SceneLight {
     ComponentId component;
 };
 struct SceneFrame {
+    std::vector<PeriodicWaterRipple> waterRipples;
     std::vector<MeshDraw> meshes;
     std::vector<SceneLight> lights;
     std::vector<ParticleDraw> particles;

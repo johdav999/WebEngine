@@ -1,4 +1,5 @@
 #include "engine/editor_prefab.hpp"
+#include "prefab_hierarchy.hpp"
 #include "engine/mesh_component.hpp"
 #include <set>
 
@@ -6,7 +7,7 @@ namespace engine {
 namespace {
 void require(bool v,const char* m){if(!v)throw std::invalid_argument(m);}
 using Index=std::map<std::string,const Node*,std::less<>>;
-Index index(const Node& root){Index out;root.visit([&](const Node& n,const Mat4&){out.emplace(n.savedId(),&n);});return out;}
+Index index(const Node& root){Index out;detail::visitPrefabNodes(root,[&](const Node& n){out.emplace(n.savedId(),&n);});return out;}
 std::vector<std::string> childKeys(const Node& n){std::vector<std::string> out;for(const auto& c:n.children())out.push_back(c->savedId());return out;}
 std::vector<std::string> tags(const Node& n){if(auto* c=dynamic_cast<const Component*>(&n))return c->tags();if(auto* a=dynamic_cast<const Actor*>(&n))return a->tags();return {};}
 void setTags(Node& n,const std::vector<std::string>& values){if(auto* c=dynamic_cast<Component*>(&n)){auto s=c->Component::serialize();s.tags=values;c->Component::deserialize(s);}if(auto* a=dynamic_cast<Actor*>(&n)){for(auto t:a->tags())a->removeTag(t);for(auto t:values)a->addTag(t);}}
@@ -112,7 +113,7 @@ Actor* EditorSession::selectedPrefabRoot() const {for(auto* n=selected();n;n=n->
 bool EditorSession::placePrefab(std::shared_ptr<const PrefabAsset> asset,Vec3 position,Node* parent){cancel();if(!asset)return false;auto actor=asset->instantiate();auto transform=actor->transform;transform.position=position;actor->setLocalTransform(transform);return create(std::move(actor),parent?*parent:scene_);}
 bool EditorSession::linkPrefab(std::shared_ptr<const PrefabAsset> asset){
     if(transforming()||!asset)return false;auto* actor=dynamic_cast<Actor*>(selected());if(!actor||!actor->parent()||!propertyReadOnlyReason(*actor).empty()||linkOf(*actor))return false;
-    std::vector<PrefabBinding> identities;actor->visit([&](const Node& n,const Mat4&){identities.push_back({n.savedId(),n.savedId()});});
+    std::vector<PrefabBinding> identities;detail::visitPrefabNodes(*actor,[&](const Node& n){identities.push_back({n.savedId(),n.savedId()});});
     const auto id=actor->savedId();auto marker=std::make_unique<PrefabInstanceComponent>(std::move(asset),std::move(identities));const bool result=create(std::move(marker),*actor);if(result)restoreSelection({id});return result;
 }
 bool EditorSession::updatePrefabs(std::span<const std::shared_ptr<const PrefabAsset>> assets,bool revertSelected){

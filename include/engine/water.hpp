@@ -41,7 +41,12 @@ struct WaterInteractionParameters {
     std::array<float,4> options{};
     std::array<std::array<float,4>,maxWaterInteractions*4> data{};
 };
-WaterInteractionParameters waterInteractionParameters(const WaterInteractions&,double time,std::uint32_t mask=0xffffffffu);
+struct PeriodicWaterRipple {
+    WaterInteraction ripple;
+    float interval=1, phase=0;
+};
+WaterInteractionParameters waterInteractionParameters(const WaterInteractions&,double time,std::uint32_t mask=0xffffffffu,
+    std::span<const PeriodicWaterRipple> sources={});
 // Presentation-only waves in mesh-local XZ. Published settings are immutable.
 struct WaterSettings {
     float amplitude=0.12f,wavelength=3,speed=1,steepness=0.35f;

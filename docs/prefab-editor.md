@@ -5,6 +5,9 @@ definition, saves `.weprefab` files, creates variants, places linked instances a
 updates them while preserving local edits. Try `?scene=prefabs&editor=1` for two
 linked lanterns. The example policy lives in `src/prefab_example.hpp`.
 
+The [waterfall](waterfall.md) is a ready-to-place prefab with embedded geometry,
+textures, particle emitters and pool ripple sources.
+
 ## Authoring workflow
 
 1. Select an actor and choose **Create from selected actor**, or **Open prefab

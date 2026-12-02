@@ -3707,6 +3707,17 @@ the successful prefix; it adds no scheduler, IO or world-query authority.
 Windows/browser hosts share buy/sell/craft controls. See [contracts](docs/rpg-economy.md)
 and [validation](docs/rpg-l8-validation.md). Game adoption remains G12.
 
+## Authored waterfalls and repeating ripples
+
+`makeWaterfallPrefab` in engine_core builds an ordinary immutable `PrefabAsset`.
+Instances own scene components and emitter pools. The level owns placement and
+the receiving water surface. `WaterRippleSourceComponent` is a portable,
+stateless presentation source. Scene collection publishes its world-space
+profile. Browser WebGPU/WebGL 2 and Windows Dawn/D3D12 evaluate that profile on
+the existing water clock, after staging active host-supplied contacts within the
+same 16-entry shader budget. Archive v46 adds this component to scenes, clones
+and prefab files. See [waterfall authoring](docs/waterfall.md).
+
 ## Portable spectral oceans (2026-11-15)
 
 `engine/ocean.hpp` and `src/ocean.cpp` belong to engine_core. OceanSimulation owns

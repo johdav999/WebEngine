@@ -2,6 +2,9 @@
 #include "engine/actor.hpp"
 #include <map>
 #include <span>
+#ifndef __EMSCRIPTEN__
+#include <filesystem>
+#endif
 
 namespace engine {
 struct PrefabBinding { std::string key,node;bool operator==(const PrefabBinding&) const=default; };
@@ -49,5 +52,8 @@ class PrefabAssetArchive {
 public:
     static std::vector<std::byte> save(std::shared_ptr<const PrefabAsset>);
     static std::shared_ptr<const PrefabAsset> load(std::span<const std::byte>);
+#ifndef __EMSCRIPTEN__
+    static void saveFile(const std::filesystem::path&,std::shared_ptr<const PrefabAsset>);
+#endif
 };
 }

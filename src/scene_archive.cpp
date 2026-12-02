@@ -1,5 +1,6 @@
 #include "engine/performance_timeline.hpp"
 #include "engine/route.hpp"
+#include "engine/water_ripple_source.hpp"
 #include "engine/prefab_asset.hpp"
 #include "engine/region_stream.hpp"
 #include "engine/scene_archive.hpp"
@@ -35,7 +36,8 @@ std::uint32_t checksum(std::span<const std::byte> bytes) {
     for(auto byte:bytes) crc=(crc>>8)^table[(crc^std::to_integer<unsigned char>(byte))&255];
     return ~crc;
 }
-enum class Kind : std::uint32_t { Node,Scene,Actor,Component,Mesh,SkeletalMesh,Camera,Light,Skeleton,Animation,Emitter,Effect,Collider,Body,Motor,Interaction,Custom,Terrain,Decal,Vehicle,Route,RegionManifest,PrefabInstance };
+enum class Kind : std::uint32_t { Node,Scene,Actor,Component,Mesh,SkeletalMesh,Camera,Light,Skeleton,Animation,Emitter,Effect,Collider,Body,Motor,Interaction,Custom,Terrain,Decal,Vehicle,Route,RegionManifest,PrefabInstance,WaterRippleSource };
+constexpr std::uint32_t sceneArchiveVersion=46;
 }
 
 // Field-by-field little-endian encoding; no struct padding, pointers, size_t ABI
@@ -50,7 +52,7 @@ public:
     std::shared_ptr<const Material> cookedTerrainMaterial; // Write-side appearance for every level of one patch.
     std::uint32_t collisionDepth=0;
     bool referencesOnly=false; // In-memory duplication transport; never a persisted format.
-    std::uint32_t version=45;
+    std::uint32_t version=sceneArchiveVersion;
     std::uint32_t effectDepth=0,prefabDepth=0;
     std::span<const std::byte> input;
     std::vector<std::byte> output;
@@ -494,6 +496,7 @@ public:
         if(t==typeid(Component)) return Kind::Component;
         if(t==typeid(MeshComponent)) return Kind::Mesh;
         if(t==typeid(PrefabInstanceComponent)) return Kind::PrefabInstance;
+        if(t==typeid(WaterRippleSourceComponent)) return Kind::WaterRippleSource;
         if(t==typeid(RegionManifestComponent)) return Kind::RegionManifest;
         if(t==typeid(RouteComponent)) return Kind::Route;
         if(t==typeid(TerrainComponent)) return Kind::Terrain;
@@ -727,6 +730,10 @@ public:
                     else result=std::make_unique<SkeletalMeshComponent>("",mesh);
                 } break;
             case Kind::Decal:require(version>=22,"Invalid decal version");if(!existing)result=std::make_unique<DecalComponent>();break;
+            case Kind::WaterRippleSource:
+                require(version>=46,"Periodic water ripples require archive version 46");
+                if(!existing) result=std::make_unique<WaterRippleSourceComponent>();
+                break;
             case Kind::Camera:if(!existing) result=std::make_unique<CameraComponent>();break;
             case Kind::Light:if(!existing) result=std::make_unique<LightComponent>("",LightType::Directional);break;
             case Kind::Skeleton:io(skeleton);if(!existing) skeletonCapacity(skeleton);if(!existing) result=std::make_unique<SkeletonComponent>();break;
@@ -815,6 +822,14 @@ public:
             case Kind::Decal:{auto& v=static_cast<DecalComponent&>(node);auto s=v.settings();fields(s.texture,s.color,s.opacity,s.normalOffset,s.normalThreshold,s.blend,s.receiverMask,s.maxSourceTriangles,s.maxTriangles,v.visibilityMask);if(version>=29)fields(s.lifetime,s.fadeOut,v.age_,v.effectSpawned_,v.spawnPose_);s.validate();require(v.age_>=0&&(s.lifetime==0||v.age_<=s.lifetime),"Invalid decal age");if(reading){const bool ticking=v.tickEnabled();v.setSettings(std::move(s));v.setTickEnabled(ticking);}break;}
             case Kind::Effect:if(version>=29){auto& v=static_cast<EffectComponent&>(node);fields(v.paused_,v.spawning_,v.spawned_,v.depth_,v.spawnPose_);require(v.depth_<=8&&(!v.spawned_||v.depth_>0),"Invalid effect nesting state");}break;
             case Kind::Scene:sceneState(static_cast<Scene&>(node));break;
+            case Kind::WaterRippleSource: {
+                auto& source=static_cast<WaterRippleSourceComponent&>(node);
+                auto& ripple=source.ripple;
+                fields(source.interval,source.phase,ripple.position,ripple.direction,ripple.strength,ripple.radius,
+                       ripple.wavelength,ripple.speed,ripple.lifetime,ripple.visibilityMask);
+                source.validate();
+                break;
+            }
             case Kind::Mesh:case Kind::SkeletalMesh:case Kind::Terrain:case Kind::Route:meshState(static_cast<MeshComponent&>(node));break;
             case Kind::Camera: {
                 auto& v=static_cast<CameraComponent&>(node);auto projection=v.projectionMode();auto height=v.orthographicHeight();auto viewport=v.viewport();auto mask=v.visibilityMask();
@@ -961,7 +976,7 @@ public:
 namespace {
 constexpr std::array<std::byte,8> magic={std::byte{'W'},std::byte{'E'},std::byte{'S'},std::byte{'C'},std::byte{'E'},std::byte{'N'},std::byte{'E'},std::byte{0}};
 constexpr std::array<std::byte,8> cookedMagic={std::byte{'W'},std::byte{'E'},std::byte{'C'},std::byte{'O'},std::byte{'O'},std::byte{'K'},std::byte{'0'},std::byte{'1'}};
-std::vector<std::byte> envelope(std::vector<std::byte> payload,const ArchiveLimits& limits,std::array<std::byte,8> signature=magic,std::uint32_t version=45) {
+std::vector<std::byte> envelope(std::vector<std::byte> payload,const ArchiveLimits& limits,std::array<std::byte,8> signature=magic,std::uint32_t version=sceneArchiveVersion) {
     ArchiveCodec header(limits);header.bytes(signature.data(),signature.size());
     std::uint32_t crc=checksum(payload);std::uint64_t size=payload.size();header.fields(version,size,crc);header.bytes(payload.data(),payload.size());return std::move(header.output);
 }
@@ -969,7 +984,7 @@ std::span<const std::byte> open(std::span<const std::byte> bytes,const ArchiveLi
     require(bytes.size()<=limits.maxBytes,"Archive size limit exceeded");ArchiveCodec header(bytes,limits);
     std::array<std::byte,8> signature{};header.bytes(signature.data(),signature.size());require(signature==expected,"Unexpected WebEngine archive signature");
     std::uint32_t crc=0;std::uint64_t size=0;header.fields(version,size,crc);
-    require(version>=1&&version<=45,"Unsupported WebEngine archive version");require(size==bytes.size()-header.offset,"Truncated archive or trailing data");
+    require(version>=1&&version<=sceneArchiveVersion,"Unsupported WebEngine archive version");require(size==bytes.size()-header.offset,"Truncated archive or trailing data");
     const auto payload=bytes.subspan(header.offset);require(checksum(payload)==crc,"Archive checksum mismatch");return payload;
 }
 
@@ -1042,7 +1057,7 @@ void ComponentCodecs::add(ComponentCodec codec) {
     const std::type_index builtins[]={typeid(Component),typeid(MeshComponent),typeid(SkeletalMeshComponent),typeid(TerrainComponent),
         typeid(CameraComponent),typeid(LightComponent),typeid(SkeletonComponent),typeid(AnimationComponent),
         typeid(ParticleEmitterComponent),typeid(EffectComponent),typeid(ColliderComponent),typeid(RigidBodyComponent),
-        typeid(PrefabInstanceComponent),typeid(RegionManifestComponent),typeid(VehicleComponent),typeid(CharacterMotorComponent),typeid(InteractionComponent)};
+        typeid(PrefabInstanceComponent),typeid(RegionManifestComponent),typeid(VehicleComponent),typeid(CharacterMotorComponent),typeid(InteractionComponent),typeid(WaterRippleSourceComponent)};
     for(auto type:builtins) require(codec.type!=type,"Cannot replace a built-in component codec");
     for(const auto& entry:entries_) require(entry.key!=codec.key&&entry.type!=codec.type,"Duplicate component codec key or type");
     entries_.push_back(std::move(codec));
