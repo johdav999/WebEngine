@@ -2,6 +2,8 @@
 #include "webgl_renderer.hpp"
 #include "texture_upload.hpp"
 #include "screen_reflections.hpp"
+#include "screen_space_ao.hpp"
+#include "area_light_render.hpp"
 #include "engine/cluster_stream.hpp"
 #include "fog_grid.hpp"
 #include "fog_render.hpp"
@@ -674,55 +676,82 @@ void main() {
     }
     vec3 waterLighting=body*(ambient+vec3(0.12));
     for(int i=0;i<lightCount;++i) {
+        bool rectangle=lightPosition[i].w>2.5;
+        bool directional=lightPosition[i].w<.5;
         vec3 delta=lightPosition[i].xyz-worldPosition;
         float distance=length(delta);
-        bool directional=lightPosition[i].w<0.5;
-        vec3 direction=directional ? -lightDirection[i].xyz : delta/max(distance,0.0001);
-        float attenuation=directional ? 1.0 : pow(max(1.0-distance/max(lightDirection[i].w,0.0001),0.0),2.0);
-        if(lightPosition[i].w>1.5)attenuation*=smoothstep(lightCone[i].y,lightCone[i].x,dot(lightDirection[i].xyz,-direction));
-        attenuation*=visibility(i,direction);
-#ifdef VOLUMETRIC_CLOUDS
-        if(!unlit && fogWorld && receivesShadow && instanceShadow>.5 && directional) attenuation*=cloudSurfaceShadow(worldPosition,normalize(direction));
-#endif
-        if(!unlit && fogWorld && attenuation>0.0 && lightColor[i].a>0.0 &&
-           fog.volumeMinSteps.w>0.0 && (uint(fog.volumeOptions.w)&1u)!=0u && (directional || distance>1e-6)) {
-            attenuation*=fogSpotTransmission(i,worldPosition,normalize(direction),directional ? 1e20 : distance);
+        vec3 right=lightCone[i].xyz;
+        float halfWidth=length(right),halfHeight=lightCone[i].w;
+        ivec2 grid=ivec2(1);
+        if(rectangle) {
+            grid=ivec2(4);
+            if(halfWidth>2.5*halfHeight) grid=ivec2(8,2);
+            if(halfHeight>2.5*halfWidth) grid=ivec2(2,8);
         }
-        vec3 direct=pbr?compactDirect(n,viewDirection,direction,coatN,worldTangent,body,surfaceRoughness,surfaceMetallic,f0):vec3(max(dot(n,direction),0.0));
-        if(hair)direct=hairDirect(fiberAxis,viewDirection,direction,body,fiberRough,surfaceAdvanced[5].x);
-        if(!pbr&&!water&&!unlit&&!hair) {
-            vec3 h=layerSafeNormal(viewDirection+direction,n);float nv=max(dot(n,viewDirection),.001),nl=max(dot(n,direction),0.0),vh=max(dot(viewDirection,h),0.0);
-            float cf=.04+.96*pow(1.0-vh,5.0),coat=surfaceAdvanced[0].x;
-            direct=direct*(1.0-surfaceAdvanced[0].z)*(1.0-surfaceAdvanced[1].z)*(1.0-coat*cf);
-            direct+=surfaceAdvanced[3].xyz*surfaceAdvanced[1].z*(clamp((dot(n,direction)+.5)/1.5,0.0,1.0)+max(-dot(n,direction),0.0)*.5);
-            direct+=surfaceAdvanced[4].xyz*surfaceAdvanced[1].w*pow(1.0-vh,mix(1.0,5.0,surfaceAdvanced[2].w))*nl;
-            direct+=vec3(coat*cf*pow(max(dot(coatN,h),0.0),mix(512.0,2.0,surfaceAdvanced[0].y))*max(dot(coatN,direction),0.0));
-            // The basic tier has no environment atlas, but imported anisotropy
-            // must still affect direct highlights without opting into compact PBR.
-            float an=surfaceAdvanced[3].w;
-            bool customSpecular=abs(surfaceAdvanced[0].w-1.5)>.0001||abs(surfaceAdvanced[5].x-.5)>.0001;
-            if(abs(an)>.0001||surfaceAdvanced[8].w>.5||customSpecular) {
-                vec3 axis=layerSafeNormal(worldTangent-n*dot(n,worldTangent),vec3(1,0,0));
-                vec3 bitangent=cross(n,axis);float rotation=surfaceAdvanced[4].w;
-                vec3 at=axis*cos(rotation)+bitangent*sin(rotation),ab=cross(n,at);
-                float a=pow(clamp(roughness,.045,1.0),2.0),aspect=sqrt(max(.1,1.0-.9*abs(an)));
-                if(an<0.0)aspect=1.0/aspect;
-                float ax=max(.002,a/aspect),ay=max(.002,a*aspect),nh=max(dot(n,h),0.0);
-                float ellipse=pow(dot(h,at)/ax,2.0)+pow(dot(h,ab)/ay,2.0)+nh*nh;
-                float distribution=1.0/max(3.14159265*ax*ay*ellipse*ellipse,1e-7);
-                float k=pow(clamp(roughness,.045,1.0)+1.0,2.0)/8.0;
-                float geometry=(nv/(nv*(1.0-k)+k))*(nl/max(nl*(1.0-k)+k,.001));
-                float dielectric=pow((surfaceAdvanced[0].w-1.0)/(surfaceAdvanced[0].w+1.0),2.0)*(surfaceAdvanced[5].x*2.0);
-                float f0=mix(dielectric,1.0,metallic);
-                float f=f0+(1.0-f0)*pow(1.0-vh,5.0);
-                direct+=vec3(min(distribution*geometry*f/max(4.0*nv,.001),4.0)*max(abs(an),max(surfaceAdvanced[8].w,customSpecular?1.0:0.0)));
+        for(int sampleIndex=0;sampleIndex<grid.x*grid.y;++sampleIndex) {
+            vec3 direction;
+            float attenuation;
+            if(rectangle) {
+                vec3 up=cross(lightDirection[i].xyz,right/halfWidth)*halfHeight;
+                ivec2 cell=ivec2(sampleIndex%grid.x,sampleIndex/grid.x);
+                vec2 node=(vec2(cell)+.5)*2.0/vec2(grid)-1.0;
+                vec3 sampleDelta=delta+right*node.x+up*node.y;
+                float distanceSquared=dot(sampleDelta,sampleDelta);
+                float sampleDistance=sqrt(max(distanceSquared,1e-12));
+                direction=sampleDelta/sampleDistance;
+                float cellArea=halfWidth*halfHeight*.25;
+                float rangeFade=clamp(1.0-sampleDistance/lightDirection[i].w,0.0,1.0);
+                attenuation=max(dot(lightDirection[i].xyz,-direction),0.0)*rangeFade*rangeFade*cellArea/(distanceSquared+cellArea);
+            } else {
+                direction=directional ? -lightDirection[i].xyz : delta/max(distance,0.0001);
+                attenuation=directional ? 1.0 : pow(max(1.0-distance/max(lightDirection[i].w,0.0001),0.0),2.0);
+                if(lightPosition[i].w>1.5)attenuation*=smoothstep(lightCone[i].y,lightCone[i].x,dot(lightDirection[i].xyz,-direction));
+                attenuation*=visibility(i,direction);
             }
-        }
-        lighting+=lightColor[i].rgb*lightColor[i].a*direct*attenuation;
-        if(water) {
-            vec3 h=(viewDirection+direction)*inversesqrt(max(dot(viewDirection+direction,viewDirection+direction),0.0001));
-            float highlight=pow(max(dot(n,h),0.0),mix(256.0,8.0,clamp(roughness,0.045,1.0)))*fWater*reflectionHorizon.w;
-            waterLighting+=(body*max(dot(n,direction),0.0)*0.25+vec3(highlight))*lightColor[i].rgb*lightColor[i].a*attenuation;
+            if(attenuation<=0.0)continue;
+#ifdef VOLUMETRIC_CLOUDS
+            if(!unlit && fogWorld && receivesShadow && instanceShadow>.5 && directional) attenuation*=cloudSurfaceShadow(worldPosition,normalize(direction));
+#endif
+            if(!rectangle && !unlit && fogWorld && lightColor[i].a>0.0 &&
+               fog.volumeMinSteps.w>0.0 && (uint(fog.volumeOptions.w)&1u)!=0u && (directional || distance>1e-6)) {
+                attenuation*=fogSpotTransmission(i,worldPosition,normalize(direction),directional ? 1e20 : distance);
+            }
+            vec3 direct=pbr?compactDirect(n,viewDirection,direction,coatN,worldTangent,body,surfaceRoughness,surfaceMetallic,f0):vec3(max(dot(n,direction),0.0));
+            if(hair)direct=hairDirect(fiberAxis,viewDirection,direction,body,fiberRough,surfaceAdvanced[5].x);
+            if(!pbr&&!water&&!unlit&&!hair) {
+                vec3 h=layerSafeNormal(viewDirection+direction,n);float nv=max(dot(n,viewDirection),.001),nl=max(dot(n,direction),0.0),vh=max(dot(viewDirection,h),0.0);
+                float cf=.04+.96*pow(1.0-vh,5.0),coat=surfaceAdvanced[0].x;
+                direct=direct*(1.0-surfaceAdvanced[0].z)*(1.0-surfaceAdvanced[1].z)*(1.0-coat*cf);
+                direct+=surfaceAdvanced[3].xyz*surfaceAdvanced[1].z*(clamp((dot(n,direction)+.5)/1.5,0.0,1.0)+max(-dot(n,direction),0.0)*.5);
+                direct+=surfaceAdvanced[4].xyz*surfaceAdvanced[1].w*pow(1.0-vh,mix(1.0,5.0,surfaceAdvanced[2].w))*nl;
+                direct+=vec3(coat*cf*pow(max(dot(coatN,h),0.0),mix(512.0,2.0,surfaceAdvanced[0].y))*max(dot(coatN,direction),0.0));
+                // The basic tier has no environment atlas, but imported anisotropy
+                // must still affect direct highlights without opting into compact PBR.
+                float an=surfaceAdvanced[3].w;
+                bool customSpecular=abs(surfaceAdvanced[0].w-1.5)>.0001||abs(surfaceAdvanced[5].x-.5)>.0001;
+                if(abs(an)>.0001||surfaceAdvanced[8].w>.5||customSpecular) {
+                    vec3 axis=layerSafeNormal(worldTangent-n*dot(n,worldTangent),vec3(1,0,0));
+                    vec3 bitangent=cross(n,axis);float rotation=surfaceAdvanced[4].w;
+                    vec3 at=axis*cos(rotation)+bitangent*sin(rotation),ab=cross(n,at);
+                    float a=pow(clamp(roughness,.045,1.0),2.0),aspect=sqrt(max(.1,1.0-.9*abs(an)));
+                    if(an<0.0)aspect=1.0/aspect;
+                    float ax=max(.002,a/aspect),ay=max(.002,a*aspect),nh=max(dot(n,h),0.0);
+                    float ellipse=pow(dot(h,at)/ax,2.0)+pow(dot(h,ab)/ay,2.0)+nh*nh;
+                    float distribution=1.0/max(3.14159265*ax*ay*ellipse*ellipse,1e-7);
+                    float k=pow(clamp(roughness,.045,1.0)+1.0,2.0)/8.0;
+                    float geometry=(nv/(nv*(1.0-k)+k))*(nl/max(nl*(1.0-k)+k,.001));
+                    float dielectric=pow((surfaceAdvanced[0].w-1.0)/(surfaceAdvanced[0].w+1.0),2.0)*(surfaceAdvanced[5].x*2.0);
+                    float f0=mix(dielectric,1.0,metallic);
+                    float f=f0+(1.0-f0)*pow(1.0-vh,5.0);
+                    direct+=vec3(min(distribution*geometry*f/max(4.0*nv,.001),4.0)*max(abs(an),max(surfaceAdvanced[8].w,customSpecular?1.0:0.0)));
+                }
+            }
+            lighting+=lightColor[i].rgb*lightColor[i].a*direct*attenuation;
+            if(water) {
+                vec3 h=(viewDirection+direction)*inversesqrt(max(dot(viewDirection+direction,viewDirection+direction),0.0001));
+                float highlight=pow(max(dot(n,h),0.0),mix(256.0,8.0,clamp(roughness,0.045,1.0)))*fWater*reflectionHorizon.w;
+                waterLighting+=(body*max(dot(n,direction),0.0)*0.25+vec3(highlight))*lightColor[i].rgb*lightColor[i].a*attenuation;
+            }
         }
     }
     if(pbr) {
@@ -873,7 +902,7 @@ WebGlRenderer::~WebGlRenderer() {
     }
 }
 void WebGlRenderer::setScene(Scene& scene,std::span<const RenderView> views) {
-    for(const auto& view:views) if(!view.camera||view.camera->scene()!=&scene) throw std::invalid_argument("Render camera does not belong to the target scene");
+    for(const auto& view:views) if(view.camera&&view.camera->scene()!=&scene) throw std::invalid_argument("Render camera does not belong to the target scene");
     setViews(views);
     if(scene_!=&scene) {
         aaFrame_.reset();
@@ -1015,6 +1044,7 @@ void WebGlRenderer::releaseResources(bool lost) {
         for(const auto& [key,surface]:surfaces_) deleteSurface(surface);
         glDeleteFramebuffers(1,&msaaFramebuffer_);glDeleteRenderbuffers(1,&msaaColor_);glDeleteRenderbuffers(1,&msaaDepth_);
         glDeleteProgram(underwaterProgram_);glDeleteVertexArrays(1,&underwaterVao_);
+        glDeleteProgram(screenSpaceAoProgram_);
         glDeleteProgram(skyProgram_);glDeleteVertexArrays(1,&skyVao_);glDeleteSamplers(1,&skySampler_);
         for(auto& [key,value]:meshes_) eraseMesh(value);
         for(auto* cache:{&textures_,&anisotropicTextures_,&residentMaterialTextures_})
@@ -1030,6 +1060,7 @@ void WebGlRenderer::releaseResources(bool lost) {
     meshProgram_=guiProgram_=guiVao_=guiVertices_=guiIndices_=particleVao_=particleBuffer_=ribbonVao_=ribbonBuffer_=0;
     bends_.clear();objects_=0;objectCapacity_=0;frame_.invalidateObjects();
     skyProgram_=skyVao_=skySampler_=0;underwaterProgram_=underwaterVao_=0;underwaterViews_.clear();
+    screenSpaceAoProgram_=0;
     msaaFramebuffer_=msaaColor_=msaaDepth_=0;targetWidth_=targetHeight_=0;sampleCount_=1;capabilities_.msaa4x=false;
 }
 void WebGlRenderer::resizeTargets(std::uint32_t width,std::uint32_t height,std::uint32_t samples) {
@@ -1066,7 +1097,7 @@ void WebGlRenderer::refreshQualityReport() {
     if(!context_&&!failed_) return; // Do not overwrite the selected backend's report before acquisition.
     const auto& q=quality_;const auto& c=capabilities_;
     std::ostringstream s;
-    s<<"{\"spotLights\":true,\"spotLightShadows\":true,\"maxLights\":8,\"backend\":\"webgl2\",\"shadows\":true,\"pbr\":false,\"instancing\":true,\"state\":\""<<(ready_?"ready":failed_?"failed":generation_?"recovering":"initializing")
+    s<<"{\"spotLights\":true,\"spotLightShadows\":true,\"rectangleLights\":true,\"maxLights\":8,\"backend\":\"webgl2\",\"shadows\":true,\"pbr\":false,\"instancing\":true,\"state\":\""<<(ready_?"ready":failed_?"failed":generation_?"recovering":"initializing")
      <<"\",\"generation\":"<<generation_<<",\"recoveryAttempts\":0,\"maxTextureDimension2D\":"<<c.maxTextureDimension2D
      <<",\"maxTextureArrayLayers\":"<<c.maxTextureArrayLayers<<",\"maxBufferSize\":0,\"timestampQuery\":false,\"compressionBC\":false,\"compressionETC2\":false,\"compressionASTC\":false,\"compressedTextureCount\":0"
      <<",\"width\":"<<width_<<",\"height\":"<<height_<<",\"resolutionScale\":"<<q.resolution.scale<<",\"maxPixelRatio\":"<<q.resolution.maxPixelRatio
@@ -1378,7 +1409,8 @@ void WebGlRenderer::bindFogLights(GLuint program) {
         const auto& l=activeLighting_.lights[i];const auto k=i*4;
         positions[k]=l.position.x;positions[k+1]=l.position.y;positions[k+2]=l.position.z;positions[k+3]=float(l.type);
         directions[k]=l.direction.x;directions[k+1]=l.direction.y;directions[k+2]=l.direction.z;directions[k+3]=l.range;
-        cones[k]=std::cos(l.innerAngle);cones[k+1]=std::cos(l.outerAngle);
+        const auto shape=lightShapeParameters(l);
+        std::copy(shape.begin(),shape.end(),cones.begin()+k);
         colors[k]=l.color.x;colors[k+1]=l.color.y;colors[k+2]=l.color.z;colors[k+3]=l.intensity;
     }
     glUniform1i(glGetUniformLocation(program,"lightCount"),count);
@@ -1763,27 +1795,33 @@ void WebGlRenderer::drawRibbon(const FxBatch& batch,const Mat4& vp) {
     ++counters_.drawCalls;++counters_.trailDrawCalls;counters_.trailSegments+=batch.count/6;counters_.triangles+=batch.count/3;
     ++counters_.uploadCalls;counters_.uploadBytes+=vertices.size_bytes();counters_.trailUploadBytes+=vertices.size_bytes();
 }
-void WebGlRenderer::drawGui(double now) {
-    if(!gui_) return;
-    const double w=browser::canvasCssWidth(),h=browser::canvasCssHeight();
-    const Vec2 logical{float(w),float(h)};
-    gui_->layout(logical);const auto& list=gui_->draw(now/1000);
+void WebGlRenderer::drawGui(GuiSystem& gui,Vec2 logical,std::uint32_t width,std::uint32_t height,double seconds) {
+    if(logical.x<=0||logical.y<=0) return;
+    gui.layout(logical);
+    const auto& list=gui.draw(seconds);
+    ++counters_.passes;
+    if(list.indices.empty()) return;
+
     glUseProgram(guiProgram_);glBindVertexArray(guiVao_);glBindBuffer(GL_ARRAY_BUFFER,guiVertices_);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,guiIndices_);
     glBufferData(GL_ARRAY_BUFFER,list.vertices.size()*sizeof(GuiVertex),list.vertices.data(),GL_STREAM_DRAW);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER,list.indices.size()*4,list.indices.data(),GL_STREAM_DRAW);
     glUniform2f(glGetUniformLocation(guiProgram_,"logicalSize"),logical.x,logical.y);
-    glViewport(0,0,aaOutput_.width,aaOutput_.height);glDisable(GL_DEPTH_TEST);glDisable(GL_CULL_FACE);blend(BlendMode::Alpha);glActiveTexture(GL_TEXTURE0);
+    glViewport(0,0,width,height);glEnable(GL_SCISSOR_TEST);glDisable(GL_DEPTH_TEST);glDisable(GL_CULL_FACE);
+    blend(BlendMode::Alpha);glActiveTexture(GL_TEXTURE0);
+    const float sx=width/logical.x,sy=height/logical.y;
     for(const auto& cmd:list.commands) {
-        const int x=std::max(0,int(std::floor(cmd.clip.x*aaOutput_.width/w))),y=std::max(0,int(std::floor(cmd.clip.y*aaOutput_.height/h)));
-        const int right=std::min(int(aaOutput_.width),int(std::ceil((cmd.clip.x+cmd.clip.width)*aaOutput_.width/w))),bottom=std::min(int(aaOutput_.height),int(std::ceil((cmd.clip.y+cmd.clip.height)*aaOutput_.height/h)));
+        const int x=std::max(0,int(std::floor(cmd.clip.x*sx))),y=std::max(0,int(std::floor(cmd.clip.y*sy)));
+        const int right=std::min(int(width),int(std::ceil((cmd.clip.x+cmd.clip.width)*sx)));
+        const int bottom=std::min(int(height),int(std::ceil((cmd.clip.y+cmd.clip.height)*sy)));
         if(right<=x||bottom<=y) continue;
-        glScissor(x,aaOutput_.height-bottom,right-x,bottom-y);texture(cmd.texture);
+        glScissor(x,height-bottom,right-x,bottom-y);texture(cmd.texture);
         glDrawElements(GL_TRIANGLES,cmd.indexCount,GL_UNSIGNED_INT,reinterpret_cast<void*>(std::size_t(cmd.firstIndex)*4));
-        ++counters_.guiDrawCalls;counters_.guiTriangles+=cmd.indexCount/3;
+        ++counters_.guiDrawCalls;++counters_.drawCalls;
+        counters_.guiTriangles+=cmd.indexCount/3;counters_.triangles+=cmd.indexCount/3;
     }
-    ++counters_.passes;counters_.drawCalls+=counters_.guiDrawCalls;counters_.triangles+=counters_.guiTriangles;
-    counters_.guiUploadCalls=2;counters_.guiUploadBytes=list.vertices.size()*sizeof(GuiVertex)+list.indices.size()*4;
-    counters_.uploadCalls+=2;counters_.uploadBytes+=counters_.guiUploadBytes;
+    const auto uploadBytes=list.vertices.size()*sizeof(GuiVertex)+list.indices.size()*sizeof(std::uint32_t);
+    counters_.guiUploadCalls+=2;counters_.guiUploadBytes+=uploadBytes;
+    counters_.uploadCalls+=2;counters_.uploadBytes+=uploadBytes;
 }
 void WebGlRenderer::drawSky(const RenderView& view,float aspect,bool capturingSurface) {
     if(!view.skyEnabled||!scene_->sky()) return;
@@ -1868,7 +1906,7 @@ GLuint WebGlRenderer::surfaceTexture(const RenderSurfaceHandle& target) const {
     if(entry==surfaces_.end() || !entry->second.captured || entry->second.source.expired()) return 0;
     return entry->second.color;
 }
-void WebGlRenderer::drawSurfaces(const ClusterPageUpload& uploadCluster,FrameTiming& timing) {
+void WebGlRenderer::drawSurfaces(const ClusterPageUpload& uploadCluster,FrameTiming& timing,double started) {
     for(auto entry=surfaces_.begin();entry!=surfaces_.end();) {
         if(entry->second.source.expired() || !views_.hasSurface(entry->first)) {
             deleteSurface(entry->second);
@@ -1953,6 +1991,25 @@ void WebGlRenderer::drawSurfaces(const ClusterPageUpload& uploadCluster,FrameTim
         ++counters_.renderSurfacePasses;
         timing.encodeMs+=emscripten_get_now()-encodeStart;
     }
+    // Widget uploads follow the same policy as the window GUI.
+    budgeted_=false;
+    for(const auto& producer:views_.views()) {
+        if(!producer.surfaceGui||!producer.refreshSurface) continue;
+        auto* surface=prepareSurface(producer.target);
+        if(!surface) continue;
+        const auto encodeStart=emscripten_get_now();
+        const auto width=producer.target->width(),height=producer.target->height();
+        const auto clear=producer.clearColor.value_or(std::array{.018f,.026f,.042f,1.f});
+        glBindFramebuffer(GL_FRAMEBUFFER,surface->framebuffer);
+        glDisable(GL_SCISSOR_TEST);
+        glClearColor(clear[0],clear[1],clear[2],clear[3]);
+        glClear(GL_COLOR_BUFFER_BIT);
+        drawGui(*producer.surfaceGui,{float(width),float(height)},width,height,started/1000);
+        surface->captured=true;
+        ++counters_.renderSurfacePasses;
+        timing.encodeMs+=emscripten_get_now()-encodeStart;
+    }
+    budgeted_=true;
 }
 void WebGlRenderer::render(double updateMs,double intervalMs) {
     ProfileScope profile(ProfileCategory::Render,"WebGL2 render");
@@ -1974,7 +2031,8 @@ void WebGlRenderer::render(double updateMs,double intervalMs) {
         underwaterViews_.resize(resolved_.size());bool submerged=false;
         for(std::size_t i=0;i<resolved_.size();++i) {const auto& camera=*views_.views()[resolved_[i].index].camera;
             underwaterViews_[i]=underwaterView(*scene_,camera.worldPosition(),camera.visibilityMask());submerged|=bool(underwaterViews_[i]);}
-        prepareWaterTargets(hdr_||aaFbo_[0]||submerged||waterSceneInputsRequired(*scene_,waterMask)||softParticlesRequired(*scene_,waterMask));
+        prepareWaterTargets(hdr_||aaFbo_[0]||submerged||quality_.screenSpaceAmbientOcclusion.active()||
+                            waterSceneInputsRequired(*scene_,waterMask)||softParticlesRequired(*scene_,waterMask));
         prepareReflectionTargets(planarReflectionRequired(*scene_,waterMask));
         const auto& fogSettings=scene_->fog();
         const bool fogView=std::any_of(resolved_.begin(),resolved_.end(),[&](const auto& resolved){return views_.views()[resolved.index].fogEnabled;});
@@ -1983,7 +2041,7 @@ void WebGlRenderer::render(double updateMs,double intervalMs) {
         const auto& cloudSettings=scene_->sky();
         const bool clouds=quality_.volumetricCloudSteps&&cloudSettings&&cloudSettings->clouds.enabled&&cloudSettings->clouds.volumetric&&
             cloudSettings->clouds.extinction>0&&cloudSettings->clouds.coverage>0&&cloudSettings->clouds.density>0&&
-            std::any_of(views_.views().begin(),views_.views().end(),[](const auto& view){return view.skyEnabled;});
+            std::any_of(views_.views().begin(),views_.views().end(),[](const auto& view){return view.camera&&view.skyEnabled;});
         cloudShadowsFrame_=clouds&&quality_.volumetricCloudShadows&&shadowsEnabled_&&shadowReceiving_;
         const bool grid=prepareFogGrid(quality_.volumetricFogGrid&&quality_.volumetricFogSteps&&fogHasSingleActiveVolume(fogSettings)&&
             fogView,cache,clouds&&quality_.volumetricCloudDepth);
@@ -1995,7 +2053,7 @@ void WebGlRenderer::render(double updateMs,double intervalMs) {
             try { mesh(draw);return true; }
             catch(const UploadDeferred&) { ++counters_.deferredAssetUploads;return false; }
         };
-        drawSurfaces(uploadCluster,timing);
+        drawSurfaces(uploadCluster,timing,started);
         glBindFramebuffer(GL_FRAMEBUFFER,sampleCount_>1 ? msaaFramebuffer_ : waterCapture_ ? sceneFramebuffer_ : 0);
         glDisable(GL_SCISSOR_TEST);glDepthMask(GL_TRUE);glClearColor(.018f,.026f,.042f,1);glClearDepthf(1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
         glEnable(GL_SCISSOR_TEST);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);
@@ -2101,6 +2159,11 @@ void WebGlRenderer::render(double updateMs,double intervalMs) {
                     const auto enabled=glGetUniformLocation(meshProgram_,"screenReflectionPass");
                     glUniform1i(enabled,1);drawOpaque(true);glUniform1i(enabled,0);
                 }
+                if(layer==std::size_t(RenderLayer::World)&&!batches.empty()&&quality_.screenSpaceAmbientOcclusion.active()) {
+                    const auto projection=aaFrame_.projection(camera.projection(aspect),
+                                                              resolved.viewport.width,resolved.viewport.height);
+                    drawScreenSpaceAo(resolved,camera,projection);
+                }
                 const bool softDepth=(layer==std::size_t(RenderLayer::World)&&std::any_of(scene.particles.begin(),scene.particles.end(),[](const ParticleDraw& p){return p.softDistance>0;}))
                     ||(layer==std::size_t(RenderLayer::World)&&std::any_of(scene.ribbons.begin(),scene.ribbons.end(),[](const RibbonDraw& r){return r.softDistance>0;}));
                 if(splitWater||softDepth) {
@@ -2133,7 +2196,12 @@ void WebGlRenderer::render(double updateMs,double intervalMs) {
         if(hdr_)drawPost(intervalMs);
         else meterValid_=false;
         if(aaFbo_[0])drawAa();
-        budgeted_=false;drawGui(started);glDepthMask(GL_TRUE);glDisable(GL_SCISSOR_TEST);
+        budgeted_=false;
+        if(gui_) {
+            const Vec2 logical{float(browser::canvasCssWidth()),float(browser::canvasCssHeight())};
+            drawGui(*gui_,logical,aaOutput_.width,aaOutput_.height,started/1000);
+        }
+        glDepthMask(GL_TRUE);glDisable(GL_SCISSOR_TEST);
         // Drop stale asset references before pruning backend caches.
         for(auto it=meshes_.begin();it!=meshes_.end();) { if(it->second.source.expired()) { eraseMesh(it->second);it=meshes_.erase(it); }else ++it; }
         for(auto* cache:{&textures_,&anisotropicTextures_,&residentMaterialTextures_})
@@ -2387,6 +2455,48 @@ void WebGlRenderer::drawAa() {
     counters_.gpuTextureBytes+=std::uint64_t(width_)*height_*(aaMotionTexture_?8:4)+
         (temporal?std::uint64_t(aaOutput_.width)*aaOutput_.height*8:0);
 }
+void WebGlRenderer::drawScreenSpaceAo(const ResolvedRenderView& resolved,const CameraComponent& camera,
+                                      const Mat4& projection) {
+    if(!screenSpaceAoProgram_) screenSpaceAoProgram_=program(underwater_vertex_glsl,screen_space_ao_glsl);
+    auto active=resolved;
+    // Match the integer viewport actually submitted to WebGL.
+    const GLint x=resolved.viewport.x,y=height_-resolved.viewport.y-resolved.viewport.height;
+    const GLsizei w=resolved.viewport.width,h=resolved.viewport.height;
+    if(w<1||h<1) return;
+    active.viewport={float(x),float(height_)-y-h,float(w),float(h)};
+    const auto parameters=prepareScreenSpaceAo(quality_.screenSpaceAmbientOcclusion,projection,
+                                                camera.projectionMode(),active,float(height_));
+
+    // WebGL prevents depth-texture sampling while the texture is attached to
+    // this framebuffer. Resolve just the World depth to the existing snapshot.
+    const auto source=sampleCount_>1 ? msaaFramebuffer_ : sceneFramebuffer_;
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,source);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,waterFramebuffer_);
+    glBlitFramebuffer(0,0,width_,height_,0,0,width_,height_,GL_DEPTH_BUFFER_BIT,GL_NEAREST);
+    const auto error=glGetError();
+    glBindFramebuffer(GL_FRAMEBUFFER,source);
+    if(error!=GL_NO_ERROR) throw std::runtime_error("Ambient occlusion depth resolve failed");
+    ++counters_.passes;
+
+    glUseProgram(screenSpaceAoProgram_);
+    glBindVertexArray(underwaterVao_);
+    glUniform1i(glGetUniformLocation(screenSpaceAoProgram_,"aoDepth"),0);
+    glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,waterDepth_);
+    matrix(screenSpaceAoProgram_,"aoInverseProjection",parameters.inverseProjection);
+    glUniform4fv(glGetUniformLocation(screenSpaceAoProgram_,"aoViewport"),1,parameters.viewport.data());
+    glUniform4fv(glGetUniformLocation(screenSpaceAoProgram_,"aoBounds"),1,parameters.bounds.data());
+    glUniform4fv(glGetUniformLocation(screenSpaceAoProgram_,"aoOptions"),1,parameters.options.data());
+    glViewport(0,0,width_,height_);
+    glDisable(GL_DEPTH_TEST);glDepthMask(GL_FALSE);glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);glBlendFuncSeparate(GL_ZERO,GL_SRC_COLOR,GL_ZERO,GL_ONE);
+    glDrawArrays(GL_TRIANGLES,0,3);
+    glDisable(GL_BLEND);glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);
+    glViewport(x,y,w,h);
+    glUseProgram(meshProgram_);
+    ++counters_.screenSpaceAmbientOcclusionPasses;
+    ++counters_.passes;++counters_.drawCalls;++counters_.triangles;
+}
+
 void WebGlRenderer::drawPost(double intervalMs) {
     const auto w=std::max(1u,(width_+3)/4),h=std::max(1u,(height_+3)/4);
     if(bloomWidth_!=w||bloomHeight_!=h) {

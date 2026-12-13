@@ -6,7 +6,9 @@ void RenderViews::set(std::span<const RenderView> views) {
     std::size_t targetCount=0;
     std::uint64_t pixels=0;
     for(const auto& view:views) {
-        if(!view.camera) throw std::invalid_argument("Render view requires a camera");
+        if(view.surfaceGui) {
+            if(view.camera || !view.target) throw std::invalid_argument("GUI surface requires a target and no camera");
+        } else if(!view.camera) throw std::invalid_argument("Render view requires a camera or GUI surface producer");
         if(view.clearColor) for(float value:*view.clearColor)
             if(!std::isfinite(value) || value<0 || value>1)
                 throw std::invalid_argument("Render view clear color must be finite and in [0,1]");
@@ -47,7 +49,7 @@ void RenderViews::resolveSurfaces(std::vector<ResolvedRenderView>& output) const
     output.clear();
     for(std::size_t i=0;i<views_.size();++i) {
         const auto& view=views_[i];
-        if(view.target && view.refreshSurface)
+        if(view.target && view.camera && view.refreshSurface)
             resolveView(*view.camera,i,view.target->width(),view.target->height(),output);
     }
 }

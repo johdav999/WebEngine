@@ -37,7 +37,7 @@ std::uint32_t checksum(std::span<const std::byte> bytes) {
     return ~crc;
 }
 enum class Kind : std::uint32_t { Node,Scene,Actor,Component,Mesh,SkeletalMesh,Camera,Light,Skeleton,Animation,Emitter,Effect,Collider,Body,Motor,Interaction,Custom,Terrain,Decal,Vehicle,Route,RegionManifest,PrefabInstance,WaterRippleSource };
-constexpr std::uint32_t sceneArchiveVersion=46;
+constexpr std::uint32_t sceneArchiveVersion=47;
 }
 
 // Field-by-field little-endian encoding; no struct padding, pointers, size_t ABI
@@ -852,6 +852,8 @@ public:
                 auto& v=static_cast<LightComponent&>(node);fields(v.type,v.color,v.intensity,v.range,v.direction,v.visibilityMask,v.shadow);
                 if(version>=30)fields(v.innerAngle,v.outerAngle);
                 if(version>=38)io(v.priority);
+                if(version>=47)fields(v.areaSize,v.areaRight);
+                require(version>=47||v.type!=LightType::Rectangle,"Rectangle lights require archive v47");
                 require(version>=30||v.type!=LightType::Spot,"Spotlights require archive v30");v.validate();break;
             }
             case Kind::Skeleton: {

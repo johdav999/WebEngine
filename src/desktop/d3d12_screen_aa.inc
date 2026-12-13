@@ -99,7 +99,17 @@ void drawScreenAa(Frame& frame,UINT index) {
     list_->RSSetViewports(1,&viewport);list_->RSSetScissorRects(1,&rect);list_->OMSetRenderTargets(1,&dest,FALSE,nullptr);
     list_->SetGraphicsRootDescriptorTable(9,srvGpu(frame,first));
     list_->SetGraphicsRootDescriptorTable(24,srvGpu(frame,first+2));
-    list_->SetPipelineState(aaPipeline_.Get());list_->DrawInstanced(3,1,0,0);
+    auto* pipeline=aaPipeline_.Get();
+#ifdef WEBENGINE_NEURAL_TAAU
+    if(aaMode_==ScreenAntiAliasing::Taau) {
+        prepareNeuralResolve(frame);
+        if(neuralPipeline_) {
+            list_->SetGraphicsRootShaderResourceView(25,neuralWeights_->GetGPUVirtualAddress());
+            pipeline=neuralPipeline_.Get();
+        }
+    }
+#endif
+    list_->SetPipelineState(pipeline);list_->DrawInstanced(3,1,0,0);
     if(aaMotionEncoded_)
         transition(*list_.Get(),aaMotion_.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
     transition(*list_.Get(),aaInput_.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);

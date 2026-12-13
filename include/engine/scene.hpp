@@ -53,6 +53,8 @@ struct SceneLight {
     float innerAngle=pi/9,outerAngle=pi/6;
     std::int32_t priority=0;
     ComponentId component;
+    Vec2 areaSize{1,.25f};
+    Vec3 areaRight{1,0,0}; // Unit world-space width axis for a rectangle.
 };
 struct SceneFrame {
     std::vector<PeriodicWaterRipple> waterRipples;

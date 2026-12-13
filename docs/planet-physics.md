@@ -171,5 +171,5 @@ Use the same [stage 1 build commands](planet-terrain.md#build-and-run), adding
 `scripts/planet-smoke.cjs` on both browser backends, and the Windows `--smoke`
 runner on Dawn/direct D3D12 followed by `tools/verify_planet.py`.
 
-See [stage 2 evidence](planet-stage2-validation.md). Planetary atmosphere/oceans,
-authored terrain/edit persistence and physical mobile acceptance remain later work.
+See [stage 2 evidence](planet-stage2-validation.md). The collision chart samples the
+same elevation as the visual terrain, including [authored tile height providers](planet-terrain.md#authored-tile-sources).

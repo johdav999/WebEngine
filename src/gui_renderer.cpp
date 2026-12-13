@@ -57,7 +57,8 @@ const wgpu::BindGroup& GuiRenderer::texture(const std::shared_ptr<const Texture>
     wgpu::BindGroupDescriptor group{};group.layout=textureLayout_;group.entryCount=bindings.size();group.entries=bindings.data();gpu.binding=device_.CreateBindGroup(&group);
     return textures_.emplace(source.get(),std::move(gpu)).first->second.binding;
 }
-void GuiRenderer::render(const GuiDrawList& list,Vec2 logical,std::uint32_t width,std::uint32_t height,const wgpu::TextureView& target,const wgpu::CommandEncoder& encoder) {
+void GuiRenderer::render(const GuiDrawList& list,Vec2 logical,std::uint32_t width,std::uint32_t height,
+    const wgpu::TextureView& target,const wgpu::CommandEncoder& encoder,std::optional<wgpu::Color> clearColor) {
     stats_={};
     for(auto it=textures_.begin();it!=textures_.end();) {
         if(it->second.source.expired()) { it->second.image.Destroy();it=textures_.erase(it); } else ++it;
@@ -66,7 +67,20 @@ void GuiRenderer::render(const GuiDrawList& list,Vec2 logical,std::uint32_t widt
     stats_.cachedTextures=textures_.size();
     for(const auto& entry:textures_) if(const auto source=entry.second.source.lock()) stats_.textureBytes+=source->pixels.size();
     stats_.bufferBytes=16+vertexCapacity_*sizeof(GuiVertex)+indexCapacity_*sizeof(std::uint32_t);
-    if(list.indices.empty()||logical.x<=0||logical.y<=0) return;
+    const bool hasDraws=!list.indices.empty()&&logical.x>0&&logical.y>0;
+    if(!hasDraws&&!clearColor) return;
+    wgpu::RenderPassColorAttachment color{};
+    color.view=target;color.storeOp=wgpu::StoreOp::Store;
+    color.loadOp=clearColor?wgpu::LoadOp::Clear:wgpu::LoadOp::Load;
+    if(clearColor) color.clearValue=*clearColor;
+    wgpu::RenderPassDescriptor desc{};desc.label="GUI";desc.colorAttachmentCount=1;desc.colorAttachments=&color;
+    if(!hasDraws) {
+        auto pass=encoder.BeginRenderPass(&desc);
+        pass.End();
+        ++stats_.passes;
+        return;
+    }
+
     bool growVertices=list.vertices.size()>vertexCapacity_,growIndices=list.indices.size()>indexCapacity_;
     if(growVertices) { if(vertices_) vertices_.Destroy();vertexCapacity_=std::max(list.vertices.size(),vertexCapacity_*2+256);vertices_=buffer(device_,vertexCapacity_*sizeof(GuiVertex),wgpu::BufferUsage::Vertex); }
     if(growIndices) { if(indices_) indices_.Destroy();indexCapacity_=std::max(list.indices.size(),indexCapacity_*2+384);indices_=buffer(device_,indexCapacity_*sizeof(std::uint32_t),wgpu::BufferUsage::Index); }
@@ -79,10 +93,9 @@ void GuiRenderer::render(const GuiDrawList& list,Vec2 logical,std::uint32_t widt
         const std::array<float,4> size={logical.x,logical.y,0,0};device_.GetQueue().WriteBuffer(screen_,0,size.data(),sizeof(size));previousSize_=logical;
         ++stats_.uploadCalls;stats_.uploadBytes+=sizeof(size);
     }
-    wgpu::RenderPassColorAttachment color{};color.view=target;color.loadOp=wgpu::LoadOp::Load;color.storeOp=wgpu::StoreOp::Store;
-    wgpu::RenderPassDescriptor desc{};desc.label="GUI";desc.colorAttachmentCount=1;desc.colorAttachments=&color;
-    auto pass=encoder.BeginRenderPass(&desc);pass.SetPipeline(pipeline_);pass.SetViewport(0,0,width,height,0,1);
+    auto pass=encoder.BeginRenderPass(&desc);
     ++stats_.passes;stats_.bufferBytes=16+vertexCapacity_*sizeof(GuiVertex)+indexCapacity_*sizeof(std::uint32_t);
+    pass.SetPipeline(pipeline_);pass.SetViewport(0,0,width,height,0,1);
     pass.SetBindGroup(0,screenBinding_);pass.SetVertexBuffer(0,vertices_);pass.SetIndexBuffer(indices_,wgpu::IndexFormat::Uint32);
     const float sx=width/logical.x,sy=height/logical.y;
     for(const auto& command:list.commands) {

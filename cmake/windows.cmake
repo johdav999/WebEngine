@@ -52,13 +52,53 @@ if(WEBENGINE_WINDOWS_D3D12)
               "${_desktop_engine_root}/shaders/camera_lens.inc"
               "${_desktop_engine_root}/shaders/desktop_diffuse_gi.hlsli"
               "${_desktop_engine_root}/shaders/desktop_screen_reflections.hlsli"
+              "${_desktop_engine_root}/shaders/desktop_clustered_lights.hlsli"
               "${_desktop_engine_root}/shaders/desktop_d3d12.hlsl" "${_desktop_engine_root}/shaders/desktop_fog.hlsli" "${_desktop_engine_root}/shaders/desktop_fog_volume.hlsli" "${_desktop_engine_root}/shaders/desktop_fog_grid.hlsli" "${_desktop_engine_root}/shaders/desktop_environment.hlsli" "${_desktop_engine_root}/shaders/desktop_layers.hlsli" "${_desktop_engine_root}/shaders/desktop_water_surface.hlsli" "${_desktop_engine_root}/shaders/desktop_water_passes.hlsli" "${_desktop_engine_root}/shaders/desktop_fx.hlsli" VERBATIM)
+    list(APPEND _d3d_binary "${_binary}")
+  endforeach()
+  foreach(_entry screenSpaceAoPS screenSpaceAoMsPS)
+    set(_definitions)
+    if(_entry STREQUAL "screenSpaceAoMsPS")
+      set(_definitions -D AO_MULTISAMPLE=1)
+    endif()
+    set(_binary "${CMAKE_CURRENT_BINARY_DIR}/generated/d3d12_${_entry}.cso")
+    add_custom_command(OUTPUT "${_binary}"
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+      COMMAND "${WEBENGINE_DXC_DIR}/bin/x64/dxc.exe" -T ps_6_0 -E ${_entry} -O3 -WX ${_definitions} -Fo "${_binary}" "${_desktop_engine_root}/shaders/desktop_screen_space_ao.hlsl"
+      DEPENDS "${_desktop_engine_root}/shaders/desktop_screen_space_ao.hlsl"
+              "${_desktop_engine_root}/shaders/screen_space_ao.inc" VERBATIM)
     list(APPEND _d3d_binary "${_binary}")
   endforeach()
   add_custom_command(OUTPUT "${_d3d_shaders}"
     COMMAND ${Python3_EXECUTABLE} "${_desktop_engine_root}/tools/embed_d3d12_shaders.py" "${_d3d_shaders}" ${_d3d_binary}
     DEPENDS ${_d3d_binary} "${_desktop_engine_root}/tools/embed_d3d12_shaders.py" VERBATIM)
   add_library(engine_renderer_d3d12 STATIC src/desktop/d3d12_graphics.cpp "${_d3d_shaders}")
+  option(WEBENGINE_D3D12_NEURAL_TAAU "Build experimental scalar and LinAlg temporal resolve shaders" OFF)
+  if(WEBENGINE_D3D12_NEURAL_TAAU)
+    set(_neural_sdk "${_desktop_deps}/neural-agility/build/native")
+    set(_neural_dxc "${_desktop_deps}/neural-dxc/bin/x64/dxc.exe")
+    if(NOT EXISTS "${_neural_dxc}" OR NOT EXISTS "${_neural_sdk}/include/d3d12.h")
+      message(FATAL_ERROR "Run python tools/setup_windows.py --neural-only before enabling neural TAAU")
+    endif()
+    file(GLOB _neural_includes CONFIGURE_DEPENDS "${_desktop_engine_root}/shaders/desktop_*.hlsli")
+    foreach(_variant scalar linalg)
+      set(_flags -T ps_6_0)
+      if(_variant STREQUAL "linalg")
+        set(_flags -T ps_6_10 -DTEMPORAL_LINALG -enable-16bit-types)
+      endif()
+      set(_header "${CMAKE_CURRENT_BINARY_DIR}/generated/temporal_${_variant}.hpp")
+      add_custom_command(OUTPUT "${_header}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        COMMAND "${_neural_dxc}" ${_flags} -HV 2021 -O3 -E neuralResolvePS
+          -Fh "${_header}" -Vn "temporal_${_variant}" "${_desktop_engine_root}/shaders/desktop_temporal_neural.hlsl"
+        DEPENDS "${_desktop_engine_root}/shaders/desktop_temporal_neural.hlsl"
+          "${_desktop_engine_root}/shaders/desktop_d3d12.hlsl" ${_neural_includes}
+          "${_desktop_engine_root}/shaders/screen_aa.inc" "${_desktop_engine_root}/shaders/camera_lens.inc" VERBATIM)
+      target_sources(engine_renderer_d3d12 PRIVATE "${_header}")
+    endforeach()
+    target_compile_definitions(engine_renderer_d3d12 PRIVATE WEBENGINE_NEURAL_TAAU=1)
+    target_include_directories(engine_renderer_d3d12 BEFORE PRIVATE "${_neural_sdk}/include")
+  endif()
   target_include_directories(engine_renderer_d3d12 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated" "${_desktop_engine_root}/src")
   target_link_libraries(engine_renderer_d3d12 PRIVATE engine_gui SDL3::SDL3 d3d12 dxgi dxguid)
   target_compile_definitions(engine_renderer_d3d12 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -94,6 +134,12 @@ add_custom_command(TARGET webengine_editor POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory "$<TARGET_FILE_DIR:webengine_windows>/assets" "$<TARGET_FILE_DIR:webengine_editor>/assets")
 add_executable(webengine_windows examples/windows_vehicle.cpp)
 add_executable(webengine_lighting_windows examples/windows_lighting.cpp)
+if(WEBENGINE_WINDOWS_D3D12 AND WEBENGINE_D3D12_NEURAL_TAAU)
+  add_custom_command(TARGET webengine_lighting_windows POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:webengine_lighting_windows>/D3D12"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_neural_sdk}/bin/x64/D3D12Core.dll"
+      "$<TARGET_FILE_DIR:webengine_lighting_windows>/D3D12/D3D12Core.dll")
+endif()
 add_executable(webengine_clouds_windows examples/windows_clouds.cpp)
 target_link_libraries(webengine_clouds_windows PRIVATE WebEngine::Desktop)
 target_compile_options(webengine_clouds_windows PRIVATE /W4 /utf-8)
@@ -105,6 +151,11 @@ add_executable(webengine_fx_windows examples/windows_fx.cpp)
 add_executable(webengine_render_surface_windows examples/windows_render_surface.cpp)
 target_link_libraries(webengine_render_surface_windows PRIVATE WebEngine::Desktop)
 target_compile_options(webengine_render_surface_windows PRIVATE /W4 /utf-8)
+add_custom_command(TARGET webengine_render_surface_windows POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:webengine_render_surface_windows>/assets/fonts"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${_desktop_engine_root}/third_party/noto/NotoSans-Regular.ttf"
+    "$<TARGET_FILE_DIR:webengine_render_surface_windows>/assets/fonts/NotoSans-Regular.ttf")
 add_executable(webengine_cutscene_windows examples/windows_cutscene.cpp)
 target_link_libraries(webengine_cutscene_windows PRIVATE WebEngine::Desktop)
 target_compile_options(webengine_cutscene_windows PRIVATE /W4 /utf-8)

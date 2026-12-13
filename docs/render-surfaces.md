@@ -1,10 +1,11 @@
 # Render surfaces
 
-A render surface is a camera output that an opaque unlit material can display
-on a mesh. Browser WebGPU, WebGL 2, Windows Dawn and direct D3D12 use the same
-configuration. Each renderer owns its own GPU color and depth storage for the
-handle. Use ordinary window views for viewport-only split screen or picture in
-picture.
+A render surface is a camera or retained GUI output that an opaque unlit material
+can display on a mesh. Browser WebGPU, WebGL 2, Windows Dawn and direct D3D12 use
+the same configuration. Each renderer owns the surface's GPU storage. Use
+ordinary window views for viewport-only split screen or picture in picture.
+
+## Camera feeds
 
 ```cpp
 auto feed = std::make_shared<engine::RenderSurface>(256, 128);
@@ -52,31 +53,67 @@ are scoped to the renderer and scene binding. Archives save camera components,
 window views, and the static material fallback. Recreate producer views and
 surface bindings when restoring a scene.
 
-`renderSurfacePasses` counts captures rendered this frame. `renderSurfaceBytes`
-estimates allocated surface color and depth payload. A held feed keeps its
-allocation. Render cost scales with the number of refreshed views, their size and
-their visible content.
+## GUI on a mesh
 
-The shared rear-camera monitor fixture lives in `examples/render_surface_demo.hpp`.
+Create a separate `GuiSystem` for each independently controlled panel. Configure
+its font, widgets and styles as you would for the window GUI. Set `surfaceGui`
+and `target` on the view, and leave the camera empty. The same fields are
+available on `DesktopView` when using `DesktopHost::setViews`.
+
+```cpp
+auto display = std::make_shared<engine::RenderSurface>(512, 256);
+auto panel = std::make_shared<engine::GuiSystem>();
+// Set the panel font and add widgets before rendering.
+engine::RenderView producer{.target = display, .surfaceGui = panel};
+engine::MaterialInstance screenMaterial;
+screenMaterial.shader = engine::MaterialShader::Unlit;
+screenMaterial.baseColorTexture = standbyImage;
+screenMaterial.baseColorSurface = display;
+monitorMesh.setMaterial(0, screenMaterial);
+
+std::array views{engine::RenderView{&mainCamera}, producer};
+renderer.setViews(views);
+```
+
+Refresh lays out the full panel in target pixels, clears the color surface, and
+draws the GUI before window views sample it. An omitted `clearColor` uses the
+default surface clear. The view plan shares ownership of the GUI source. Update
+widgets and replace the plan on the owner thread at idle boundaries. Camera and
+GUI surfaces share the same producer and pixel limits, refresh policy, UV
+orientation, fallback behavior, and scene/recovery lifetime. GUI producers and
+their live bindings are runtime data and are omitted from scene archives.
+
+The host sends ordinary input to the window GUI. To make a panel interactive,
+the application can convert a hit on the display mesh to panel-local coordinates
+and route it through the panel's GUI input methods.
+
+## Diagnostics and demo
+
+`renderSurfacePasses` counts refreshed camera and GUI surfaces this frame.
+`renderSurfaceBytes` estimates allocated surface color and depth payload. A held
+surface keeps its allocation. Render cost scales with the number and size of
+refreshed targets and their visible content.
+
+The shared camera and GUI fixture lives in `examples/render_surface_demo.hpp`.
 Build the Windows demo with `scripts/build-windows.ps1` or the
-`webengine_render_surface_windows` CMake target. Launch it with `--backend dawn` or
-`--backend d3d12`. Press L to start the feed, F to hold it, R to refresh it,
-S to replace its extent, or X to remove the producer. Open `?scene=render-surface`
-in the browser playground to see the live monitor. Browser smoke forces each
-renderer and checks both camera orientation and recovery. Native smoke compares actual framebuffer captures and
-checks diagnostics. Run `render_view`, `scripts/render-surface-smoke.cjs`, and
+`webengine_render_surface_windows` CMake target. Launch it with `--backend dawn`
+or `--backend d3d12`. Use L/F/R/S/X for camera live/hold/refresh/resize/remove
+and G/H/J/K for GUI live/hold/refresh/remove. In the browser playground, open
+`?scene=render-surface` for the camera feed or `?scene=gui-surface` for the speed
+and altitude boards. Run `gui`, `render_view`, `scripts/render-surface-smoke.cjs`, and
 `scripts/render-surface-windows-smoke.py <path-to-webengine_render_surface_windows.exe>`
 with fresh builds.
 
 ## Validation
 
-- Browser WebGPU and WebGL 2 passed nine pixel cases each in headless Edge with
-  the repository's Emscripten 6.0.11. The cases include feed orientation, hold,
-  refresh, surface and window resizing, removal, and graphics recovery.
-- Windows Dawn and direct D3D12 passed ten framebuffer and counter cases each,
-  including sampling on the first frame after refresh, removal of the producer
-  camera, and graphics recovery. Native `render_view` also passed extent,
-  validation, batching identity, and archive checks.
+- Browser WebGPU and WebGL 2 each passed 16 pixel cases in headless Edge with
+  Emscripten 6.0.11. Windows Dawn and direct D3D12 each passed 17 framebuffer
+  and counter cases. Coverage includes camera feeds, independent GUI panels,
+  text, clipping, depth occlusion, the window GUI, hold and refresh, fallback,
+  and graphics recovery.
+- Native `gui` and `render_view` passed shared producer validation, extent,
+  batching identity, and archive checks. Desktop fallback and recovery unit
+  suites passed separately.
 - WebGL 2 shader startup and restoration took longer than the smoke runner's
   usual timeout on this machine. The fixture allows a longer shader startup
   window. Physical mobile devices were outside this run.

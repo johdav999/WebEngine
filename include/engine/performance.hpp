@@ -24,6 +24,7 @@ struct FrameCounters {
     std::uint64_t fogLightCacheBuilds=0,fogLightCacheBytes=0,fogLightCacheSlots=0;
     std::uint64_t renderSurfacePasses=0,renderSurfaceBytes=0;
     std::uint64_t screenReflectionSnapshots=0;
+    std::uint64_t screenSpaceAmbientOcclusionPasses=0;
     std::uint64_t shadowTriangles=0,cameraLodParts=0,shadowLodParts=0,shadowCulledParts=0;
     std::uint64_t gpuClusterBins=0,gpuClusterCandidates=0,gpuClusterCandidateTriangles=0;
     std::uint64_t gpuClusterSampleTriangles=0,gpuClusterVisibleTriangles=0,gpuClusterSampleSerial=0;

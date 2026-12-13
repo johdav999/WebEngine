@@ -4,7 +4,7 @@
 #include <vector>
 
 namespace engine {
-enum class LightType { Directional, Point, Spot };
+enum class LightType { Directional, Point, Spot, Rectangle };
 class LightComponent : public Component {
 public:
     LightComponent(std::string name, LightType type);
@@ -18,6 +18,8 @@ public:
     std::uint32_t visibilityMask=1;
     std::int32_t priority=0; // Ranked lighting override, -100..100. Higher values win.
     ShadowSettings shadow; // Supported for Directional and Spot lights; opt in per light.
+    Vec2 areaSize{1,.25f}; // Full width and height in world units for Rectangle.
+    Vec3 areaRight{1,0,0}; // Local width axis, projected onto the emitter plane.
     void validate() const override;
     void validateSettings() const; // Allocation-free light data check, also used during collection.
 };

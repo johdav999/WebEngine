@@ -7,6 +7,14 @@
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_aa.wgsl"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_aa.frag.glsl"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_aa.inc")
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_space_ao.wgsl" SCREEN_SPACE_AO_WGSL)
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_space_ao.frag.glsl" SCREEN_SPACE_AO_GLSL)
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_space_ao.inc" SCREEN_SPACE_AO_EQUATIONS)
+  string(REPLACE "// SCREEN_SPACE_AO_EQUATIONS" "${SCREEN_SPACE_AO_EQUATIONS}" SCREEN_SPACE_AO_GLSL "${SCREEN_SPACE_AO_GLSL}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_space_ao.wgsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_space_ao.frag.glsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_space_ao.inc")
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/post.wgsl" POST_SHADER)
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/post.vert.glsl" POST_VERTEX_GLSL)
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/post.frag.glsl" POST_FRAGMENT_GLSL)

@@ -71,6 +71,7 @@ std::string PerformanceMonitor::json(double nowMs,const char* gpuState) const {
     out<<",\"assetUploadBytes\":"<<latest_.assetUploadBytes<<",\"assetUploadResources\":"<<latest_.assetUploadResources
        <<",\"deferredAssetUploads\":"<<latest_.deferredAssetUploads<<",\"deferredAssetDraws\":"<<latest_.deferredAssetDraws
        <<",\"screenReflectionSnapshots\":"<<latest_.screenReflectionSnapshots
+       <<",\"screenSpaceAmbientOcclusionPasses\":"<<latest_.screenSpaceAmbientOcclusionPasses
        <<",\"gpuClusterBins\":"<<latest_.gpuClusterBins<<",\"gpuClusterCandidates\":"<<latest_.gpuClusterCandidates
        <<",\"gpuClusterCandidateTriangles\":"<<latest_.gpuClusterCandidateTriangles
        <<",\"gpuClusterSampleTriangles\":"<<latest_.gpuClusterSampleTriangles

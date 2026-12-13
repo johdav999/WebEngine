@@ -21,7 +21,11 @@ void cineQuote(std::ostream& out,std::string_view value){out<<'"';for(unsigned c
 void cinePose(std::ostream& out,const Transform& t){out<<"{\"position\":["<<t.position.x<<','<<t.position.y<<','<<t.position.z<<"],\"rotation\":["<<t.rotation.x<<','<<t.rotation.y<<','<<t.rotation.z<<"],\"scale\":["<<t.scale.x<<','<<t.scale.y<<','<<t.scale.z<<"]}";}
 void cineClose(){
     if(!cinePreview)return;auto& source=displayedScene();std::vector<RenderView> restored;
-    if(source.runtimeIdentity()==cinePreviewScope)for(const auto& saved:cineReturnViews)if(auto* camera=dynamic_cast<CameraComponent*>(source.findComponent(saved.camera))){auto view=saved.view;view.camera=camera;restored.push_back(view);}
+    if(source.runtimeIdentity()==cinePreviewScope)for(const auto& saved:cineReturnViews){
+        auto view=saved.view;
+        if(saved.camera)view.camera=dynamic_cast<CameraComponent*>(source.findComponent(saved.camera));
+        if(view.camera||view.surfaceGui)restored.push_back(std::move(view));
+    }
     if(restored.empty())source.visit([&](const Node& n,const Mat4&){if(restored.empty())if(auto* camera=dynamic_cast<const CameraComponent*>(&n);camera&&camera->active())restored.push_back(RenderView{const_cast<CameraComponent*>(camera)});});
     renderer->setScene(source,restored); // Release every preview camera/scene borrow first.
     cinePreview.reset();cineCaptionUpdate();cineReturnViews.clear();if(source.runtimeIdentity()==cinePreviewScope)setPaused(cineWasPaused);
@@ -40,7 +44,11 @@ void cineOpen(){
     cineEnsure();if(cinePreview)return;
     if(browserEditorPlaying()||browserEditorFxActive()||browserEditorRegionActive()||replayBusy()||cutsceneGameActive())throw std::logic_error("Close other previews, driving replay or the cutscene game before opening the sequencer");
     auto& source=displayedScene();auto candidate=std::make_unique<CinematicPreview>(source,renderer->views(),cineDocument->asset(),std::make_unique<BrowserAudioBackend>(),displayedLibrary(),aiControllerCodecs());
-    std::vector<CineReturnView> saved;for(auto v:renderer->views()){auto* camera=v.camera;v.camera=nullptr;saved.push_back({v,camera->id()});}
+    std::vector<CineReturnView> saved;for(auto v:renderer->views()){
+        const auto camera=v.camera ? v.camera->id() : ComponentId{};
+        v.camera=nullptr;
+        saved.push_back({std::move(v),camera});
+    }
     renderer->setScene(candidate->scene(),candidate->views());cineReturnViews=std::move(saved);cinePreviewScope=source.runtimeIdentity();cineWasPaused=paused();cinePreview=std::move(candidate);setPaused(true);stopAudioPreview();stopDrivingAudio();
     EM_ASM({document.body.classList.add('cinematic-previewing');window.EngineInput?.instance?.cancelAll();});
 }

@@ -83,6 +83,8 @@ bounded quadtree refinement, parent-surface morphs and visual seam skirts. Enabl
 WASD/right-drag flight. Generated browser files live in `build/web-release/planet-site`.
 Stage 2 adds [stable source collision, radial gravity, landing, surface walking,
 jumping and takeoff](docs/planet-physics.md). Visual LOD never changes collision.
+Games can also supply [authored elevation, albedo and land cover](docs/planet-terrain.md#authored-tile-sources)
+to the same terrain and collision paths.
 Atmosphere, oceans and persistence remain future stages. See
 [stage 2 validation](docs/planet-stage2-validation.md) and the
 [stage 1 record](docs/planet-validation.md).
@@ -746,7 +748,7 @@ capture using `Material::planarReflectionStrength` (default zero). Place the
 flat receiver at local Y=0 and orient its component toward the scene.
 [Planar reflection materials](docs/water.md#planar-reflections)
 
-Window rendering also supports FXAA, TAA and temporal upscaling with rigid and skinned object motion, automatic HDR exposure, and camera-local lens effects and custom pixel programs. Opaque PBR surfaces accept packed normal-height textures for parallax occlusion mapping. The offline Blender baker exports diffuse lightmaps to ordinary GLB materials. See [anti-aliasing](docs/rendering-quality.md#screen-anti-aliasing-and-temporal-upscaling), [camera lenses](docs/camera-lens.md), [exposure](docs/lighting-post-processing.md#automatic-exposure), [material relief](docs/material-relief.md) and [baked GI](docs/baked-lightmaps.md).
+Window rendering also supports FXAA, TAA and temporal upscaling with rigid and skinned object motion, automatic HDR exposure, and camera-local lens effects and custom pixel programs. Opaque PBR surfaces accept packed normal-height textures for parallax occlusion mapping. The offline Blender baker exports diffuse lightmaps to ordinary GLB materials. For opt-in contact occlusion, rectangular area emitters and the direct D3D12 64-light tier, see [lighting detail](docs/lighting-detail.md). See also [anti-aliasing](docs/rendering-quality.md#screen-anti-aliasing-and-temporal-upscaling), [camera lenses](docs/camera-lens.md), [exposure](docs/lighting-post-processing.md#automatic-exposure), [material relief](docs/material-relief.md) and [baked GI](docs/baked-lightmaps.md).
 The demo includes colored landmarks and planar-off/still
 mirror comparisons. `underwaterStrength` (default zero) enables depth-based fog
 and color absorption inside the water footprint on both backends. Configure

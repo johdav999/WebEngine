@@ -12,15 +12,17 @@ void validTile(PlanetTile t){
 }
 PlanetTile parent(PlanetTile t){return {t.face,t.level-1,t.x/2,t.y/2};}
 std::array<PlanetTile,4> children(PlanetTile t){return {{{t.face,t.level+1,t.x*2,t.y*2},{t.face,t.level+1,t.x*2+1,t.y*2},{t.face,t.level+1,t.x*2,t.y*2+1},{t.face,t.level+1,t.x*2+1,t.y*2+1}}};}
-PlanetPosition parentSurface(const PlanetTerrain& terrain,PlanetTile tile,double u,double v){
-    if(!tile.level)return terrain.surface(PlanetTerrain::direction(tile,u,v));
-    const auto p=parent(tile);const auto n=terrain.settings().cells;
-    const double gx=((tile.x%2+u)*.5)*n,gy=((tile.y%2+v)*.5)*n;
+PlanetPosition gridSurface(const std::vector<PlanetPosition>& grid,unsigned n,double gx,double gy){
     const auto ix=std::min(std::uint32_t(gx),n-1),iy=std::min(std::uint32_t(gy),n-1);
     const double s=gx-ix,t=gy-iy;
-    auto sample=[&](unsigned x,unsigned y){return terrain.surface(PlanetTerrain::direction(p,double(x)/n,double(y)/n));};
+    auto sample=[&](unsigned x,unsigned y){return grid[y*(n+1)+x];};
     const auto b=sample(ix+1,iy),c=sample(ix,iy+1);
     return s+t<=1?sample(ix,iy)*(1-s-t)+b*s+c*t:b*(1-t)+c*(1-s)+sample(ix+1,iy+1)*(s+t-1);
+}
+bool validSurfaceTexture(const std::shared_ptr<const Texture>& texture){
+    return texture&&texture->width>0&&texture->height>0&&texture->width<=4096&&texture->height<=4096&&
+        texture->pixels.size()==std::size_t(texture->width)*texture->height*4&&
+        texture->wrapU==TextureWrap::Clamp&&texture->wrapV==TextureWrap::Clamp;
 }
 }
 bool PlanetPosition::finite() const {return std::isfinite(x)&&std::isfinite(y)&&std::isfinite(z);}
@@ -51,8 +53,13 @@ PlanetPosition PlanetTerrain::direction(PlanetTile t,double u,double v){
     case 2:return PlanetPosition{a,1,-b}.unit();case 3:return PlanetPosition{a,-1,b}.unit();
     case 4:return PlanetPosition{a,b,1}.unit();default:return PlanetPosition{-a,b,-1}.unit();}
 }
-double PlanetTerrain::height(PlanetPosition direction) const {
-    const auto d=direction.unit();
+double PlanetTerrain::sourceHeight(PlanetPosition d,bool* sampledProcedural) const {
+    if(provider_){
+        const auto supplied=provider_->height(d);
+        if(supplied&&std::isfinite(*supplied)&&std::abs(*supplied)<=settings_.radius*.05)return *supplied;
+    }
+    if(settings_.heightScale==0)return 0;
+    if(sampledProcedural)*sampledProcedural=true;
     // One continuous 3D source, independent of face, residency, origin and LOD.
     auto wave=[&](double f){return std::sin(d.x*f+std::sin(d.z*f*.73))*std::cos(d.y*f*.83-d.z*f*.31);};
     const double continent=.5+.5*wave(5);
@@ -61,37 +68,78 @@ double PlanetTerrain::height(PlanetPosition direction) const {
     for(unsigned i=0;i<9;++i)h+=.055*std::pow(.43,double(i))*wave(55*std::pow(3.,double(i)));
     return settings_.heightScale*std::max(.005,h);
 }
-PlanetPosition PlanetTerrain::surface(PlanetPosition d) const {const auto n=d.unit();return n*(settings_.radius+height(n));}
+double PlanetTerrain::height(PlanetPosition d) const {return sourceHeight(d.unit());}
+PlanetPosition PlanetTerrain::surface(PlanetPosition d) const {const auto n=d.unit();return n*(settings_.radius+sourceHeight(n));}
 std::shared_ptr<const PlanetPatch> PlanetTerrain::prepare(PlanetTile tile) const {
     validTile(tile);if(tile.level>settings_.maxLevel)throw std::invalid_argument("Planet tile exceeds configured level");
     auto patch=std::make_shared<PlanetPatch>();patch->tile=tile;patch->anchor=surface(direction(tile,.5,.5));
+    if(provider_){
+        patch->surface=provider_->surface(tile);
+        if(!validSurfaceTexture(patch->surface.albedo))patch->surface.albedo.reset();
+        if(!validSurfaceTexture(patch->surface.landCover))patch->surface.landCover.reset();
+    }
     const auto n=settings_.cells,stride=n+1;
     const double width=2*settings_.radius/(1u<<tile.level),step=width/n;
-    patch->error=2*step*step/settings_.radius;
-    for(unsigned i=0;i<9;++i){const double frequency=55*std::pow(3.,double(i)),a=settings_.heightScale*.055*std::pow(.43,double(i));
-        patch->error+=a*std::min(1.,std::pow(step*frequency/settings_.radius,2));}
-    patch->error+=settings_.heightScale*.5*std::min(1.,std::pow(step*1200/settings_.radius,2));
-    const double skirt=std::min(settings_.radius*.3,std::max(2.,patch->error*5));
     auto mesh=std::make_shared<Mesh>();MorphTarget morph;morph.name="parent";
-    auto texture=std::make_shared<Texture>();texture->name="Planet surface";texture->width=stride;texture->height=stride;
-    texture->wrapU=texture->wrapV=TextureWrap::Clamp;
+    std::shared_ptr<Texture> fallback;
+    if(!patch->surface.albedo){
+        fallback=std::make_shared<Texture>();
+        fallback->name="Planet surface";fallback->width=fallback->height=stride;
+        fallback->wrapU=fallback->wrapV=TextureWrap::Clamp;
+        fallback->pixels.reserve(std::size_t(stride)*stride*4);
+    }
+    std::vector<PlanetPosition> parentGrid,grid;
+    if(tile.level){
+        parentGrid.reserve(std::size_t(stride)*stride);
+        const auto p=parent(tile);
+        for(unsigned y=0;y<=n;++y)for(unsigned x=0;x<=n;++x)
+            parentGrid.push_back(surface(direction(p,double(x)/n,double(y)/n)));
+    }
+    if(provider_)grid.reserve(std::size_t(stride)*stride);
+    bool sampledProcedural=false;
     for(unsigned y=0;y<=n;++y)for(unsigned x=0;x<=n;++x){
-        const double u=double(x)/n,v=double(y)/n;const auto d=direction(tile,u,v),p=surface(d);
+        const double u=double(x)/n,v=double(y)/n;const auto d=direction(tile,u,v);
+        const double elevation=sourceHeight(d,&sampledProcedural);
+        const auto p=d*(settings_.radius+elevation);
+        if(provider_)grid.push_back(p);
         const auto tangent=vector(std::abs(d.y)<.9?PlanetPosition{0,1,0}:PlanetPosition{1,0,0},d).unit();
         const auto bitangent=vector(d,tangent);const double eps=.5/settings_.radius;
         const auto dx=surface(d+tangent*eps)-surface(d-tangent*eps),dy=surface(d+bitangent*eps)-surface(d-bitangent*eps);
         const auto normal=vector(dx,dy).unit();
         mesh->vertices.push_back({p.relativeTo(patch->anchor),normal.relativeTo({}),{float(u),float(v)}});
-        const auto parentPoint=parentSurface(*this,tile,u,v);
+        const auto parentPoint=tile.level?gridSurface(parentGrid,n,(tile.x%2+u)*.5*n,(tile.y%2+v)*.5*n):p;
         morph.positions.push_back((parentPoint-p).relativeTo({}));
         patch->boundRadius=std::max(patch->boundRadius,(p-patch->anchor).length());
         patch->boundRadius=std::max(patch->boundRadius,(parentPoint-patch->anchor).length());
-        const double h=height(d)/std::max(1.,settings_.heightScale),snow=std::clamp((h-.62)*8+std::max(0.,std::abs(d.y)-.8)*3,0.,1.);
-        const double rock=std::clamp((1-scalar(normal,d))*5+(h-.45)*3,0.,1.);
-        const double detail=.85+.15*std::sin(d.x*170000+d.z*110000)*std::sin(d.y*130000);
-        const double base[3]{.16+.28*rock,.28+.08*rock,.10+.17*rock};
-        for(double c:base)texture->pixels.push_back(std::uint8_t(std::clamp((c*(1-snow)+.86*snow)*detail*255,0.,255.)));
-        texture->pixels.push_back(255);
+        if(fallback){
+            const double h=elevation/std::max(1.,settings_.heightScale),snow=std::clamp((h-.62)*8+std::max(0.,std::abs(d.y)-.8)*3,0.,1.);
+            const double rock=std::clamp((1-scalar(normal,d))*5+(h-.45)*3,0.,1.);
+            const double detail=.85+.15*std::sin(d.x*170000+d.z*110000)*std::sin(d.y*130000);
+            const double base[3]{.16+.28*rock,.28+.08*rock,.10+.17*rock};
+            for(double c:base)fallback->pixels.push_back(std::uint8_t(std::clamp((c*(1-snow)+.86*snow)*detail*255,0.,255.)));
+            fallback->pixels.push_back(255);
+        }
+    }
+    double measuredError=0;
+    if(provider_){
+        // Check the next level's new vertices against the actual triangles.
+        for(unsigned y=0;y<=2*n;++y)for(unsigned x=0;x<=2*n;++x)if((x|y)&1u){
+            const auto d=direction(tile,double(x)/(2*n),double(y)/(2*n));
+            const auto p=d*(settings_.radius+sourceHeight(d,&sampledProcedural));
+            measuredError=std::max(measuredError,(p-gridSurface(grid,n,x*.5,y*.5)).length());
+        }
+    }
+    double geometricError=2*step*step/settings_.radius;
+    if(sampledProcedural){
+        for(unsigned i=0;i<9;++i){const double frequency=55*std::pow(3.,double(i)),a=settings_.heightScale*.055*std::pow(.43,double(i));
+            geometricError+=a*std::min(1.,std::pow(step*frequency/settings_.radius,2));}
+        geometricError+=settings_.heightScale*.5*std::min(1.,std::pow(step*1200/settings_.radius,2));
+    }
+    patch->error=std::max(measuredError,geometricError);
+    const double skirt=std::min(settings_.radius*.3,std::max(2.,patch->error*5));
+    if(provider_){
+        const double hint=provider_->geometricError(tile);
+        if(std::isfinite(hint))patch->error=std::max(patch->error,std::min(hint,settings_.radius));
     }
     for(unsigned y=0;y<n;++y)for(unsigned x=0;x<n;++x){const auto a=y*stride+x,b=a+1,c=a+stride,d=c+1;mesh->indices.insert(mesh->indices.end(),{a,b,c,b,d,c});}
     auto edge=[&](std::vector<unsigned> indices){
@@ -105,15 +153,29 @@ std::shared_ptr<const PlanetPatch> PlanetTerrain::prepare(PlanetTile tile) const
     border.clear();for(unsigned y=0;y<=n;++y)border.push_back(y*stride+n);edge(border);
     border.clear();for(unsigned x=n+1;x-->0;)border.push_back(n*stride+x);edge(border);
     border.clear();for(unsigned y=n+1;y-->0;)border.push_back(y*stride);edge(border);
-    auto material=std::make_shared<Material>();material->name="Procedural planet rock and grass";material->baseColorTexture=texture;material->roughness=.95f;
+    auto material=std::make_shared<Material>();material->roughness=.95f;
+    if(patch->surface.albedo){
+        material->name="Planet tile albedo";
+        material->baseColorTexture=patch->surface.albedo;
+    }else{
+        material->name="Procedural planet rock and grass";
+        material->baseColorTexture=std::move(fallback);
+    }
     mesh->materials.push_back(material);mesh->morphTargets.push_back(std::move(morph));mesh->generateTangents();mesh->validateMorphTargets();
     patch->boundRadius+=skirt+settings_.radius*1e-7;patch->mesh=std::move(mesh);return patch;
 }
-PlanetTerrain::PlanetTerrain(PlanetSettings settings):settings_(settings){
-    settings_.validate();for(unsigned face=0;face<6;++face){PlanetTile t{face,0,0,0};resident_.emplace(t,Entry{prepare(t),settings_.morphSeconds});leaves_.push_back(t);}stats_.generated=6;
+PlanetTerrain::PlanetTerrain(PlanetSettings settings,std::shared_ptr<const PlanetTileProvider> provider):
+    settings_(settings),provider_(std::move(provider)),occlusionRadius_(settings.radius){
+    settings_.validate();
+    if(provider_){
+        const auto minimum=provider_->minimumHeight();
+        const double lowerLimit=-settings_.radius*.05;
+        occlusionRadius_+=minimum&&std::isfinite(*minimum)?std::clamp(*minimum,lowerLimit,0.):lowerLimit;
+    }
+    for(unsigned face=0;face<6;++face){PlanetTile t{face,0,0,0};resident_.emplace(t,Entry{prepare(t),settings_.morphSeconds});leaves_.push_back(t);}stats_.generated=6;
 }
 bool PlanetTerrain::visible(const PlanetPatch& patch,const PlanetView& view) const {
-    const double distance=view.position.length(),r=settings_.radius;
+    const double distance=view.position.length(),r=occlusionRadius_;
     if(distance<=r)return true;
     // Cull only a complete patch bounding sphere inside the occlusion cone and
     // beyond its tangent distance. Raised mountains can remain visible beyond

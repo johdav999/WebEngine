@@ -1,4 +1,5 @@
 #include "engine/gui.hpp"
+#include "engine/render_view.hpp"
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -14,6 +15,32 @@ std::shared_ptr<GuiFont> font() {
     std::vector<char> bytes{std::istreambuf_iterator<char>(file),{}};
     require(!bytes.empty(),"Bundled trusted font must be readable");
     return GuiFont::loadTrustedTrueType({reinterpret_cast<const std::byte*>(bytes.data()),bytes.size()},22);
+}
+void surfaceProducers() {
+    CameraComponent camera;
+    const auto gui=std::make_shared<GuiSystem>();
+    const auto target=std::make_shared<RenderSurface>(320,160);
+    const RenderView window{&camera};
+    const RenderView panel{.target=target,.surfaceGui=gui};
+    const std::array views{window,panel};
+    RenderViews plan;
+    plan.set(views);
+    std::vector<ResolvedRenderView> resolved;
+    plan.resolve(640,480,resolved);
+    require(resolved.size()==1&&resolved.front().index==0,"A GUI producer is not a window view");
+    plan.resolveSurfaces(resolved);
+    require(resolved.empty()&&plan.hasSurface(target.get()),"GUI producers register without camera resolution");
+    rejects([&]{ const std::array invalid{RenderView{.surfaceGui=gui}};plan.set(invalid); });
+    rejects([&]{ const std::array invalid{RenderView{.camera=&camera,.target=target,.surfaceGui=gui}};plan.set(invalid); });
+    rejects([&]{ const std::array invalid{RenderView{.camera=&camera,.target=target},panel};plan.set(invalid); });
+    auto other=panel;
+    other.target=std::make_shared<RenderSurface>(2048,2048);
+    rejects([&]{ const std::array invalid{other,panel};plan.set(invalid); });
+    require(plan.views().size()==2&&plan.views()[1].surfaceGui==gui,"Invalid updates keep the previous GUI producer");
+    other=panel;
+    other.refreshSurface=false;
+    plan.set({&other,1});
+    require(plan.hasSurface(target.get())&&!plan.views().front().refreshSurface,"Holding a GUI surface keeps it registered");
 }
 void layoutAndInput() {
     GuiSystem gui;gui.setFont(font());
@@ -351,6 +378,6 @@ void sizingAlignmentAndGrid() {
 }
 }
 int main() {
-    try { layoutAndInput();anchorsClipsAndOrdering();textAndRendering();extensions();customWidgets();checkboxAndSlider();themesAndStates();sizingAlignmentAndGrid();std::cout<<checks<<" GUI checks passed\n";return 0; }
+    try { surfaceProducers();layoutAndInput();anchorsClipsAndOrdering();textAndRendering();extensions();customWidgets();checkboxAndSlider();themesAndStates();sizingAlignmentAndGrid();std::cout<<checks<<" GUI checks passed\n";return 0; }
     catch(const std::exception& error) { std::cerr<<"GUI test failed: "<<error.what()<<'\n';return 1; }
 }

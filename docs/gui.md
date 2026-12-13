@@ -153,6 +153,11 @@ texture references, index ranges and logical clip rectangles. Its references
 remain valid until the next draw call. The atlas snapshots keep their own pixels
 and are safe to retain for a submitted frame.
 
+For a GUI drawn on a scene mesh, create a separate widget tree and register it
+as a [render surface producer](render-surfaces.md#gui-on-a-mesh). The target
+extent supplies the GUI layout size. Applications can deliver panel-local
+pointer events directly through `GuiSystem::pointer`.
+
 ## Fonts and text editing
 
 The browser adapter loads the bundled Noto Sans Regular by default. To use a

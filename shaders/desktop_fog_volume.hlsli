@@ -1,5 +1,5 @@
 bool fogVolumeLightEligible(int index) {
-    return lights[index].colorIntensity.w>0.0 && (lights[index].positionType.w<0.5 || lights[index].positionType.w>1.5);
+    return lights[index].colorIntensity.w>0.0 && (lights[index].positionType.w<0.5 || (lights[index].positionType.w>1.5 && lights[index].positionType.w<2.5));
 }
 int4 fogVolumeLightIndices() {
     // Prefer mapped lights, counting a light with multiple cascades only once.

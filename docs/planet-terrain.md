@@ -1,11 +1,10 @@
 # Planetary terrain: stages 1 and 2
 
 Optional `engine_planet` / `WebEngine::Planet` supplies portable CPU preparation
-and view-dependent refinement of a procedural cube-sphere. The same C++ flight
+and view-dependent refinement of a cube-sphere with procedural or authored surfaces. The same C++ flight
 example runs on browser WebGPU/WebGL2 and the native Windows desktop host.
 Stage 1 renders one continuous planet from space to the surface. Stage 2 adds
 [stable collision, radial gravity, landing and surface movement](planet-physics.md).
-Planetary atmosphere, oceans, authored terrain and persistence remain future work.
 
 ## Build and run
 
@@ -88,10 +87,41 @@ API. Other objects must use the same origin deliberately.
 
 `PlanetTile` identifies `(face, level, x, y)`. `direction(tile,u,v)` maps a face
 sample in `[0,1]` to a unit direction. Six matching cube grids avoid pole
-singularities. Height uses one deterministic smooth 3D source independent of face,
-detail selection, residency and origin; surface normals sample that same source.
-Textures are prepared per patch from elevation/slope and share edge samples.
-There is no user-supplied height provider or procedural seed in this stage.
+singularities. Height uses a deterministic global source independent of face,
+detail selection, residency and origin. Mesh vertices, parent morphs, normals,
+and source collision sample that same source.
+
+## Authored tile sources
+
+Implement `engine::PlanetTileProvider` and pass a `shared_ptr<const PlanetTileProvider>`
+as the second argument to `PlanetTerrain`. Use `height(unitDirection)` to supply
+signed metre elevation relative to `PlanetSettings::radius`. Return `std::nullopt`
+outside authored coverage to use procedural elevation. Nonfinite elevation or
+elevation outside ±5% of the radius also uses the procedural source. Blend the
+edge of partial authored coverage to the intended fallback to avoid cliffs.
+`minimumHeight()` may give a conservative lower bound in metres for horizon
+culling. Omit it if unknown. The engine allows the full signed elevation range
+when selecting the occlusion sphere in its absence.
+
+`surface(PlanetTile)` may return immutable `albedo` and `landCover` textures at
+any level of the cube quadtree. Both use `PlanetTerrain::direction(tile,u,v)`,
+with rows in increasing `v`. Use clamped 1..4096-pixel RGBA8 textures and matching
+border samples across faces and levels. The mesh material uses valid albedo
+directly. A missing or malformed albedo regenerates the procedural color for
+that patch. `PlanetPatch::surface.landCover` preserves valid game-defined data
+channels without assigning them a shading, collision, or biome policy. Supply
+coarse as well as fine imagery where a consistent material is needed during LOD
+changes. `geometricError(tile)` optionally specifies a minimum refinement error
+in metres when unrecovered relief or imagery requires finer children. The hint
+influences refinement priority independently of skirt depth.
+
+The engine retains the provider and calls it synchronously. Publish stable data
+before creating the terrain. Use preloaded rasters, immutable local tiles, or
+other caller-owned sources with bounded query costs. Choose datasets, projections,
+attribution, prefetch/network policy, ocean and vegetation presentation, and
+landing sites in the consumer.
+
+## Settings and view validation
 
 Defaults are radius 6,371,000 m, height scale 12,000 m, 16 cells per patch,
 maximum level 20, at most 240 leaves, a 3-pixel error target and a 0.35-second
@@ -106,7 +136,8 @@ Invalid view/delta data is rejected before changing accepted state.
 ## Refinement, seams and bounds
 
 Six roots cover the planet permanently. Refinement estimates projected geometric
-error from curvature and procedural frequency bands; it prioritizes the largest
+error from curvature, procedural frequency bands or next-level authored height
+samples. It prioritizes the largest
 visible error. This is an estimate with a hard residency budget, not a guaranteed
 pixel error bound. Existing mesh frustum culling handles the actual camera cone.
 A conservative planet-sphere horizon test avoids refining hidden regions.
@@ -135,8 +166,8 @@ memory and consumer references are outside the tree count.
 ## Ownership and rendering boundary
 
 `PlanetTerrain` owns its CPU tree and immutable resources. The caller owns clocks,
-views, scene actors and residency projection. No callbacks, scene references,
-workers, renderer types or browser APIs cross the public interface. The example
+views, scene actors and residency projection. Its optional provider is data-only
+and uses the same contract on Windows and browser. The example
 uses a bounded pool of ordinary scene-owned actors and mesh components, borrows
 them while its Application-owned scene lives, and releases renderer bindings before
 shutdown. Input travels through existing `InputBindings` and Application snapshots.

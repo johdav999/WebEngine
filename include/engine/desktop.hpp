@@ -49,12 +49,14 @@ struct DesktopSettings {
 // deliberately cap the actual render extent below the physical window size.
 struct DesktopSize { float width=0,height=0,pixelRatio=1; };
 // Scene-scoped camera handles survive only while that camera remains alive.
+// For GUI surface producers, leave the camera handle empty.
 struct DesktopView {
-    ComponentId camera;
+    ComponentId camera{};
     std::optional<std::array<float,4>> clearColor=std::array<float,4>{.018f,.026f,.042f,1};
     bool skyEnabled=true,fogEnabled=true;
     RenderSurfaceHandle target{};
     bool refreshSurface=true;
+    std::shared_ptr<GuiSystem> surfaceGui{};
 };
 struct DesktopDiagnostics {
     bool ready=false;

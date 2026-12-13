@@ -3,9 +3,77 @@
 #include "hdr_shader.hpp"
 #include "underwater_render.hpp"
 #include "camera_lens_render.hpp"
+#include "screen_space_ao.hpp"
 #include <cstring>
+#include <string_view>
 
 namespace engine {
+void WebGpuRenderer::drawScreenSpaceAo(wgpu::CommandEncoder& encoder,wgpu::TextureView target,
+                                        const ResolvedRenderView& resolved,const Mat4& projection) {
+    if(!screenSpaceAoPipeline_||screenSpaceAoSamples_!=sampleCount_||screenSpaceAoHdr_!=hdr_) {
+        std::string source=screen_space_ao_shader;
+        if(sampleCount_==4) {
+            constexpr std::string_view original="texture_depth_2d";
+            source.replace(source.find(original),original.size(),"texture_depth_multisampled_2d");
+            constexpr std::string_view samples="const samples=1";
+            source.replace(source.find(samples),samples.size(),"const samples=4");
+        }
+        wgpu::ShaderSourceWGSL wgsl{};wgsl.code=source.c_str();
+        wgpu::ShaderModuleDescriptor shader{};shader.nextInChain=&wgsl;
+        auto module=device_.CreateShaderModule(&shader);
+        wgpu::BlendState blend{};
+        blend.color.operation=blend.alpha.operation=wgpu::BlendOperation::Add;
+        blend.color.srcFactor=wgpu::BlendFactor::Zero;
+        blend.color.dstFactor=wgpu::BlendFactor::Src;
+        blend.alpha.srcFactor=wgpu::BlendFactor::Zero;
+        blend.alpha.dstFactor=wgpu::BlendFactor::One;
+        wgpu::ColorTargetState color{};color.format=colorFormat();color.blend=&blend;
+        wgpu::FragmentState fragment{};fragment.module=module;fragment.entryPoint="fragmentMain";
+        fragment.targetCount=1;fragment.targets=&color;
+        wgpu::RenderPipelineDescriptor pipeline{};
+        pipeline.label="Opaque screen-space ambient occlusion";
+        pipeline.vertex.module=module;pipeline.vertex.entryPoint="vertexMain";
+        pipeline.fragment=&fragment;pipeline.multisample.count=sampleCount_;
+        screenSpaceAoPipeline_=device_.CreateRenderPipeline(&pipeline);
+        screenSpaceAoSamples_=sampleCount_;screenSpaceAoHdr_=hdr_;
+        ++screenSpaceAoRevision_;
+    }
+
+    auto& buffer=activeView_->screenSpaceAoBuffer;
+    if(!buffer) {
+        wgpu::BufferDescriptor descriptor{};descriptor.label="Ambient occlusion view parameters";
+        descriptor.size=sizeof(ScreenSpaceAoUniform);
+        descriptor.usage=wgpu::BufferUsage::Uniform|wgpu::BufferUsage::CopyDst;
+        buffer=device_.CreateBuffer(&descriptor);
+    }
+    const auto parameters=prepareScreenSpaceAo(quality_.screenSpaceAmbientOcclusion,projection,
+                                                activeCamera_->projectionMode(),resolved);
+    device_.GetQueue().WriteBuffer(buffer,0,&parameters,sizeof(parameters));
+    ++counters_.uploadCalls;counters_.uploadBytes+=sizeof(parameters);
+    ++counters_.frameUploadCalls;counters_.frameUploadBytes+=sizeof(parameters);
+
+    auto& view=*activeView_;
+    if(!view.screenSpaceAoBinding||view.screenSpaceAoBindingRevision_!=screenSpaceAoRevision_) {
+        std::array<wgpu::BindGroupEntry,2> bindings{};
+        bindings[0].binding=0;bindings[0].textureView=depthView_;
+        bindings[1].binding=1;bindings[1].buffer=buffer;bindings[1].size=sizeof(parameters);
+        wgpu::BindGroupDescriptor resources{};resources.layout=screenSpaceAoPipeline_.GetBindGroupLayout(0);
+        resources.entryCount=bindings.size();resources.entries=bindings.data();
+        view.screenSpaceAoBinding=device_.CreateBindGroup(&resources);
+        view.screenSpaceAoBindingRevision_=screenSpaceAoRevision_;
+    }
+
+    wgpu::RenderPassColorAttachment color{};
+    color.view=target;color.loadOp=wgpu::LoadOp::Load;color.storeOp=wgpu::StoreOp::Store;
+    wgpu::RenderPassDescriptor render{};render.label="Opaque screen-space ambient occlusion";
+    render.colorAttachmentCount=1;render.colorAttachments=&color;
+    auto pass=encoder.BeginRenderPass(&render);
+    pass.SetPipeline(screenSpaceAoPipeline_);pass.SetBindGroup(0,view.screenSpaceAoBinding);
+    pass.SetScissorRect(resolved.x,resolved.y,resolved.width,resolved.height);pass.Draw(3);pass.End();
+    ++counters_.screenSpaceAmbientOcclusionPasses;
+    ++counters_.passes;++counters_.drawCalls;++counters_.triangles;
+}
+
 void WebGpuRenderer::createWaterPipelines() {
     wgpu::SamplerDescriptor sampler{};sampler.minFilter=sampler.magFilter=wgpu::FilterMode::Linear;
     waterSampler_=device_.CreateSampler(&sampler);

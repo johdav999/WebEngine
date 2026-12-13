@@ -375,9 +375,17 @@ void Scene::collect(SceneFrame& frame,std::uint32_t visibilityMask,const Frustum
             const auto lightDirection=normalized(transformDirection(world,light->direction)),lightPosition=transformPoint(world,{});
             for(float value:{lightDirection.x,lightDirection.y,lightDirection.z,lightPosition.x,lightPosition.y,lightPosition.z})if(!std::isfinite(value))throw std::invalid_argument("Invalid world light pose");
             if(light->type!=LightType::Point&&dot(lightDirection,lightDirection)<.5f)throw std::invalid_argument("Singular world light direction");
+            Vec3 areaRight=light->areaRight;
+            if(light->type==LightType::Rectangle) {
+                const Vec3 width=normalized(transformDirection(world,light->areaRight));
+                const Vec3 inPlane=width-lightDirection*dot(width,lightDirection);
+                if(dot(inPlane,inPlane)<1e-10f||!std::isfinite(dot(inPlane,inPlane)))
+                    throw std::invalid_argument("Singular world rectangle width axis");
+                areaRight=normalized(inPlane);
+            }
             const auto capacity=frame.lights.capacity();
             frame.lights.push_back({light->type,lightPosition,lightDirection,light->color,light->intensity,light->range,
-                light->shadow,transformPoint(world,light->shadow.center),light->innerAngle,light->outerAngle,light->priority,light->id()});
+                light->shadow,transformPoint(world,light->shadow.center),light->innerAngle,light->outerAngle,light->priority,light->id(),light->areaSize,areaRight});
             frame.storageGrowths+=capacity!=frame.lights.capacity();
         }
     },Mat4::identity(),&frame.transformRebuilds);

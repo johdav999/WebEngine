@@ -1,4 +1,5 @@
 #include "lighting_gallery.hpp"
+#include "lighting_detail.hpp"
 #include "material_delivery_gallery.hpp"
 #include "ranked_lighting.hpp"
 #include "fog_doorway.hpp"
@@ -8,6 +9,7 @@
 #include "fog_profile.hpp"
 #include "stone_arch.hpp"
 #include "temporal_motion_fixture.hpp"
+#include "temporal_pan.hpp"
 #include "engine/desktop.hpp"
 #include "engine/asset_desktop.hpp"
 #include "engine/glb_importer.hpp"
@@ -20,7 +22,7 @@
 using namespace engine;
 
 static int runGallery(DesktopHost& host,const ApplicationFrameCallbacks& callbacks,const std::filesystem::path& capture,
-                      double warmupSeconds=0,DesktopDiagnostics* captureDiagnostics=nullptr) {
+                      double warmupSeconds=0,DesktopDiagnostics* captureDiagnostics=nullptr,unsigned warmupFrames=8) {
     if(capture.empty())return host.run(callbacks);
     const auto deadline=host.nowSeconds()+60;
     std::optional<double> firstPresented;
@@ -35,7 +37,7 @@ static int runGallery(DesktopHost& host,const ApplicationFrameCallbacks& callbac
         if(!diagnostics.error.empty())throw std::runtime_error(diagnostics.error);
         if(now>deadline)throw std::runtime_error("Gallery capture timed out after "+std::to_string(diagnostics.presentedFrames)+" presented frames: "+diagnostics.renderState);
         if(diagnostics.ready&&diagnostics.presentedFrames&&!firstPresented)firstPresented=now;
-        if(diagnostics.presentedFrames>8&&firstPresented&&now-*firstPresented>=warmupSeconds&&!queued){host.captureFrame(capture);queued=true;}
+        if(diagnostics.presentedFrames>warmupFrames&&firstPresented&&now-*firstPresented>=warmupSeconds&&!queued){host.captureFrame(capture);queued=true;}
         if(queued&&!host.capturePending()){
             if(!host.captureError().empty())throw std::runtime_error(host.captureError());
             if(captureDiagnostics)*captureDiagnostics=diagnostics;
@@ -43,6 +45,20 @@ static int runGallery(DesktopHost& host,const ApplicationFrameCallbacks& callbac
         }
     }
     return 0;
+}
+
+static int runLightingDetail(DesktopHost& host,const std::filesystem::path& capture,
+                             lighting_detail_example::SceneMode mode,bool orthographic) {
+    auto scene=std::make_unique<Scene>("Lighting detail");
+    auto& camera=scene->addChild<CameraComponent>("Comparison camera");
+    lighting_detail_example::build(*scene,camera,mode,orthographic);
+    const auto id=host.application().loadScene(std::move(scene));
+    const DesktopView view{camera.id(),std::array<float,4>{.02f,.02f,.02f,1},false,false};
+    host.setViews(id,{&view,1});host.application().start(id);host.setPaused(true);
+    DesktopDiagnostics diagnostics;
+    const int result=runGallery(host,{},capture,0,&diagnostics,2);
+    if(!capture.empty())std::cout<<"{\"state\":"<<diagnostics.renderState<<",\"performance\":"<<diagnostics.performance<<"}\n";
+    return result;
 }
 
 static int runTemporalMotion(DesktopHost& host,const std::filesystem::path& capture,bool replace) {
@@ -711,9 +727,27 @@ int main(int argc,char** argv){try{
     bool fogMilestones=false,rankedLighting=false,archGpu=false,archOccluder=false,archHierarchy=false,archShadows=true;
     int materialDelivery=-1;double materialTime=0;bool materialMaps=false;
     std::optional<bool> temporalMotion;
+    std::filesystem::path temporalPan;
+    bool temporalReference=false;
+    bool diagonalPan=false;
+    std::optional<lighting_detail_example::SceneMode> lightingDetail;
+    bool lightingDetailOrthographic=false;
     for(int i=1;i<argc;++i){const std::string key=argv[i];
         if(key=="--backend"&&i+1<argc){const std::string value=argv[++i];if(value=="d3d12")settings.backend=DesktopBackend::Direct3D12;else if(value=="dawn")settings.backend=DesktopBackend::Dawn;else throw std::invalid_argument("Backend must be dawn or d3d12");}
         else if(key=="--capture"&&i+1<argc){capture=argv[++i];hidden=true;}
+        else if(key=="--lighting-detail"&&i+1<argc){
+            using Mode=lighting_detail_example::SceneMode;
+            const std::string value=argv[++i];
+            if(value=="contact")lightingDetail=Mode::Contact;
+            else if(value=="rectangle")lightingDetail=Mode::Rectangle;
+            else if(value=="point")lightingDetail=Mode::Point;
+            else if(value=="backface")lightingDetail=Mode::Backface;
+            else if(value=="many-lights")lightingDetail=Mode::ManyLights;
+            else throw std::invalid_argument("Unknown lighting detail scene");
+        }
+        else if(key=="--ambient-occlusion")settings.quality.screenSpaceAmbientOcclusion.enabled=true;
+        else if(key=="--clustered-lighting")settings.quality.d3d12ClusteredLighting=true;
+        else if(key=="--lighting-detail-ortho")lightingDetailOrthographic=true;
         else if (key == "--lighting-zone" && i + 1 < argc) {
             using lighting_zone_example::Stop;
             const std::string value = argv[++i];
@@ -731,6 +765,9 @@ int main(int argc,char** argv){try{
         else if(key=="--lightmap"&&i+1<argc)bakedLightmap=argv[++i];
         else if(key=="--auto-exposure")settings.quality.post.autoExposure=true;
         else if(key=="--screen-space-reflections")settings.quality.screenSpaceReflections=true;
+        else if(key=="--temporal-pan"&&i+1<argc){temporalPan=argv[++i];hidden=true;}
+        else if(key=="--pan-reference")temporalReference=true;
+        else if(key=="--pan-diagonal")diagonalPan=true;
         else if(key=="--temporal-motion"&&i+1<argc) {
             const std::string mode=argv[++i];
             if(mode!="tracked"&&mode!="new")throw std::invalid_argument("Expected tracked or new");
@@ -794,9 +831,25 @@ int main(int argc,char** argv){try{
         else if(key=="--arch-gpu-hierarchy"){archHierarchy=true;archGpu=true;}
         else if(key=="--arch-no-shadows")archShadows=false;
         else if(key=="--arch-occluder")archOccluder=true;
-        else {std::cout<<"webengine_lighting_windows [--backend dawn|d3d12] [--capture image.ppm] [--lightmap baked.glb] [--auto-exposure] [--screen-aa off|fxaa|taa|taau] [--ranked-lighting] [--dynamic-gi open|closed|baked] [--screen-space-reflections] [--bounces 1|2|3|4] [--offscreen-reflections] [--lighting-zone outside|threshold|inside] [--global-lighting] [--fog-doorway off|analytic|volumetric|direct] [--fog-shadow-smoke output-directory] [--fog-milestone-smoke output-directory] [--fog-profile output-directory] [--fog-profile-frames count] [--fog-cache-smoke output-directory] [--no-doorway-shadows] [--doorway-hdr] [--doorway-msaa] [--doorway-ortho] [--stone-arch full|whole|clustered|streamed] [--arch-camera near|middle|far] [--arch-gpu] [--arch-occluder]\n";return key=="--help"?0:1;}
+        else {std::cout<<"webengine_lighting_windows [--backend dawn|d3d12] [--capture image.ppm] [--lightmap baked.glb] [--auto-exposure] [--screen-aa off|fxaa|taa|taau] [--temporal-pan directory [--pan-reference] [--pan-diagonal]] [--ranked-lighting] [--dynamic-gi open|closed|baked] [--screen-space-reflections] [--bounces 1|2|3|4] [--offscreen-reflections] [--lighting-zone outside|threshold|inside] [--global-lighting] [--fog-doorway off|analytic|volumetric|direct] [--fog-shadow-smoke output-directory] [--fog-milestone-smoke output-directory] [--fog-profile output-directory] [--fog-profile-frames count] [--fog-cache-smoke output-directory] [--no-doorway-shadows] [--doorway-hdr] [--doorway-msaa] [--doorway-ortho] [--stone-arch full|whole|clustered|streamed] [--arch-camera near|middle|far] [--arch-gpu] [--arch-occluder]\n";return key=="--help"?0:1;}
     }
     settings.hidden=hidden;
+    if(lightingDetail) {
+        settings.title="WebEngine | Lighting detail";
+        settings.width=768;settings.height=512;
+        settings.quality.post.bloomStrength=0;
+        DesktopHost host(settings);
+        return runLightingDetail(host,capture,*lightingDetail,lightingDetailOrthographic);
+    }
+    if(!temporalPan.empty()) {
+        const unsigned scale=temporalReference?2:1;
+        settings.width=480*scale;settings.height=320*scale;
+        settings.quality.screenAntiAliasing=temporalReference?ScreenAntiAliasing::Off:ScreenAntiAliasing::Taau;
+        settings.quality.temporalRenderScale=.67f;
+        settings.quality.post.enabled=false;settings.quality.msaaSamples=1;
+        DesktopHost host(settings);
+        return temporal_pan_example::run(host,temporalPan,diagonalPan);
+    }
     if(temporalMotion) {
         settings.title="WebEngine | Temporal motion fixture";
         settings.width=480;settings.height=320;

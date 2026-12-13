@@ -39,6 +39,8 @@ struct RenderCapabilities {
     bool spotLights=true,spotLightShadows=true, hdrPostProcessing=false;
     bool msaa4x=false; // Actual color/depth attachment support; false before acquisition.
     bool compactPbr=false; // Optional reduced WebGL2 metallic/roughness and baked environment tier.
+    bool rectangleLights=true;
+    std::uint32_t maxClusteredLights=0; // Additional direct-lighting tier when supported by the backend.
 };
 struct ResolutionBudget {
     float scale=1, maxPixelRatio=2;
@@ -59,6 +61,17 @@ struct TextureMipResidencySettings {
         if(!initialMaxDimension||initialMaxDimension>4096||!promotionsPerFrame||promotionsPerFrame>256||
            !promotionBytesPerFrame||promotionBytesPerFrame>256*1024*1024)
             throw std::invalid_argument("Invalid material texture mip residency settings");
+    }
+};
+struct ScreenSpaceAmbientOcclusion {
+    bool enabled=false;
+    float radius=.65f; // View-space distance in world units.
+    float strength=1;
+    bool active() const { return enabled&&strength>0; }
+    void validate() const {
+        if(!std::isfinite(radius)||radius<.01f||radius>25||
+           !std::isfinite(strength)||strength<0||strength>2)
+            throw std::invalid_argument("Invalid screen-space ambient occlusion settings");
     }
 };
 struct RenderQuality {
@@ -83,10 +96,12 @@ struct RenderQuality {
     bool volumetricFogLightCache=false; // Reuse spotlight optical depth in a bounded light-space cache.
     bool webGlPbr=false; // Opt in to the WebGL2 compact PBR path where available.
     bool screenSpaceReflections=false; // Perspective World receivers; requires effective HDR.
+    ScreenSpaceAmbientOcclusion screenSpaceAmbientOcclusion;
     bool volumetricFogSurfaceShadows=false; // Attenuate direct World surface lighting through fog.
     bool volumetricFogSoftShadows=false; // Filter geometric visibility for volume samples.
     std::uint32_t volumetricFogMaxLights=1;
     bool rankedLights=false; // Opt in to view-dependent selection with authored light priorities.
+    bool d3d12ClusteredLighting=false; // Opt in to the direct D3D12 local-light grid.
     std::uint32_t localShadowReserve=0; // Maximum maps to reserve for selected shadowed spotlights.
     bool anisotropicMaterialFiltering=false; // 8x on material maps; capped by the backend.
     static constexpr std::uint16_t anisotropicMaterialSamples=8;
@@ -95,6 +110,7 @@ struct RenderQuality {
     void validate() const {
         post.validate();
         textureMipResidency.validate();
+        screenSpaceAmbientOcclusion.validate();
         if(screenAntiAliasing<ScreenAntiAliasing::Off || screenAntiAliasing>ScreenAntiAliasing::Taau ||
            !std::isfinite(temporalRenderScale) || temporalRenderScale<.5f || temporalRenderScale>1)
             throw std::invalid_argument("Invalid screen anti-aliasing policy");

@@ -171,6 +171,8 @@ private:
     bool hdrMsaa_=false;
     std::vector<std::optional<UnderwaterView>> underwaterViews_;
     GLuint underwaterProgram_=0,underwaterVao_=0;
+    GLuint screenSpaceAoProgram_=0;
+    void drawScreenSpaceAo(const ResolvedRenderView&,const CameraComponent&,const Mat4&);
     void drawUnderwater(const UnderwaterView&,const CameraComponent&,const ResolvedRenderView&);
     bool reflectionPass_=false;
     GLuint reflectionFramebuffer_=0,reflectionColor_=0,reflectionDepth_=0;
@@ -199,7 +201,7 @@ private:
     static void deleteSurface(const GpuSurface& surface);
     GpuSurface* prepareSurface(const RenderSurfaceHandle& target);
     GLuint surfaceTexture(const RenderSurfaceHandle& target) const;
-    void drawSurfaces(const ClusterPageUpload& uploadCluster,FrameTiming& timing);
+    void drawSurfaces(const ClusterPageUpload& uploadCluster,FrameTiming& timing,double started);
     void drawMesh(const MeshDraw& draw,const Mat4& vp,bool capturingSurface=false);
     void bindFogLights(GLuint program);
     void releaseFogGrid(bool lost=false);
@@ -208,7 +210,7 @@ private:
     void drawFogGrid(const CameraComponent& camera,float aspect,const FogUniform& fog);
     void bindFogGrid(GLuint program,const CameraComponent& camera,float aspect);
     void drawMesh(const MeshDraw& draw,const Mat4& vp,const SceneFrame& frame,std::uint32_t instances=1,std::uint32_t firstInstance=0,bool instanced=false,bool capturingSurface=false);
-    void drawGui(double now);
+    void drawGui(GuiSystem& gui,Vec2 logical,std::uint32_t width,std::uint32_t height,double seconds);
     void drawSky(const RenderView& view,float aspect,bool capturingSurface=false);
     void drawRibbon(const FxBatch& batch,const Mat4& vp);
     void drawParticles(const FxBatch& batch,const CameraComponent& camera,const Mat4& vp);

@@ -58,10 +58,11 @@ Point law; it is not photometric inverse-square intensity. Near-source distances
 retain the renderer's small division guard. Portable `spotlightAttenuation`
 provides the reference law for finite distance >=0 and cosine in [-1,1].
 
-Each view accepts the first **eight active enabled masked lights**, shared between
-Directional, Point and Spot, in scene traversal order. Zero intensity still occupies
-a slot. There is no distance ranking, clustered lighting or per-object light list.
-Excess lights are truncated; WebGPU reports its existing overflow diagnostic.
+The default view selection accepts the first **eight active enabled masked lights**,
+shared across light types in scene traversal order. Zero intensity still occupies
+a slot. Consumers can opt in to [view-ranked lighting](lighting-improvements.md#light-and-shadow-budgets)
+or the [direct D3D12 clustered tier](lighting-detail.md#clustered-local-lighting-on-direct-d3d12).
+WebGPU reports its existing overflow diagnostic.
 `RenderCapabilities` and browser EngineQuality report `maxLights=8`,
 `spotLights=true`, `spotLightShadows=true` on both renderers. There is no separate
 spotlight quality switch. Shadow map budgets are unchanged.
@@ -101,8 +102,8 @@ available. This is application content, with no new vehicle class or animation c
 ## Persistence and validation
 
 Scene/application archive **v30** introduced the two angles in built-in
-LightComponent records and accepts Spot. The current writer is **v34**, reading
-**1..34**; this lighting showcase adds no format change. Versions 1..29 retain their
+LightComponent records and accepts Spot. The current writer is **v47**, reading
+**1..47** and retaining [rectangular light shape](lighting-detail.md#rectangular-area-lights). Versions 1..29 retain their
 old record layouts and load 20/30-degree defaults. Saved directions, transforms,
 masks, range/color/intensity, type and cone settings retain their values on duplicate,
 save/open, application checkpoints and isolated Play. Invalid/nonfinite cones are

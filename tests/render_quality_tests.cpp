@@ -2,12 +2,45 @@
 #include "engine/renderer.hpp" // Public facade must compile without browser/backend headers.
 #include "engine/texture.hpp"
 #include "../src/screen_aa.hpp"
+#include "../src/screen_space_ao.hpp"
 #include <cassert>
 #include <limits>
 
 using namespace engine;
 template<class F> void rejects(F f) { bool threw=false;try { f(); } catch(const std::invalid_argument&) { threw=true; }assert(threw); }
 int main() {
+    {
+        RenderQuality quality;
+        auto& ao=quality.screenSpaceAmbientOcclusion;
+        assert(!ao.active()&&ao.radius==.65f&&ao.strength==1);
+        ao.enabled=true;
+        quality.validate();
+        assert(ao.active());
+        ao.strength=0;
+        quality.validate();
+        assert(!ao.active());
+        for(const auto invalid:{-.01f,2.01f,std::numeric_limits<float>::infinity()}) {
+            ao.strength=invalid;
+            rejects([&]{quality.validate();});
+        }
+        ao.strength=1;
+        for(const auto invalid:{.009f,25.01f,std::numeric_limits<float>::quiet_NaN()}) {
+            ao.radius=invalid;
+            rejects([&]{quality.validate();});
+        }
+        ao.radius=.65f;
+        Scene scene("Ambient occlusion");
+        auto& camera=scene.addChild<CameraComponent>("Camera");
+        camera.setOrthographic(4,.1f,50);
+        const auto matrix=camera.projection(2);
+        const ResolvedRenderView view{0,{80,20,160,80},80,20,160,80};
+        const auto parameters=prepareScreenSpaceAo(ao,matrix,ProjectionMode::Orthographic,view);
+        assert((parameters.bounds==std::array{80.f,20.f,240.f,100.f}));
+        assert(parameters.options[2]==std::abs(matrix.m[0])*80&&parameters.options[3]==0);
+        const auto gl=prepareScreenSpaceAo(ao,matrix,ProjectionMode::Orthographic,view,200);
+        assert((gl.bounds==std::array{80.f,100.f,240.f,180.f}));
+        assert((gl.viewport==std::array{80.f,100.f,160.f,80.f}));
+    }
     {
         Scene scene("Temporal motion history");
         auto& camera=scene.addChild<CameraComponent>("Camera");

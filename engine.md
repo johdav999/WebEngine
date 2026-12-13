@@ -1,5 +1,10 @@
 # Using WebEngine in a game
 
+For temporal upscaling, use `ScreenAntiAliasing::Taau`. A Windows direct D3D12
+research build can run the learned resolve with `WEBENGINE_D3D12_TAAU=auto`.
+This selects the LinAlg shader on compatible devices and the scalar GPU shader otherwise.
+See the [prototype controls and measured results](docs/rendering-quality.md#experimental-direct-d3d12-temporal-resolve).
+
 For optional foliage, link `WebEngine::Foliage` with `WEBENGINE_BUILD_FOLIAGE=ON`
 and include `engine/foliage.hpp`. Read `docs/foliage.md` and its validation report.
 Immutable catalogues and source samplers feed bounded deterministic placement;
@@ -96,7 +101,7 @@ Read only the rows relevant to the feature being built. These are routing hints,
 | Music, sound and environments | AudioSystem and platform backends; game owns sound policy and service lifetime | `docs/audio.md`, `docs/environmental-audio.md`, `docs/windows-audio-environment.md` |
 | Terrain, water and outdoor worlds | Terrain/streaming resources, water and sky; game owns world layout, loaders, budgets and movement gating | `docs/terrain.md`, `docs/hybrid-terrain.md`, `docs/region-streaming.md`, `docs/water.md`, `docs/sky.md` |
 | Waterfalls and repeating pool ripples | Place a linked waterfall prefab or build one with `makeWaterfallPrefab`. A `WaterRippleSourceComponent` contributes expanding rings on the water clock. | [Waterfall authoring](docs/waterfall.md) |
-| Large planetary worlds | Optional Planet library; bounded source-driven patches and radial physics, not a ready-made seamless RPG world | `docs/planet-terrain.md`, `docs/planet-physics.md` |
+| Large planetary worlds | Optional Planet library with bounded cube-sphere patches, authored elevation, albedo and land cover providers, and radial physics | `docs/planet-terrain.md`, `docs/planet-physics.md` |
 | Vehicles and routes | VehicleComponent, physical surfaces, splines and swept routes; game owns handling presets, races and progression | `docs/vehicles.md`, `docs/physical-surfaces.md`, `docs/splines-routes.md` |
 | Quest chains/objectives | Optional quest catalogues, bindings, transactions and snapshots; game owns rewards and persistence policy | `docs/quests.md`, `docs/quests-host.md`, `docs/module-sdk.md` |
 | Saves/checkpoints | Scene/Application archives, custom component codecs and platform byte storage; game owns its durable save envelope | `docs/persistence.md`, `docs/scene-archives.md` |
@@ -112,6 +117,8 @@ Asset IO/decode may be asynchronous, but worker completions must not mutate the 
 
 Preparation readiness does not automatically imply GPU prewarming. Geometry/material caches are renderer-owned. Preserve asset licenses and the game's reviewed asset pipeline; content generation services are authoring tools, not runtime dependencies.
 
+For contact darkening enable `RenderQuality::screenSpaceAmbientOcclusion`. Use `LightType::Rectangle` for oriented fluorescent fixtures. On direct Windows D3D12, opt in to `d3d12ClusteredLighting` and inspect `maxClusteredLights` before authoring to the larger budget. See [lighting detail](docs/lighting-detail.md) for backend scope, archive settings and pixel checks.
+
 WebGL2 is a capability-limited fallback, not feature-identical WebGPU. Windows Dawn and direct D3D12 also have distinct supported scopes. Read `docs/windows-d3d12.md` and `docs/windows-graphics-fallback.md` for the consumer's backend; do not infer support from another renderer's success. Do not rely on existing static-mesh LOD to simplify every skinned or morphed character automatically.
 
 ### Animation and clothing
@@ -125,6 +132,8 @@ Clothing milestone one adds optional `WebEngine::Clothing` (`engine/clothing.hpp
 Navigation supplies paths and movement mechanisms, not a customer's ordering policy or an RPG faction system. Dynamic obstacles/source revisions may invalidate paths; handle unreachable goals, cancellation and bounded retries. Keep decision clocks tied to simulation, and do not embed cafe recipes or quest-specific dialogue into engine state-machine code.
 
 `GuiSystem::clear()` is an idle-only rebuild operation. From widget callbacks, mark UI dirty and rebuild after dispatch; do not destroy the active widget tree during its callback. Respect `guiConsumed` and cancellation in desktop pointer/wheel handlers. Use public widget and input APIs rather than editing private host state.
+
+For in-world displays, register a shared `GuiSystem` through `RenderView::surfaceGui` or `DesktopView::surfaceGui` and sample its `RenderSurface` from an opaque unlit material. The application owns panel content and any mesh hit-testing or input routing. See [render surface contracts](docs/render-surfaces.md).
 
 ### Persistence and optional gameplay libraries
 

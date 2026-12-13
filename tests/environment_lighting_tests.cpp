@@ -1,4 +1,5 @@
 #include "engine/scene.hpp"
+#include "../src/desktop/light_clusters.hpp"
 #include <iostream>
 #include <limits>
 
@@ -12,6 +13,30 @@ void check(bool condition, const char* message) {
 
 bool near(float a, float b) {
     return std::abs(a - b) < 1e-5f;
+}
+
+void verifyLightClusters() {
+    using namespace desktop_light_clusters;
+    const auto view=Mat4::identity();
+    const auto projection=perspective(pi/3,1,.1f,100);
+    Grid perspectiveGrid(view,.1f,100,true);
+    const auto maskAt=[](const Grid& grid,unsigned x,unsigned y,double depth) {
+        return grid.cells[(grid.depthSlice(depth)*rows+y)*columns+x];
+    };
+    check(perspectiveGrid.insert(0,{-2,0,-6},.25,view,projection),"Local light intersects perspective grid");
+    check(perspectiveGrid.insert(63,{2,0,-6},.25,view,projection),"Last light slot intersects perspective grid");
+    const auto left=maskAt(perspectiveGrid,2,4,6),right=maskAt(perspectiveGrid,9,4,6);
+    check(left[0]==1&&left[1]==0&&right[0]==0&&right[1]==0x80000000u,"Tile masks retain both independent 32-bit words");
+    check(maskAt(perspectiveGrid,2,4,40)==Mask{},"A distant depth slice excludes the nearby light");
+    check(!perspectiveGrid.insert(12,{0,0,1},.25,view,projection),"Behind-camera bounds do not consume a slot");
+    check(!perspectiveGrid.insert(64,{0,0,-1},.25,view,projection),"Mask capacity is bounded");
+    check(perspectiveGrid.insert(8,{0,0,-.05f},.12,view,projection),"Near clipping retains an intersecting light");
+    check(maskAt(perspectiveGrid,6,4,.1)[0]==256u,"Near-plane light reaches the near center pixels");
+
+    Grid orthographicGrid(view,0,20,false);
+    check(orthographicGrid.insert(17,{0,0,-4},.2,view,orthographic(4,1,0,20)),"Orthographic grid supports a zero near plane");
+    check(maskAt(orthographicGrid,6,4,4)[0]==(1u<<17),"Orthographic depth slice contains the projected light");
+    check(maskAt(orthographicGrid,6,4,10)==Mask{},"Orthographic slices are depth local");
 }
 
 EnvironmentLevel level(std::uint32_t size, float base) {
@@ -147,6 +172,7 @@ void verifyPacking(const Environment& global, LightingZone zone) {
 } // namespace
 
 int main() try {
+    verifyLightClusters();
     const auto global = environment(8, 4, 0);
     const LightingZone zone{{0, 0, 0}, {4, 4, 4}, 1, global};
     Scene scene;

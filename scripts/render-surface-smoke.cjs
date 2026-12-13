@@ -14,6 +14,17 @@ function check(image, x, y, expected, name) {
   assert(color.every((v, i) => expected[i] ? v > 180 : v < 65), `${name} at ${x}, ${y}: ${color}`);
 }
 
+function whiteText(image) {
+  // The left panel's text row sits between the swatches and bar.
+  for (let y = Math.floor(image.height * .475); y < image.height * .555; ++y) {
+    for (let x = Math.floor(image.width * .03); x < image.width * .47; ++x) {
+      const offset = (y * image.width + x) * 4;
+      if (image.data[offset] > 180 && image.data[offset + 1] > 180 && image.data[offset + 2] > 180) return true;
+    }
+  }
+  return false;
+}
+
 (async () => {
   await fs.mkdir(evidence, { recursive: true });
   const browser = await chromium.launch({ headless: true, executablePath: process.env.BROWSER_EXECUTABLE });
@@ -30,38 +41,67 @@ function check(image, x, y, expected, name) {
       assert.equal(await page.locator('body').getAttribute('data-default-model'), 'ready', await page.locator('#status').textContent());
       assert.equal(await page.evaluate(() => EngineQuality.snapshot().backend), backend);
       await page.addStyleTag({ content: '.scene-title,.view-footer,.camera-touch-controls{display:none!important}' });
-      const capture = async (name, mode, upper) => {
+      const capture = async (name, mode, checkImage) => {
         const frame = await page.evaluate(mode => {
           if (mode !== null && Module._engine_render_surface_fixture(mode) !== 1) throw Error('Fixture setup failed');
           return Number(document.body.dataset.frames);
         }, mode);
+        if (name.startsWith('gui-')) {
+          await page.waitForFunction(() => ['ready', 'error'].includes(document.body.dataset.gui));
+          assert.equal(await page.locator('body').getAttribute('data-gui'), 'ready');
+          // Let a frame consume the loaded font before sampling the GUI texture.
+          const fontFrame = await page.evaluate(() => Number(document.body.dataset.frames));
+          await page.waitForFunction(previous => Number(document.body.dataset.frames) > previous + 1, fontFrame);
+        }
         await page.waitForFunction(previous => Number(document.body.dataset.frames) > previous + 2, frame);
         assert.equal(await page.locator('body').getAttribute('data-engine'), 'ready');
         const png = await page.locator('#viewport').screenshot({ path: path.join(evidence, `${backend}-${name}.png`) });
         const image = PNG.sync.read(png);
-        const label = `${backend}/${name}`;
-        check(image, .5, .31, upper, label);
-        check(image, .5, .69, upper[0] && upper[1] ? [1, 1, 0] : [0, 0, 1], label);
-        check(image, .5, .5, [1, 1, 0], label); // Fallback for a monitor seen inside its own feed.
-        check(image, .07, .16, [0, 0, 0], label); // The capture never replaces the window background.
+        checkImage(image, `${backend}/${name}`);
         return name;
       };
       const red = [1, 0, 0], green = [0, 1, 0], fallback = [1, 1, 0];
-      const checks = [await capture('live', 0, red), await capture('frozen', 1, red),
-        await capture('refreshed', 2, green), await capture('resized', 3, green),
-        await capture('removed', 4, fallback), await capture('restored', 2, green)];
-      await page.setViewportSize({ width: 960, height: 800 });
-      checks.push(await capture('window-resized', 2, green));
-      await page.evaluate(() => Module._engine_render_surface_fixture(1));
-      assert.deepEqual(errors, []);
-      const generation = await page.evaluate(() => {
-        const generation = EngineQuality.snapshot().generation;
-        Module._engine_lose_gpu();
-        return generation;
+      const camera = (name, mode, upper) => capture(name, mode, (image, label) => {
+        check(image, .5, .31, upper, label);
+        check(image, .5, .69, upper === fallback ? fallback : [0, 0, 1], label);
+        check(image, .5, .5, fallback, label); // Fallback for a monitor seen inside its own feed.
+        check(image, .07, .16, [0, 0, 0], label); // The capture never replaces the window background.
       });
-      await page.waitForFunction(generation => EngineQuality.snapshot().generation > generation
-        && EngineQuality.snapshot().state === 'ready', generation, { timeout: shaderTimeout });
-      checks.push(await capture('recovery-fallback', null, fallback), await capture('recovered', 2, green));
+      const gui = (name, mode, [left, right]) => capture(name, mode, (image, label) => {
+        check(image, .33, .40, left, label);
+        check(image, .67, .40, right, label);
+        check(image, .33, .68, left === fallback ? fallback : [0, 0, 1], label);
+        check(image, .67, .68, right === fallback ? fallback : [1, 1, 1], label);
+        check(image, .33, .32, left === fallback ? fallback : [1, 1, 1], label);
+        check(image, .33, .35, left === fallback ? fallback : [0, 0, 0], label); // Just beyond a clipped widget.
+        check(image, .33, .63, [0, 0, 0], label); // Mesh in front of the left GUI surface.
+        check(image, .50, .12, [1, 1, 1], label); // Separate screen-space GUI.
+        assert.equal(whiteText(image), left !== fallback, `${label} GUI text`);
+      });
+      const checks = [await camera('live', 0, red), await camera('frozen', 1, red),
+        await camera('refreshed', 2, green), await camera('resized', 3, green),
+        await camera('removed', 4, fallback), await camera('restored', 2, green)];
+      await page.setViewportSize({ width: 960, height: 800 });
+      checks.push(await camera('window-resized', 2, green));
+      const recoverHeld = async mode => {
+        const generation = await page.evaluate(mode => {
+          if (Module._engine_render_surface_fixture(mode) !== 1) throw Error('Fixture hold failed');
+          const current = EngineQuality.snapshot().generation;
+          Module._engine_lose_gpu();
+          return current;
+        }, mode);
+        await page.waitForFunction(previous => EngineQuality.snapshot().generation > previous
+          && EngineQuality.snapshot().state === 'ready', generation, { timeout: shaderTimeout });
+      };
+      await recoverHeld(1);
+      checks.push(await camera('recovery-fallback', null, fallback), await camera('recovered', 2, green));
+      const guiLive = [red, [0, 1, 1]], guiUpdated = [green, [1, 0, 1]], guiFallback = [fallback, fallback];
+      checks.push(await gui('gui-live', 5, guiLive), await gui('gui-held', 6, guiLive),
+        await gui('gui-refreshed', 7, guiUpdated), await gui('gui-removed', 8, guiFallback),
+        await gui('gui-restored', 5, guiLive));
+      await recoverHeld(6);
+      checks.push(await gui('gui-recovery-fallback', null, guiFallback), await gui('gui-recovered', 7, guiUpdated));
+      await page.evaluate(() => Module._engine_shutdown());
       assert.deepEqual(errors, []);
       results[backend] = checks;
       console.log(`${backend}: ${checks.length} render surface pixel cases passed`);

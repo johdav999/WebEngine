@@ -166,12 +166,7 @@ struct DesktopHost::Impl {
     }
     void cancel() { text->cancel();gui.pointer(GuiPointer::Cancel,{});gui.blur();textFocus=0;pointerOwned=false;cancelBindings(); }
     std::vector<RenderView> resolve(Scene& scene,const std::vector<DesktopView>& source,bool strict) const {
-        std::vector<RenderView> result;
-        for(const auto& view:source) {
-            auto* camera=dynamic_cast<CameraComponent*>(scene.findComponent(view.camera));
-            if(!camera) { if(strict)throw std::invalid_argument("Desktop view has a stale or foreign camera");continue; }
-            result.push_back({camera,view.clearColor,view.skyEnabled,view.fogEnabled,view.target,view.refreshSurface});
-        }
+        auto result=resolveDesktopViews(scene,source,strict);
         RenderViews checked;checked.set(result);return result;
     }
     const std::vector<DesktopView>& viewsFor(Scene& scene) const {

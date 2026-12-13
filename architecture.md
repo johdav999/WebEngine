@@ -39,6 +39,13 @@ image correspondence for pixels without eligible geometry. Previous poses and
 color history are renderer-owned transient data. Offscreen captures do not
 contribute to the history. See [temporal upscaling](docs/rendering-quality.md#screen-anti-aliasing-and-temporal-upscaling).
 
+Experimental direct D3D12 builds can blend temporal reconstruction with a
+current-frame RGB estimate using a learned weight in the existing TAAU draw.
+Automatic selection chooses the LinAlg or scalar shader on each device.
+The device owns the optional PSO and immutable 288-byte
+weight buffer. The resolve uses the ordinary history, motion inputs and reset
+logic. The browser and Dawn continue to implement the shared TAAU contract.
+
 The offline Cycles lightmap baker produces ordinary GLB PBR materials with baked diffuse radiance in an emissive map. Blender is a build-time tool. The runtime imports these outputs through existing asset, scene and renderer ownership. See [render quality](docs/rendering-quality.md), [camera effects](docs/camera-lens.md), [material relief](docs/material-relief.md), [reflection planes](docs/water.md#planar-reflections) and [baked lightmaps](docs/baked-lightmaps.md).
 
 ### Optional MetaHuman head import and presentation (2026-11-16)
@@ -507,16 +514,23 @@ all consequences. Both hosts share Collect loot and quest loot examples. Content
 eligibility and pending claims remain game-owned. See
 [contracts](docs/rpg-rewards.md) and [validation](docs/rpg-l6-validation.md).
 
-### Optional planetary terrain, stages 1 and 2 (2026-10-23)
+### Optional planetary terrain and authored tile providers
 
 `engine_planet` / `WebEngine::Planet` layers above `engine_core` without changing
 its heightfield or scene contracts. It owns a bounded six-face cube-sphere CPU
 quadtree and publishes immutable ordinary Mesh resources with parent-surface morph
-targets, source-derived normals/materials and visual boundary skirts. One global
-procedural height source is independent of presentation detail. Owner-driven
+targets, source-derived normals/materials and visual boundary skirts. The default
+procedural and optional authored height sources are independent of presentation
+detail. A caller-owned, immutable `PlanetTileProvider` supplies signed global
+elevation and cube-face tile albedo and land cover through a portable data
+interface; missing or invalid data uses procedural elevation or color. The tree
+can estimate refinement error from authored samples. Height, visual geometry and
+source collision share that global elevation query. Terrain retains the provider
+and queries it synchronously. The consumer selects and loads geospatial sources,
+interprets land cover and owns ocean and vegetation presentation. Owner-driven
 updates prepare at most one four-child split; complete sibling merges and priority
-reclamation keep the tree bounded. No scene, renderer, physics, callback, worker or
-platform ownership enters this optional library.
+reclamation keep the tree bounded. Scene, renderer, worker and platform ownership
+remain with their existing components.
 
 PlanetPosition retains double planet-centred coordinates and subtracts the chosen
 origin before narrowing to float. `examples/planet` owns Application input, guided
@@ -541,7 +555,7 @@ Input cancellation precedes queued button publication, preserving jump requests.
 There is no new Application phase, physics scheduler or scene ownership model.
 
 Stage 2 supports collision landing, stable surface movement, jump and takeoff.
-Planetary atmosphere, water, authored sources, persistence and full rigid-body ship
+Planetary atmosphere, water, persistence and full rigid-body ship
 flight remain future work. See [planet contracts](docs/planet-terrain.md),
 [planetary physics](docs/planet-physics.md) and [stage 2 evidence](docs/planet-stage2-validation.md).
 
@@ -2071,6 +2085,19 @@ specular lighting, including the active off-screen reflection cache. GPU
 bindings, scratch targets and device restoration remain
 backend-owned. See [dynamic lighting](docs/dynamic-lighting.md).
 
+Optional screen-space ambient occlusion reconstructs view positions from opaque
+World depth within each window view. Backend-owned passes multiply contact
+darkening into opaque color before later scene captures and transparency.
+Depth resources, view clipping and device recovery remain renderer responsibilities.
+
+Rectangle lights use the existing light component, hierarchy and view mask.
+Collection publishes a world-space frame with world-unit extents. A bounded
+quadrature supplies direct illumination and proxy transport. Archive v47 adds
+the shape fields to light records. Direct D3D12 optionally builds per-view local
+light masks and uploads them and the additional lights with frame-owned data.
+The mesh shader selects lights by screen tile and depth slice. Shadow and fog
+planning continue to consume the shared primary slots. See [lighting detail](docs/lighting-detail.md).
+
 Opt-in `ViewLightSelection` ranks collected lights for each view and retains only
 runtime handles for selection hysteresis. The portable shadow planner allocates
 maps against the compact light list and can reserve maps for shadowed spotlights.
@@ -2089,14 +2116,15 @@ remain backend responsibilities. The opt-in PBR Neutral curve uses the existing
 HDR composition pass. See [lighting improvements](docs/lighting-improvements.md).
 
 `RenderViews` resolves window and offscreen views separately. A portable,
-immutable `RenderSurface` handle identifies an offscreen view's fixed extent and
-its opaque unlit material consumers. Each backend allocates color and depth for
-its own live producers. Captures run before window views and sample static
-fallbacks for all surface bindings, so a capture can safely see its own monitor.
-Window views sample the latest completed color on the same device. Desktop
-scene binding and recovery retain view descriptions through scene-scoped camera
-IDs. GPU images are recreated after graphics recovery and never enter scene
-archives. The application controls camera placement and refresh cadence. See
+immutable `RenderSurface` handle identifies the fixed extent and opaque unlit
+material consumers of a camera or GUI producer. Both producer types share the
+same validation and pixel budget. The backend renders a GUI source's retained
+draw list at the target extent before window views sample its color. Camera
+captures use private depth and sample static fallbacks for surface bindings so a
+capture can see its own monitor safely. Desktop scene binding and recovery keep
+camera IDs and shared GUI sources in the scene's view plan. GPU images are
+recreated after graphics recovery and never enter scene archives. Applications
+control GUI state, camera placement, and refresh cadence. See
 [render surface contracts](docs/render-surfaces.md).
 
 For opted-in opaque static World parts, `RenderFrame` selects clustered index

@@ -19,6 +19,8 @@ nearby probes early. The tracer uses separate CPU BVHs and an explicit sky
 radiance color. It shades hits with bounded punctual-light visibility rays.
 Geometry and material inputs are opaque proxies. Alpha cutouts, texture
 evaluation and skinned geometry updates require additional integration.
+Rectangular emitters sample their extended source and test proxy visibility for
+each contributing sample. See [rectangular area lights](lighting-detail.md#rectangular-area-lights).
 
 Each later bounce samples the previous complete probe sweep. The direct light
 and emission are evaluated once at the hit, then reflected incoming diffuse

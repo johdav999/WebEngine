@@ -10,6 +10,8 @@ Direct D3D12 queries FP16 render/blend/sample/load and HDR MSAA resolve support;
 `hdrPostProcessing`, `effectivePost` and `effectiveMsaaSamples` report availability
 and actual presentation. Post stays off by default and GUI draws after composition.
 See [native backend scope](windows-d3d12.md) for static-content limitations.
+See [lighting detail](lighting-detail.md) for contact occlusion, rectangular
+emitters and direct D3D12 clustered lighting.
 
 ```cpp
 auto& lamp = actor.addComponent<engine::LightComponent>("Headlight", engine::LightType::Spot);

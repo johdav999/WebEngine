@@ -11,6 +11,32 @@ window.EngineSpotlightEditor={projection(points){overlay.replaceChildren();if(!E
 }};
 setInterval(()=>{const can=window.EngineEditor?.active()&&EngineEditor.ready()&&!EngineEditor.playing()&&!EngineEditor.isBusy()&&!document.body.classList.contains('editor-fx-previewing');if(!can)overlay.replaceChildren();},150);
 const sceneName=new URLSearchParams(location.search).get('scene');
+if(sceneName==='lighting-detail') {
+ const params=new URLSearchParams(location.search);
+ const views=['Contact shadows','Rectangular emitter','Point emitter','Emitter back face'];
+ const keys=['contact','rectangle','point','backface'];
+ const mode=Math.max(0,keys.indexOf(params.get('view')));
+ const controls=document.createElement('div');
+ const selector=document.createElement('label');selector.textContent='Scene ';
+ const choices=document.createElement('select');choices.id='lighting-detail-view';
+ views.forEach((name,index)=>choices.add(new Option(name,keys[index],index===mode,index===mode)));
+ selector.append(choices);controls.append(selector);
+ const setting=document.createElement('label');
+ const occlusion=Object.assign(document.createElement('input'),{type:'checkbox',id:'lighting-detail-ao',checked:params.get('ao')==='1'});
+ setting.append(occlusion,' Screen-space ambient occlusion');controls.append(setting);
+ panel.querySelector('summary').textContent='Lighting detail';panel.prepend(controls);panel.open=true;
+ choices.onchange=()=>{params.set('view',choices.value);params.set('ao',occlusion.checked?'1':'0');location.search=params.toString();};
+ const apply=()=>{
+   if(Module._engine_lighting_detail(mode,+occlusion.checked,+(params.get('ortho')==='1'),+(params.get('pbr')!=='0'))){
+     document.body.dataset.lightingDetail=keys[mode];
+     document.getElementById('scene-description').textContent=views[mode];
+   }
+ };
+ const start=setInterval(()=>{
+   if(document.body.dataset.defaultModel!=='ready'||!window.Module?._engine_lighting_detail)return;
+   clearInterval(start);occlusion.onchange=apply;apply();
+ },100);
+}
 if(sceneName==='dynamic-gi') {
  const controls=document.createElement('div');
  controls.innerHTML='<p>Close the door to block light from the red panel outside the camera view. Compare bounce counts on the ceramic and the canopy, and reflection sources on the angled mirror.</p><label><input id="gi-door-open" type="checkbox" checked> Door open</label><label><input id="gi-enabled" type="checkbox" checked> Dynamic bounce</label><label>Diffuse bounces <select id="gi-bounces"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label><label><input id="gi-offscreen" type="checkbox"> Off-screen reflections</label><label><input id="gi-reflections" type="checkbox"> Screen-space reflections</label><p id="gi-progress" role="status"></p>';

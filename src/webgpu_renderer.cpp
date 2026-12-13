@@ -1,5 +1,6 @@
 #include "underwater_render.hpp"
 #include "screen_reflections.hpp"
+#include "area_light_render.hpp"
 #include "engine/performance_timeline.hpp"
 #include "webgpu_renderer.hpp"
 #include "texture_upload.hpp"
@@ -83,7 +84,7 @@ wgpu::BlendState fxBlend(bool additive) {
 void WebGpuRenderer::reportState(const char* state) {
     const auto& c=capabilities_;const auto& q=quality_;
     const auto compressedCount=std::count_if(textures_.begin(),textures_.end(),[](const auto& entry){return entry.second.compressed;});
-    const auto json=std::string("{\"spotLights\":true,\"spotLightShadows\":true,\"maxLights\":8,\"backend\":\"webgpu\",\"shadows\":true,\"pbr\":true,\"instancing\":true,\"state\":\"")+state+"\",\"generation\":"+std::to_string(deviceGeneration_)+
+    const auto json=std::string("{\"spotLights\":true,\"spotLightShadows\":true,\"rectangleLights\":true,\"maxLights\":8,\"backend\":\"webgpu\",\"shadows\":true,\"pbr\":true,\"instancing\":true,\"state\":\"")+state+"\",\"generation\":"+std::to_string(deviceGeneration_)+
         ",\"recoveryAttempts\":"+std::to_string(recoveryAttempts_)+",\"maxTextureDimension2D\":"+std::to_string(c.maxTextureDimension2D)+
         ",\"maxTextureArrayLayers\":"+std::to_string(c.maxTextureArrayLayers)+",\"maxBufferSize\":"+std::to_string(c.maxBufferSize)+
         ",\"timestampQuery\":"+(c.timestampQuery?"true":"false")+",\"compressionBC\":"+(c.compressionBC?"true":"false")+
@@ -199,7 +200,7 @@ void WebGpuRenderer::setViews(std::span<const RenderView> views) {
     if(viewResources_.size()>views.size()) viewResources_.resize(views.size());
 }
 void WebGpuRenderer::setScene(Scene& scene,std::span<const RenderView> views) {
-    for(const auto& view:views) if(!view.camera||view.camera->scene()!=&scene)
+    for(const auto& view:views) if(view.camera&&view.camera->scene()!=&scene)
         throw std::invalid_argument("Render camera does not belong to the target scene");
     setViews(views);
     if(scene_!=&scene) {
@@ -256,6 +257,7 @@ void WebGpuRenderer::releaseGpu() {
     sceneColorView_=nullptr;waterColorView_=nullptr;waterDepthView_=nullptr;waterSampler_=nullptr;
     underwaterLayout_=nullptr;underwaterPipeline_=nullptr;underwaterSamples_=0;underwaterViews_.clear();
     captureLayouts_={};capturePipelines_={};captureBinding_=nullptr;waterPresentPipeline_=nullptr;
+    screenSpaceAoPipeline_=nullptr;screenSpaceAoSamples_=0;
     waterCapture_=false;waterWidth_=waterHeight_=waterSamples_=0;++waterTargetRevision_;
     msaaColor_=nullptr;msaaColorView_=nullptr;sampleCount_=1;capabilities_.msaa4x=false;
     skyPipeline_=nullptr;skySpherePipeline_=nullptr;skyLayout_=nullptr;skyTextureLayout_=nullptr;skySampler_=nullptr;
@@ -1058,6 +1060,7 @@ void WebGpuRenderer::resize(std::uint32_t width,std::uint32_t height) {
     desc.format=wgpu::TextureFormat::Depth24Plus; desc.usage=wgpu::TextureUsage::RenderAttachment|wgpu::TextureUsage::TextureBinding;
     desc.sampleCount=sampleCount_;
     depth_=device_.CreateTexture(&desc); depthView_=depth_.CreateView();
+    ++screenSpaceAoRevision_;
     if(sampleCount_>1) {
         desc.label="Multisampled compositor color";desc.format=colorFormat();
         msaaColor_=device_.CreateTexture(&desc);msaaColorView_=msaaColor_.CreateView();
@@ -1275,6 +1278,14 @@ const WebGpuRenderer::GpuRenderSurface* WebGpuRenderer::sampleRenderSurface(cons
     if(it==renderSurfaces_.end()) return nullptr;
     const auto& surface=it->second;
     return surface.ready||surface.encodedFrame==frameSerial_ ? &surface : nullptr;
+}
+void WebGpuRenderer::recordGuiPass(const GuiRenderer& renderer) {
+    const auto& stats=renderer.stats();
+    counters_.guiDrawCalls+=stats.drawCalls;counters_.guiTriangles+=stats.triangles;
+    counters_.guiUploadCalls+=stats.uploadCalls;counters_.guiUploadBytes+=stats.uploadBytes;
+    counters_.passes+=stats.passes;counters_.drawCalls+=stats.drawCalls;counters_.triangles+=stats.triangles;
+    counters_.uploadCalls+=stats.uploadCalls;counters_.uploadBytes+=stats.uploadBytes;
+    counters_.newTextures+=stats.newTextures;
 }
 WebGpuRenderer::MaterialKey WebGpuRenderer::materialKey(const Material& m,const GpuRenderSurface* surface) const {
     auto w=waterParameters(m.water);
@@ -1775,8 +1786,11 @@ void WebGpuRenderer::render(double updateMs,double intervalMs) {
             uniforms.ambientCount={scene_->ambient.x,scene_->ambient.y,scene_->ambient.z,static_cast<float>(count)};
             if(!quality_.rankedLights&&frame.lights.size()>maxLights&&!lightOverflowReported_) { host_.status("WebGpuRenderer uses first eight enabled lights",false); lightOverflowReported_=true; }
             for(std::size_t i=0;i<count;++i) {
-                const auto& l=lighting.lights[i];uniforms.lights[i]={{l.position.x,l.position.y,l.position.z,float(l.type)},
-                    {l.direction.x,l.direction.y,l.direction.z,l.range},{l.color.x,l.color.y,l.color.z,l.intensity},{std::cos(l.innerAngle),std::cos(l.outerAngle),0,0}};
+                const auto& l=lighting.lights[i];
+                const auto shape=lightShapeParameters(l);
+                uniforms.lights[i]={{l.position.x,l.position.y,l.position.z,float(l.type)},
+                    {l.direction.x,l.direction.y,l.direction.z,l.range},{l.color.x,l.color.y,l.color.z,l.intensity},
+                    {shape[0],shape[1],shape[2],shape[3]}};
             }
             const auto& plan=lighting.shadows;
             const auto shadowCount=plan.count;
@@ -2141,6 +2155,19 @@ void WebGpuRenderer::render(double updateMs,double intervalMs) {
                     for(const auto& batch:batches)
                         if(screenReflectionReceiver(activeView_->frame.instanceDraw(batch.firstInstance))) drawOpaque(batch,-1,0,true);
                 }
+                if(layer==std::uint32_t(RenderLayer::World)&&!batches.empty()&&quality_.screenSpaceAmbientOcclusion.active()) {
+                    pass.End();
+                    const auto projection=aaFrame_.projection(activeCamera_->projection(viewport.width/viewport.height),
+                                                              viewport.width,viewport.height);
+                    drawScreenSpaceAo(encoder,color.view,resolved,projection);
+                    color.loadOp=wgpu::LoadOp::Load;depth.depthLoadOp=wgpu::LoadOp::Load;
+                    desc.label="World after ambient occlusion";desc.timestampWrites=nullptr;
+                    pass=encoder.BeginRenderPass(&desc);
+                    pass.SetViewport(viewport.x,viewport.y,viewport.width,viewport.height,0,1);
+                    pass.SetScissorRect(resolved.x,resolved.y,resolved.width,resolved.height);
+                    pass.SetBindGroup(0,activeView_->binding);pass.SetVertexBuffer(1,activeView_->objectBuffer);
+                    ++counters_.passes;
+                }
                 const bool softDepth=(layer==std::uint32_t(RenderLayer::World)&&std::any_of(frame.particles.begin(),frame.particles.end(),[](const ParticleDraw& p){return p.softDistance>0;}))
                     ||(layer==std::uint32_t(RenderLayer::World)&&std::any_of(frame.ribbons.begin(),frame.ribbons.end(),[](const RibbonDraw& r){return r.softDistance>0;}));
                 if(splitWater||softDepth) {
@@ -2202,6 +2229,24 @@ void WebGpuRenderer::render(double updateMs,double intervalMs) {
         for(const auto& resolved:resolvedSurfaces_) {
             if(auto* capture=prepareRenderSurface(views_.views()[resolved.index].target))
                 encodeView(resolved,capture,-1,0);
+        }
+        for(const auto& producer:views_.views()) {
+            if(!producer.surfaceGui||!producer.refreshSurface) continue;
+            auto* target=prepareRenderSurface(producer.target);
+            if(!target) continue;
+            const auto encodeStart=host_.nowMs();
+            const auto surfaceWidth=producer.target->width(),surfaceHeight=producer.target->height();
+            const Vec2 logical{float(surfaceWidth),float(surfaceHeight)};
+            const auto clear=producer.clearColor.value_or(std::array{.018f,.026f,.042f,1.f});
+            // Each pass needs independent upload buffers until the frame is submitted.
+            if(!target->guiRenderer) target->guiRenderer=std::make_unique<GuiRenderer>(device_,renderSurfaceFormat);
+            producer.surfaceGui->layout(logical);
+            target->guiRenderer->render(producer.surfaceGui->draw(started/1000),logical,surfaceWidth,surfaceHeight,
+                target->colorView,encoder,wgpu::Color{clear[0],clear[1],clear[2],clear[3]});
+            recordGuiPass(*target->guiRenderer);
+            target->encodedFrame=frameSerial_;
+            ++counters_.renderSurfacePasses;
+            timing.encodeMs+=host_.nowMs()-encodeStart;
         }
         for(std::uint32_t ordinal=0;ordinal<resolvedViews_.size();++ordinal)
             encodeView(resolvedViews_[ordinal],nullptr,frameSampleSlot,ordinal);
@@ -2279,6 +2324,7 @@ void WebGpuRenderer::render(double updateMs,double intervalMs) {
             if(resource->skyBuffer) counters_.gpuBufferBytes+=sizeof(SkyUniform);
             if(resource->reflectionSkyBuffer) counters_.gpuBufferBytes+=sizeof(SkyUniform);
             if(resource->underwaterBuffer) counters_.gpuBufferBytes+=sizeof(UnderwaterUniform);
+            if(resource->screenSpaceAoBuffer) counters_.gpuBufferBytes+=resource->screenSpaceAoBuffer.GetSize();
             if(resource->frameBuffer) counters_.gpuBufferBytes+=(2+maxShadowLights)*sizeof(FrameUniform)+sizeof(ParticleCamera)+16+resource->particleCapacity*sizeof(ParticleInstance)+resource->ribbonCapacity*sizeof(RibbonVertex)+resource->objectCapacity*objectStride;
             counters_.frameStorageBytes+=resource->frame.storageBytes()+resource->fxFrame.storageBytes()+resource->particleShadow.capacity()*sizeof(ParticleInstance)+resource->ribbonShadow.capacity()*sizeof(RibbonVertex);
         }
@@ -2300,15 +2346,16 @@ void WebGpuRenderer::render(double updateMs,double intervalMs) {
             const Vec2 logical{static_cast<float>(logicalWidth),static_cast<float>(logicalHeight)};
             gui_->layout(logical);
             guiRenderer_->render(gui_->draw(started/1000),logical,aaOutput_.width,aaOutput_.height,canvasView,encoder);
-            const auto& stats=guiRenderer_->stats();
-            counters_.guiDrawCalls=stats.drawCalls;counters_.guiTriangles=stats.triangles;
-            counters_.guiUploadCalls=stats.uploadCalls;counters_.guiUploadBytes=stats.uploadBytes;
-            counters_.guiTextureBytes=stats.textureBytes;counters_.guiBufferBytes=stats.bufferBytes;
-            counters_.passes+=stats.passes;counters_.drawCalls+=stats.drawCalls;counters_.triangles+=stats.triangles;
-            counters_.uploadCalls+=stats.uploadCalls;counters_.uploadBytes+=stats.uploadBytes;
-            counters_.newTextures+=stats.newTextures;counters_.cachedTextures+=stats.cachedTextures;
-            counters_.gpuTextureBytes+=stats.textureBytes;counters_.gpuBufferBytes+=stats.bufferBytes;
+            recordGuiPass(*guiRenderer_);
         }
+        const auto recordGuiMemory=[this](const GuiRenderer& renderer) {
+            const auto& stats=renderer.stats();
+            counters_.guiTextureBytes+=stats.textureBytes;counters_.guiBufferBytes+=stats.bufferBytes;
+            counters_.cachedTextures+=stats.cachedTextures;
+            counters_.gpuTextureBytes+=stats.textureBytes;counters_.gpuBufferBytes+=stats.bufferBytes;
+        };
+        if(guiRenderer_) recordGuiMemory(*guiRenderer_);
+        for(const auto& [key,target]:renderSurfaces_) if(target.guiRenderer) recordGuiMemory(*target.guiRenderer);
         if(frameSampleSlot>=0) { const auto& slot=timingSlots_[frameSampleSlot];encoder.ResolveQuerySet(slot.queries,0,slot.queryCount,slot.resolve,0);encoder.CopyBufferToBuffer(slot.resolve,0,slot.readback,0,slot.queryCount*8); }
         host_.beforeSubmit(device_,encoder,backbuffer.texture);
         const auto commands=encoder.Finish();timing.encodeMs+=host_.nowMs()-finalEncodeStart;

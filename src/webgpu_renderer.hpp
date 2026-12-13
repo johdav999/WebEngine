@@ -116,6 +116,7 @@ private:
         RenderSurfaceHandle source;
         wgpu::Texture color,depth;
         wgpu::TextureView colorView,sampledView,depthView;
+        std::unique_ptr<GuiRenderer> guiRenderer;
         std::uint64_t id=0,encodedFrame=0;
         bool ready=false;
     };
@@ -123,6 +124,7 @@ private:
     bool resourcesReady(const MeshDraw& draw,const GpuRenderSurface* surface=nullptr) const;
     GpuRenderSurface* prepareRenderSurface(const RenderSurfaceHandle& target);
     const GpuRenderSurface* sampleRenderSurface(const Material& material) const;
+    void recordGuiPass(const GuiRenderer& renderer);
     struct GpuMaterial {
         wgpu::Buffer buffer;wgpu::BindGroup binding;
         std::array<std::shared_ptr<const Texture>,9> sources;
@@ -233,6 +235,11 @@ private:
     std::array<wgpu::RenderPipeline,2> capturePipelines_;
     wgpu::RenderPipeline waterPresentPipeline_;
     wgpu::BindGroup captureBinding_;
+    wgpu::RenderPipeline screenSpaceAoPipeline_;
+    std::uint32_t screenSpaceAoSamples_=0;
+    bool screenSpaceAoHdr_=false;
+    std::uint64_t screenSpaceAoRevision_=0;
+    void drawScreenSpaceAo(wgpu::CommandEncoder&,wgpu::TextureView,const ResolvedRenderView&,const Mat4&);
     void createWaterPipelines();
     void prepareWaterTargets(bool required);
     enum class SnapshotUse { Water,Underwater,ScreenReflection };
@@ -314,6 +321,9 @@ private:
         FxFrame fxFrame;
         wgpu::BindGroup binding,reflectionBinding,underwaterBinding,particleBinding,clearBinding;
         wgpu::Buffer underwaterBuffer,lensBuffer;
+        wgpu::Buffer screenSpaceAoBuffer;
+        wgpu::BindGroup screenSpaceAoBinding;
+        std::uint64_t screenSpaceAoBindingRevision_=0;
         UnderwaterUniform underwaterShadow{};
         bool underwaterValid=false;
         std::uint64_t underwaterRevision=0;
