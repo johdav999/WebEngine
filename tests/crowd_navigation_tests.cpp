@@ -22,4 +22,73 @@ void failure(){Scene scene;auto& floor=box(scene,{0,-.5f,0},{5,.5f,4});scene.syn
 }
 void demo(){Scene scene;auto& camera=scene.addChild<CameraComponent>("Camera");OrbitController orbit(camera);CrowdDemo demo;demo.start(scene,orbit);for(int i=0;i<60;++i){demo.prepare(scene,1./60);scene.fixedUpdate(1./60);}demo.door(scene,true);for(int i=0;i<1800;++i){demo.prepare(scene,1./60);scene.fixedUpdate(1./60);}for(const auto& a:demo.agents(scene)){std::cout<<"Demo state "<<int(a.status)<<" at "<<a.position.x<<","<<a.position.z<<'\n';check(a.status==NavigationStatus::Arrived,"Eight-agent demo failed to arrive");}demo.stop(scene,orbit);check(!demo.active(),"Demo failed to restore playground");}
 void segment(){Scene scene;box(scene,{0,-.5f,0},{5,.5f,5});scene.synchronize();const std::array obstacles={NavMeshObstacle{{-.7f,0,-1.5f},{.7f,2,1.5f}}};const auto mesh=NavMesh::bakeWithObstacles(scene,obstacles);check(!mesh->canTraverseSegment({-2,0,0},{2,0,0}),"Avoidance segment crossed a carved hole");check(mesh->canTraverseSegment({-2,0,3},{2,0,3}),"Open local segment rejected");rejects([&]{mesh->canTraverseSegment({std::numeric_limits<float>::quiet_NaN(),0,0},{});});const std::array bad={NavMeshObstacle{{1,0,0},{0,1,1}}};rejects([&]{NavMesh::bakeWithObstacles(scene,bad);});}
-int main(){try{crossing();fourWay();dynamicObstacle();lifecycle();failure();segment();demo();std::cout<<"Crowd/dynamic navigation tests passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+void incrementalTiles() {
+    Scene scene;
+    auto& floor=box(scene,{20,-.5f,5},{20,.5f,4});
+    auto& gate=box(scene,{15,1,15},{.65f,1,4.25f},BodyMotion::Kinematic);
+    auto& body=*gate.getComponent<RigidBodyComponent>();
+    DynamicNavigationSettings settings;
+    settings.build.cellSize=.25f;
+    settings.tiles=NavMeshTileLayout{.origin={0,-1,0},.top=4,.cells=40,.columns=4,.rows=1};
+    settings.rebuildInterval=0;
+    DynamicNavigation navigation(settings);
+    navigation.track(scene,body.id());
+    check(!navigation.prepare(scene,0)&&navigation.stats().pendingTiles==3,"Initial tile budget was ignored");
+    navigation.cancelPending();
+    check(!navigation.prepare(scene,0)&&navigation.stats().pendingTiles==3&&navigation.stats().cancelled,
+        "Cancelled navigation work advanced");
+    navigation.retry();
+    for(int i=0;i<2;++i) {
+        check(!navigation.prepare(scene,0)&&navigation.stats().tilesLastPrepare==1&&
+            !navigation.source()->surface(),"Partial tile snapshot published");
+    }
+    if(!navigation.prepare(scene,0))throw std::runtime_error("Tile assembly failed: "+navigation.stats().error);
+    const auto old=std::dynamic_pointer_cast<const NavMesh>(navigation.source()->surface());
+    const WaypointSearchSettings query{.expansionBudget=256,.segmentBudget=256};
+    const auto cross=[&](const NavigationSurface& surface){return surface.findPath({3,0,5},{37,0,5},query);};
+    const auto distant=[&](const NavigationSurface& surface){return surface.findPath({32,0,3},{37,0,7},query);};
+    check(old&&cross(*old).status==PathStatus::Complete,"Could not cross a stitched tile seam");
+    check(old->canTraverseSegment({3,0,5},{37,0,5}),"Walkability ray stopped at a stitched tile seam");
+    const auto before=distant(*old);
+    check(before.status==PathStatus::Complete,"Far tile path is missing");
+    auto pose=gate.transform;pose.position.z=5;
+    body.teleport(pose);
+    check(navigation.prepare(scene,0)&&navigation.stats().tilesLastPrepare==1&&navigation.stats().tileBuilds==5,
+        "Gate movement did not publish a one-tile change");
+    check(cross(*navigation.source()->surface()).status==PathStatus::Unreachable,"Closed gate allowed a cross-tile route");
+    check(cross(*old).status==PathStatus::Complete,"Publication mutated a retained snapshot");
+    const auto after=distant(*navigation.source()->surface());
+    check(after.status==PathStatus::Complete&&before.points.size()==after.points.size()&&
+        std::ranges::equal(before.points,after.points,[](Vec3 a,Vec3 b){return length(a-b)<1e-5f;}),
+        "A distant route changed geometry after an unrelated tile update");
+
+    const auto closed=navigation.source()->surface();
+    pose.position.x=25;body.teleport(pose);
+    check(!navigation.prepare(scene,0)&&navigation.stats().pendingTiles==1&&
+        !navigation.source()->ready()&&navigation.source()->surface()==closed,
+        "Cross-region motion partially published instead of waiting for both dirty tiles");
+    pose.position.z=15;body.teleport(pose);
+    check(navigation.prepare(scene,0)&&navigation.stats().tilesLastPrepare==1&&
+        cross(*navigation.source()->surface()).status==PathStatus::Complete,"Opening the gate failed to reconnect the route");
+    const PhysicsBounds localized{{32,-1,1},{34,2,8}};
+    navigation.invalidate(localized);
+    auto& crate=box(scene,{33,1,5},{.6f,1,.6f});
+    check(navigation.prepare(scene,0)&&navigation.stats().tilesLastPrepare==1,"Local static topology change rebaked other tiles");
+    check(!std::dynamic_pointer_cast<const NavMesh>(navigation.source()->surface())->project({33,0,5},.1f),
+        "Regional static change did not update queries");
+    navigation.invalidate(localized);crate.destroy();
+    check(navigation.prepare(scene,0)&&navigation.stats().tilesLastPrepare==1,"Removed static support failed to publish");
+
+    const auto previous=navigation.source()->surface();
+    navigation.invalidate();floor.enabled=false;
+    for(int i=0;i<4;++i)check(!navigation.prepare(scene,0),"Empty tiled scene replaced the published surface");
+    check(navigation.stats().failures==1&&!navigation.source()->ready()&&navigation.source()->surface()==previous,
+        "Tile failure changed the prior immutable surface");
+    navigation.prepare(scene,0);
+    check(navigation.stats().failures==1,"Failed tiled preparation retried without input");
+    navigation.invalidate();floor.enabled=true;
+    for(int i=0;i<4;++i)navigation.prepare(scene,0);
+    check(navigation.source()->ready()&&cross(*navigation.source()->surface()).status==PathStatus::Complete,
+        "Restored floor failed to reconnect the route");
+}
+int main(){try{crossing();fourWay();dynamicObstacle();lifecycle();failure();segment();incrementalTiles();demo();std::cout<<"Crowd/dynamic navigation tests passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

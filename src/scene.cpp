@@ -13,6 +13,8 @@
 #include "engine/character_motor_component.hpp"
 #include "engine/camera_component.hpp"
 #include "engine/selection.hpp"
+#include "engine/terrain.hpp"
+#include "engine/render_quality.hpp"
 #include <limits>
 #include <atomic>
 
@@ -46,6 +48,44 @@ void Scene::setReflectionProbe(std::shared_ptr<const ReflectionProbeSnapshot> sn
     if(snapshot==reflectionProbe_) return;
     if(snapshot) snapshot->validate();
     reflectionProbe_=std::move(snapshot);
+}
+void PostProcessVolume::validate() const {
+    const auto valid=[](Vec3 v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);};
+    if(!valid(minimum)||!valid(maximum)||minimum.x>=maximum.x||minimum.y>=maximum.y||minimum.z>=maximum.z||
+       !std::isfinite(blendDistance)||blendDistance<0||!std::isfinite(weight)||weight<0||weight>1)
+        throw std::invalid_argument("Invalid post-process volume");
+    PostProcessing candidate;
+    if(exposure)candidate.exposure=*exposure;
+    if(bloomStrength)candidate.bloomStrength=*bloomStrength;
+    if(saturation)candidate.saturation=*saturation;
+    if(contrast)candidate.contrast=*contrast;
+    if(localExposureStrength)candidate.localExposure.strength=*localExposureStrength;
+    candidate.validate();
+}
+PostProcessing blendPostProcessing(PostProcessing result,std::span<const PostProcessVolume> volumes,Vec3 position) {
+    if(!std::isfinite(position.x)||!std::isfinite(position.y)||!std::isfinite(position.z))return result;
+    for(const auto& volume:volumes) {
+        const Vec3 delta{std::max({volume.minimum.x-position.x,0.f,position.x-volume.maximum.x}),
+                         std::max({volume.minimum.y-position.y,0.f,position.y-volume.maximum.y}),
+                         std::max({volume.minimum.z-position.z,0.f,position.z-volume.maximum.z})};
+        const float distance=std::hypot(delta.x,delta.y,delta.z);
+        const float t=distance==0?1:volume.blendDistance>0?std::max(0.f,1-distance/volume.blendDistance):0;
+        const auto amount=t*t*(3-2*t)*volume.weight;
+        if(volume.exposure)result.exposure=std::lerp(result.exposure,*volume.exposure,amount);
+        if(volume.bloomStrength)result.bloomStrength=std::lerp(result.bloomStrength,*volume.bloomStrength,amount);
+        if(volume.saturation)result.saturation=std::lerp(result.saturation,*volume.saturation,amount);
+        if(volume.contrast)result.contrast=std::lerp(result.contrast,*volume.contrast,amount);
+        if(volume.localExposureStrength)result.localExposure.strength=
+            std::lerp(result.localExposure.strength,*volume.localExposureStrength,amount);
+    }
+    return result;
+}
+void Scene::setPostProcessVolumes(std::vector<PostProcessVolume> volumes) {
+    requireIdle();
+    if(volumes.size()>32)throw std::invalid_argument("Too many post-process volumes");
+    for(const auto& volume:volumes)volume.validate();
+    std::stable_sort(volumes.begin(),volumes.end(),[](const auto& a,const auto& b){return a.priority<b.priority;});
+    postProcessVolumes_=std::move(volumes);
 }
 void Scene::reserveSubtreeHandles(const Node& node) {
     std::size_t actorCount=0,componentCount=0;
@@ -335,15 +375,19 @@ void Scene::collect(SceneFrame& frame,std::uint32_t visibilityMask,const Frustum
                 if(bounds.valid) visible=context.frustum->intersectsTransformedAabb(bounds.minimum,bounds.maximum,world);
             }
             frame.culledMeshes+=!visible;
+            const auto* terrain=dynamic_cast<const TerrainComponent*>(mesh);
             std::uint32_t partIndex=0;
             auto materialDraw=[&](std::size_t slot,std::uint32_t first,std::uint32_t count) {
                 auto material=mesh->resolvedMaterial(slot,false);
+                if(terrain)terrain->applySurfacePage(material);
                 const Vec3 color{mesh->color.x*material.baseColor.x,mesh->color.y*material.baseColor.y,mesh->color.z*material.baseColor.z};
                 const auto blend=material.alphaMode==AlphaMode::Blend ? BlendMode::Alpha : material.alphaMode==AlphaMode::Additive ? BlendMode::Additive : BlendMode::Opaque;
                 const Vec3 x{world.m[0],world.m[1],world.m[2]},y{world.m[4],world.m[5],world.m[6]},z{world.m[8],world.m[9],world.m[10]};
                 appendDraw({mesh->mesh,world,color,mesh->layer,material.baseColorTexture,first,count,normal,skin,blend,mesh->opacity*material.opacity,std::move(material),dot(x,cross(y,z))<0,
                     mesh->castsShadow&&mesh->layer==RenderLayer::World&&blend==BlendMode::Opaque,mesh->receivesShadow&&mesh->layer==RenderLayer::World,visible,morph,mesh->allowInstanceReordering,
                     mesh->mesh,bounds,mesh->id(),partIndex++,mesh->lodPolicy,mesh->receivesDecals,mesh->visibilityMask});
+                if(terrain&&terrain->asset()->data().holes.empty())
+                    frame.meshes.back().terrainLodMorphBand=terrain->lodMorphBand();
             };
             if(mesh->mesh->parts.empty()) materialDraw(0,0,static_cast<std::uint32_t>(mesh->mesh->indices.size()));
             else for(const auto& part:mesh->mesh->parts) {
@@ -375,9 +419,17 @@ void Scene::collect(SceneFrame& frame,std::uint32_t visibilityMask,const Frustum
             const auto lightDirection=normalized(transformDirection(world,light->direction)),lightPosition=transformPoint(world,{});
             for(float value:{lightDirection.x,lightDirection.y,lightDirection.z,lightPosition.x,lightPosition.y,lightPosition.z})if(!std::isfinite(value))throw std::invalid_argument("Invalid world light pose");
             if(light->type!=LightType::Point&&dot(lightDirection,lightDirection)<.5f)throw std::invalid_argument("Singular world light direction");
+            Vec3 areaRight=light->areaRight;
+            if(light->type==LightType::Rectangle) {
+                const Vec3 width=normalized(transformDirection(world,light->areaRight));
+                const Vec3 inPlane=width-lightDirection*dot(width,lightDirection);
+                if(dot(inPlane,inPlane)<1e-10f||!std::isfinite(dot(inPlane,inPlane)))
+                    throw std::invalid_argument("Singular world rectangle width axis");
+                areaRight=normalized(inPlane);
+            }
             const auto capacity=frame.lights.capacity();
             frame.lights.push_back({light->type,lightPosition,lightDirection,light->color,light->intensity,light->range,
-                light->shadow,transformPoint(world,light->shadow.center),light->innerAngle,light->outerAngle,light->priority,light->id()});
+                light->shadow,transformPoint(world,light->shadow.center),light->innerAngle,light->outerAngle,light->priority,light->id(),light->areaSize,areaRight});
             frame.storageGrowths+=capacity!=frame.lights.capacity();
         }
     },Mat4::identity(),&frame.transformRebuilds);

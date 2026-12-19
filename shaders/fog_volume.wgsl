@@ -1,7 +1,7 @@
 override fogLightCacheEnabled:bool=false;
 fn fogVolumeLightEligible(index:i32) -> bool {
     let light=frame.lights[u32(index)];
-    return light.colorIntensity.w>0 && (light.positionType.w<0.5 || light.positionType.w>1.5);
+    return light.colorIntensity.w>0 && (light.positionType.w<0.5 || (light.positionType.w>1.5 && light.positionType.w<2.5));
 }
 fn fogVolumeLightIndices() -> vec4i {
     // Prefer mapped lights, counting a light with multiple cascades only once.

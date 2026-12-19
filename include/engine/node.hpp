@@ -73,6 +73,7 @@ protected:
 private:
     friend class ClothingInstance;
     friend class FoliageStream;
+    friend class ProceduralStream;
     friend class MeshInstancesComponent;
     friend class ReplayGhost;
     friend class ArchiveCodec;
@@ -82,9 +83,11 @@ private:
     friend class net::PrefabSpawner;
     friend class AnimationLibrary;
     friend class RouteComponent;
+    friend class RuntimeMeshComponent;
     friend class RegionStream;
     friend class RegionManifestComponent;
     friend class TerrainStream;
+    friend class TerrainComponent;
     friend class TerrainPagedStream;
     friend void applyTerrainEdit(Actor&,const TerrainEdit&);
     std::string savedId_;

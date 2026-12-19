@@ -27,6 +27,7 @@
 namespace engine {
 class GuiSystem;
 class GuiRenderer;
+class RenderPreparationWork;
 class WebGpuRenderer {
 public:
     WebGpuRenderer(Scene& scene,WebGpuHost& host);
@@ -54,6 +55,7 @@ public:
     void refreshQualityReport() { reportState(ready_ ? "ready" : failed_ ? "failed" : "initializing"); }
     void simulateDeviceLoss(); // Host may expose this through an opt-in acceptance fixture.
     void render(double updateMs=0,double intervalMs=0);
+    void setRenderPreparation(std::shared_ptr<RenderPreparationWork> work) {renderPreparation_=std::move(work);}
     void setAssetUploadBudget(UploadBudget budget) { budget.validate();uploadBudget_=budget; }
     const UploadBudget& assetUploadBudget() const { return uploadBudget_; }
     void resetMeasurements();
@@ -94,6 +96,7 @@ private:
         wgpu::BindGroup binding;
         std::uint64_t bytes=0;
         bool compressed=false;
+        wgpu::TextureFormat format=wgpu::TextureFormat::Undefined;
         TextureMipRange mips;
         const CompressedTexture* variant=nullptr; // Borrowed only while source is locked.
         std::vector<TextureMip> generated;
@@ -116,6 +119,7 @@ private:
         RenderSurfaceHandle source;
         wgpu::Texture color,depth;
         wgpu::TextureView colorView,sampledView,depthView;
+        std::unique_ptr<GuiRenderer> guiRenderer;
         std::uint64_t id=0,encodedFrame=0;
         bool ready=false;
     };
@@ -123,6 +127,7 @@ private:
     bool resourcesReady(const MeshDraw& draw,const GpuRenderSurface* surface=nullptr) const;
     GpuRenderSurface* prepareRenderSurface(const RenderSurfaceHandle& target);
     const GpuRenderSurface* sampleRenderSurface(const Material& material) const;
+    void recordGuiPass(const GuiRenderer& renderer);
     struct GpuMaterial {
         wgpu::Buffer buffer;wgpu::BindGroup binding;
         std::array<std::shared_ptr<const Texture>,9> sources;
@@ -197,7 +202,8 @@ private:
     wgpu::RenderPipeline bloomPipeline_,postPipeline_;
     std::array<wgpu::RenderPipeline,2> lensPipelines_;
     wgpu::Buffer postBuffer_,neutralLensBuffer_;
-    std::array<float,8> postValues_{};
+    using PostValues=std::array<float,16>;
+    PostValues postValues_{};
     std::uint32_t postWidth_=0,postHeight_=0;
     void drawPost(wgpu::CommandEncoder&,wgpu::TextureView,double intervalMs);
 
@@ -233,6 +239,11 @@ private:
     std::array<wgpu::RenderPipeline,2> capturePipelines_;
     wgpu::RenderPipeline waterPresentPipeline_;
     wgpu::BindGroup captureBinding_;
+    wgpu::RenderPipeline screenSpaceAoPipeline_;
+    std::uint32_t screenSpaceAoSamples_=0;
+    bool screenSpaceAoHdr_=false;
+    std::uint64_t screenSpaceAoRevision_=0;
+    void drawScreenSpaceAo(wgpu::CommandEncoder&,wgpu::TextureView,const ResolvedRenderView&,const Mat4&);
     void createWaterPipelines();
     void prepareWaterTargets(bool required);
     enum class SnapshotUse { Water,Underwater,ScreenReflection };
@@ -313,7 +324,10 @@ private:
         ViewLightSelection lightSelection;
         FxFrame fxFrame;
         wgpu::BindGroup binding,reflectionBinding,underwaterBinding,particleBinding,clearBinding;
-        wgpu::Buffer underwaterBuffer,lensBuffer;
+        wgpu::Buffer underwaterBuffer,lensBuffer,postVolumeBuffer;
+        wgpu::Buffer screenSpaceAoBuffer;
+        wgpu::BindGroup screenSpaceAoBinding;
+        std::uint64_t screenSpaceAoBindingRevision_=0;
         UnderwaterUniform underwaterShadow{};
         bool underwaterValid=false;
         std::uint64_t underwaterRevision=0;
@@ -336,7 +350,7 @@ private:
         std::vector<ParticleInstance> particleShadow;
         std::vector<RibbonVertex> ribbonShadow;
         FogUniform fog;
-        std::array<std::byte,2880> frameUniformShadow{};
+        std::array<std::byte,4432> frameUniformShadow{};
         std::array<wgpu::Buffer,maxShadowLights> shadowBuffers;
         std::array<wgpu::BindGroup,maxShadowLights> shadowBindings;
         std::array<Mat4,maxShadowLights> shadowMatrices{};
@@ -376,6 +390,9 @@ private:
     std::array<TimingSlot,3> timingSlots_{};
     PerformanceMonitor measurements_;
     FrameCounters counters_{};
+    std::shared_ptr<RenderPreparationWork> renderPreparation_;
+    std::shared_ptr<const int> preparationDevice_;
+    void serviceRenderPreparation();
     ViewLighting reportedLighting_;
     double lastReportMs_=-1000,lastGpuSampleMs_=-1000;
     double resourceMs_=0;
@@ -398,6 +415,8 @@ private:
     GpuMesh& upload(const std::shared_ptr<const Mesh>& mesh);
     wgpu::Buffer clusterSourceIndices(const std::shared_ptr<const Mesh>& mesh);
     GpuTexture& uploadTexture(const std::shared_ptr<const Texture>& texture,TextureSemantic semantic=TextureSemantic::Color,bool material=false);
+    MaterialTextureBudget materialTextureBudget_;
+    void allocateTextureImage(GpuTexture&,const Texture&,std::span<const TextureUploadLevel>);
     void writeTextureMip(GpuTexture& texture,std::uint32_t mip,const TextureUploadLevel& level);
     void updateTextureView(GpuTexture& texture);
     void promoteTextureMips();

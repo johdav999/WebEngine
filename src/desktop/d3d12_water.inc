@@ -54,6 +54,7 @@ void drawUnderwater(Frame& frame,ID3D12Resource* source,D3D12_CPU_DESCRIPTOR_HAN
 }
 void drawReflection(Frame& frame,const RenderFrame& collected,D3D12_GPU_VIRTUAL_ADDRESS objects,const WaterReflection& reflection,const FrameConstants& constants,const D3D12_RECT& rect,const D3D12_VIEWPORT& viewport,const SkyConstants* cloudSky){
     auto mirrored=constants;mirrored.viewProjection=constants.reflectionViewProjection;mirrored.reflectionOptions={0,1,0,0};
+    mirrored.clusteredDepthOptions[0]=0; // The main-view grid does not describe the reflected camera.
     const auto eye=transformPoint(reflection.mirror,{constants.cameraEnvironment[0],constants.cameraEnvironment[1],constants.cameraEnvironment[2]});mirrored.cameraEnvironment[0]=eye.x;mirrored.cameraEnvironment[1]=eye.y;mirrored.cameraEnvironment[2]=eye.z;
     if(cloudSky&&constants.cloud.layer[3]>.5f) {
         mirrored.inverseViewProjection=inverse(mirrored.viewProjection);

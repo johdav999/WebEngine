@@ -121,6 +121,49 @@ must outlive the widgets; detach browser/renderer references before destruction.
 Explicit sizing, clipping and existing font limitations remain unchanged; there
 is no general custom measurement/layout hook or arbitrary semantic-role plugin.
 
+## Data-backed scrolling lists
+
+`GuiList` uses the normal `ScrollPanel` viewport, scale and clipping. Give the
+list its explicit or stretched viewport size and supply stable nonzero keys.
+The engine creates a button only for each row intersecting the clipped
+viewport. Its fixed row height is in design units. The label is visible and
+the optional description supplies additional details to accessibility clients.
+
+```cpp
+auto& routes = panel.add<GuiList>(32);
+routes.setSize({300, 240});
+routes.setAccessibleName("Routes");
+routes.setItems({{51, "Lübeck–Rostock", "Two stops"},
+                 {83, "Lübeck–Visby", "Unavailable", false}});
+routes.setSelectedItem(51);
+routes.onItemActivated([&view](GuiListItemId id) { view.openRoute(id); });
+```
+
+Wheel and drag move the viewport. Tab enters or leaves the list as a single
+stop. Up, Down, Page Up, Page Down, Home and End move the current row through
+enabled items and reveal it. A click, Enter, Space or accessible button action
+selects the item and invokes the callback once. `setSelectedItem` supports
+programmatic synchronization with the application and leaves focus and scroll
+where they are. `currentItem()` reports the logical navigation key even while
+the row is offscreen.
+
+`setItems()` validates keys and UTF-8 before replacing the ordered snapshot.
+Selection survives when the corresponding item survives. The navigation key
+also survives while its item remains enabled.
+A surviving leading item anchors scroll with its fractional row offset. For
+a removed leading item the previous numeric offset is clamped. A still-visible
+row keeps its widget ID across reordering and label changes. A row reentering
+the viewport gets a fresh widget ID so outstanding accessible actions cannot
+activate an unrelated item. Include a layout pass after changing the data
+before drawing or inspecting the new viewport.
+
+The list owns its realized children. Set list data or existing widget
+properties from the activation callback and let the next normal layout apply
+the new model. The same row geometry and semantics serve browser and Windows.
+Use the native `gui` test for stable IDs, keyboard and pointer arbitration,
+and the 10,000-item fixture. Open `?gui=1&guiList=1` for the live 1,000-item
+fixture and run `node scripts/gui-list-smoke.cjs` against its served build.
+
 ## Browser semantics and validation
 
 `GuiRole::Checkbox` and `GuiRole::Slider` append to the existing role values.

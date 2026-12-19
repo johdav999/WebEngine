@@ -13,8 +13,9 @@ D3D12_GPU_VIRTUAL_ADDRESS instanceObjects(Frame& frame,RenderFrame& collected,st
     if(grow||!collected.objectUploads().empty())transition(*list_.Get(),gpu.image.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     return gpu.image->GetGPUVirtualAddress();
 }
-void drawBatch(Frame& frame,const RenderFrame& collected,const InstanceBatch& batch,D3D12_GPU_VIRTUAL_ADDRESS objects,bool shadow=false,const ShadowBatch* selected=nullptr){
+void drawBatch(Frame& frame,const RenderFrame& collected,const InstanceBatch& batch,D3D12_GPU_VIRTUAL_ADDRESS objects,
+               bool shadow=false,const ShadowBatch* selected=nullptr,ID3D12Resource* indirect=nullptr,UINT64 indirectOffset=0){
     auto source=collected.batchDraw(batch);
     if(selected){source.mesh=selected->mesh;source.firstIndex=selected->firstIndex;source.indexCount=selected->indexCount;}
-    draw(frame,source,shadow,batch.instanceCount,objects+std::size_t(batch.firstInstance)*RenderFrame::objectStride);
+    draw(frame,source,shadow,batch.instanceCount,objects+std::size_t(batch.firstInstance)*RenderFrame::objectStride,indirect,indirectOffset);
 }

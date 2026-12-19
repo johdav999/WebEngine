@@ -13,7 +13,7 @@ void cone(float range,float inner,float outer){
 }
 void LightComponent::validate() const { Component::validate();validateSettings(); }
 void LightComponent::validateSettings() const {
-    if(type<LightType::Directional||type>LightType::Spot||!finite(color)||color.x<0||color.y<0||color.z<0
+    if(type<LightType::Directional||type>LightType::Rectangle||!finite(color)||color.x<0||color.y<0||color.z<0
         ||!std::isfinite(intensity)||intensity<0||!std::isfinite(range)||range<=0||!finite(direction)
         ||!std::isfinite(dot(direction,direction))||(type!=LightType::Point&&dot(direction,direction)<1e-12f)
         ||priority< -100||priority>100)
@@ -21,6 +21,14 @@ void LightComponent::validateSettings() const {
     cone(range,innerAngle,outerAngle);shadow.validate();
     if(type==LightType::Spot&&range<.001f)throw std::invalid_argument("Spotlight range must be at least .001 metres");
     if(shadow.enabled&&type==LightType::Point)throw std::invalid_argument("Point-light shadow maps are unsupported");
+    if(shadow.enabled&&type==LightType::Rectangle)throw std::invalid_argument("Rectangle shadow maps are unsupported");
+    if(!std::isfinite(areaSize.x)||areaSize.x<.001f||areaSize.x>10000||
+       !std::isfinite(areaSize.y)||areaSize.y<.001f||areaSize.y>10000||
+       !finite(areaRight)||!std::isfinite(dot(areaRight,areaRight)))
+        throw std::invalid_argument("Invalid rectangle size or width axis");
+    if(type==LightType::Rectangle&&(range<.001f||dot(areaRight,areaRight)<1e-12f||
+        std::abs(dot(normalized(areaRight),normalized(direction)))>.99999f))
+        throw std::invalid_argument("Rectangle range and nonparallel width axis are required");
 }
 float spotlightAttenuation(float distance,float cosine,float range,float inner,float outer){
     cone(range,inner,outer);

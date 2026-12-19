@@ -15,11 +15,121 @@ struct Fixture {
     void complete(int i,RegionPart p){const auto key=p==RegionPart::Visual?manifest->data().regions[i].visualAsset:manifest->data().regions[i].collisionAsset;bool found=false;for(auto& [id,c]:pending)if(id==key&&!c.cancelled()){c.complete(exampleRegionSource(i,p));found=true;}check(found,"Expected pending source");assets.update();}
     void pump(RegionStream& s,std::span<const RegionInterest> interests,int n=4){for(int j=0;j<n;++j){assets.update();s.update(interests);}}
 };
+
+void checkHlod() {
+    Fixture fixture;
+    const RegionHlodRecord rules[]={{"road0","example/road/0/proxy",20,30,65536}};
+    const RegionInterest interests[]={{"road0"}};
+    const RegionBounds query{{-1,-1,-3},{1,4,3}};
+    const Vec3 close{},distant{80,0,0},between{35,0,0};
+    fixture.assets.registerAsset<RegionSource>(AssetId{rules[0].proxyAsset},[&](AssetLoadContext context){
+        fixture.pending.emplace_back(rules[0].proxyAsset,context);
+        return AssetCancel{};
+    });
+    const auto proxyRequest=[&] {
+        const auto match=std::find_if(fixture.pending.rbegin(),fixture.pending.rend(),[&](const auto& entry){
+            return entry.first==rules[0].proxyAsset&&!entry.second.cancelled();
+        });
+        check(match!=fixture.pending.rend(),"Expected pending HLOD proxy");
+        return match->second;
+    };
+    auto invalid=rules[0];
+    invalid.enterDetailDistance=invalid.enterProxyDistance;
+    rejects([&]{RegionStream bad(fixture.scene,fixture.assets,fixture.manifest,{},std::span{&invalid,1});});
+    RegionStreamSettings budget;
+    budget.maxReservedBytes=3072;
+    rejects([&]{RegionStream bad(fixture.scene,fixture.assets,fixture.manifest,budget,rules);});
+    RegionStream stream(fixture.scene,fixture.assets,fixture.manifest,{},rules);
+    auto update=[&](Vec3 view){fixture.assets.update();stream.updateHlod(view,interests);};
+    update(close);
+    update(close);
+    fixture.complete(0,RegionPart::Visual);
+    fixture.complete(0,RegionPart::Collision);
+    update(close);
+    const auto* detail=dynamic_cast<const Actor*>(stream.resolve("road0",RegionPart::Visual,"road"));
+    check(detail&&fixture.scene.collect().meshes.size()==2&&stream.collisionReady(query),"Near cell submits original meshes and collision");
+    const auto detailId=detail->id();
+    const auto* collision=stream.resolve("road0",RegionPart::Collision,"road");
+    const auto saved=SceneArchive::save(fixture.scene);
+
+    update(distant);
+    update(distant);
+    auto cancelled=proxyRequest();
+    check(stream.residency()[0].proxy==RegionStatus::Loading&&fixture.scene.findActor(detailId),"Near visuals stay bound while proxy loads");
+    update(close);
+    fixture.assets.update();
+    check(cancelled.cancelled()&&stream.residency()[0].proxy==RegionStatus::Absent,"Reversing the camera cancels the obsolete request");
+    cancelled.complete(RegionSource::create(RegionPart::Proxy,{std::byte{1}}));
+    update(close);
+    check(stream.visualReady("road0")&&stream.stats().failed==0,"Late completion of an obsolete proxy is inert");
+
+    update(distant);
+    update(distant);
+    proxyRequest().complete(RegionSource::create(RegionPart::Proxy,{std::byte{1}}));
+    update(distant);
+    check(stream.residency()[0].proxy==RegionStatus::Failed&&!stream.residency()[0].proxyError.empty()&&
+          fixture.scene.findActor(detailId),"Invalid proxy retains the last valid representation");
+    fixture.assets.collectUnused();
+    stream.retryFailed();
+    update(distant);
+    update(distant);
+    Scene proxy;
+    auto& district=proxy.spawn("Distant road");
+    district.setSavedId("district");
+    district.addComponent<MeshComponent>("Distant silhouette",Mesh::cube());
+    const Actor* roots[]{&district};
+    proxyRequest().complete(RegionSource::capture(RegionPart::Proxy,roots));
+    update(distant);
+    const auto* far=dynamic_cast<const Actor*>(stream.resolve("road0",RegionPart::Proxy,"district"));
+    check(far&&far->archiveTransient()&&stream.regionOf(far->id())=="road0"&&
+          stream.residency()[0].representation==RegionVisualRepresentation::Proxy&&stream.visualReady("road0"),
+          "Far proxy publishes with a transient identity");
+    const auto proxyId=far->id();
+    check(!fixture.scene.findActor(detailId)&&fixture.scene.collect().meshes.size()==1,"A completed handoff renders only the replacement proxy");
+    check(stream.resolve("road0",RegionPart::Collision,"road")==collision&&stream.collisionReady(query)&&
+          SceneArchive::save(fixture.scene)==saved,"Proxy promotion preserves simulation and archives");
+    update(between);
+    check(fixture.scene.findActor(proxyId)&&stream.residency()[0].representation==RegionVisualRepresentation::Proxy,"Hysteresis avoids swapping in the threshold band");
+    rejects([&]{stream.updateHlod({NAN,0,0},interests);});
+    update(close);
+    check(fixture.scene.findActor(proxyId)!=nullptr,"Proxy remains through the detailed replacement request");
+    update(close);
+    check(!fixture.scene.findActor(proxyId)&&fixture.scene.collect().meshes.size()==2&&
+          stream.residency()[0].representation==RegionVisualRepresentation::Detail,"Approaching restores detailed visuals at a publication boundary");
+    check(stream.resolve("road0",RegionPart::Collision,"road")==collision,"Returning to detail keeps the same collider handle");
+
+    check(stream.clear(),"Release the cell before testing a cold start");
+    fixture.assets.collectUnused();
+    update(distant);
+    update(distant);
+    proxyRequest().complete(RegionSource::create(RegionPart::Proxy,{std::byte{1}}));
+    update(distant);
+    check(!stream.visualReady("road0")&&stream.residency()[0].proxy==RegionStatus::Failed,"A cold failure does not expose a partial proxy");
+    update(distant);
+    update(distant);
+    fixture.complete(0,RegionPart::Visual);
+    update(distant);
+    check(stream.visualReady("road0")&&fixture.scene.collect().meshes.size()==2,"A cold proxy failure falls back to the available detail asset");
+
+    Fixture restricted;
+    RegionStreamSettings headroom;
+    headroom.maxReservedBytes=2*3*65536;
+    RegionStream budgeted(restricted.scene,restricted.assets,restricted.manifest,headroom,rules);
+    restricted.pump(budgeted,interests);
+    restricted.complete(0,RegionPart::Visual);
+    restricted.complete(0,RegionPart::Collision);
+    budgeted.updateHlod(close,interests);
+    budgeted.updateHlod(distant,interests);
+    check(budgeted.residency()[0].proxy==RegionStatus::WaitingBudget&&
+          budgeted.residency()[0].representation==RegionVisualRepresentation::Detail&&
+          budgeted.collisionReady(query)&&budgeted.stats().reservedBytes==headroom.maxReservedBytes,
+          "Overlap pressure retains previous visuals and collision without exceeding the budget");
+}
 }
 int main(){try{
  auto invalid=exampleRegionManifest()->data();invalid.regions.push_back(invalid.regions[0]);rejects([&]{RegionManifest::create(invalid);});invalid=exampleRegionManifest()->data();invalid.requiredOnRestore={"missing"};rejects([&]{RegionManifest::create(invalid);});invalid=exampleRegionManifest()->data();invalid.regions[0].bounds.maximum.x=-11;rejects([&]{RegionManifest::create(invalid);});
  RegionStreamSettings bad;bad.maxInFlight=0;rejects([&]{bad.validate();});RegionBounds query{{-1,-1,-3},{1,4,3}};
- Fixture f;f.scene.physics();EditorSession editor(f.scene);auto* manifest=f.scene.children()[0]->children()[0].get();editor.select(manifest->savedId());auto edited=f.manifest->data();edited.scope="other";auto replacement=RegionManifest::create(edited);check(editor.setRegionManifest(replacement),"Manifest editor command");check(editor.undo()&&editor.selectedRegionManifest()->manifest()==f.manifest&&editor.redo(),"Exact undo redo");check(editor.undo(),"Restore source manifest");auto bytes=SceneArchive::save(f.scene);check(bytes[8]==std::byte{41},"Archive current v41");auto round=SceneArchive::load(bytes);check(SceneArchive::save(*round.scene)==bytes,"Manifest exact persistence");
+ Fixture f;f.scene.physics();EditorSession editor(f.scene);auto* manifest=f.scene.children()[0]->children()[0].get();editor.select(manifest->savedId());auto edited=f.manifest->data();edited.scope="other";auto replacement=RegionManifest::create(edited);check(editor.setRegionManifest(replacement),"Manifest editor command");check(editor.undo()&&editor.selectedRegionManifest()->manifest()==f.manifest&&editor.redo(),"Exact undo redo");check(editor.undo(),"Restore source manifest");auto bytes=SceneArchive::save(f.scene);auto round=SceneArchive::load(bytes);check(SceneArchive::save(*round.scene)==bytes,"Manifest exact persistence");
  RegionStream stream(f.scene,f.assets,f.manifest);RegionInterest first[]={ {"road0"} };f.pump(stream,first);check(!stream.collisionReady(query),"Pending collision blocks movement");f.complete(0,RegionPart::Visual);stream.update(first);check(stream.visualReady("road0")&&!stream.collisionReady(query),"Visual ready is not collision ready");f.complete(0,RegionPart::Collision);stream.update(first);check(stream.collisionReady(query),"Collision ready after physics registration");check(f.scene.physics().raycast({0,3,0},{0,-1,0},10).has_value(),"Published Jolt collision query");
  const auto* root=dynamic_cast<const Actor*>(stream.resolve("road0",RegionPart::Visual,"road"));check(root&&root->archiveTransient()&&stream.regionOf(root->id())=="road0","Scoped source identity");const auto runtimeId=root->id();const auto saved=root->savedId();editor.select(root->savedId());check(!editor.propertyReadOnlyReason(*root).empty()&&!editor.setTransform({}),"Residents read only in editor");check(SceneArchive::save(f.scene)==bytes,"Resident caches omitted from scene and resource collection");rejects([&]{SceneArchive::duplicateSubtree(*root);});
  check(stream.clear(),"Unpinned clear");check(!f.scene.findActor(runtimeId),"Eviction invalidates handles");f.pump(stream,first);check(stream.visualReady("road0"),"Cached source reload");root=dynamic_cast<const Actor*>(stream.resolve("road0",RegionPart::Visual,"road"));check(root&&root->savedId()==saved&&root->id()!=runtimeId,"Stable saved ID fresh runtime handle");
@@ -69,5 +179,6 @@ int main(){try{
  Scene transformed;transformed.transform.position.x=1;AssetManager transformedAssets;rejects([&]{RegionStream badScene(transformed,transformedAssets,f.manifest);});EditorSession transformedEditor(transformed);rejects([&]{transformedEditor.createRegionManifest(f.manifest);});check(transformed.children().empty(),"Transformed scene rejects manifest before publication");
  RegionExample demo(exampleRegionManifest());demo.drive=true;demo.delayFrames=45;for(int i=0;i<330;++i)demo.advance();check(demo.peakSpeed>40&&demo.travel>150&&demo.car()->transform.position.y>0,"High speed vehicle traverses streamed collision");check(demo.stream->stats().evicted>0&&demo.stream->stats().residentRegions<=8,"Traversal evicts departed content within budget");
  RegionExample failure(exampleRegionManifest());failure.drive=true;failure.failCollision=1;for(int i=0;i<180;++i)failure.advance();check(failure.blocked>0&&failure.position()<17&&failure.position()>0&&failure.car()->transform.position.y>0,"Missing support gates high speed movement at border");failure.failCollision=-1;failure.stream->retryFailed();failure.assets.collectUnused();for(int i=0;i<100;++i)failure.advance();check(failure.position()>40,"Retry resumes retained driving speed safely");
+ checkHlod();
  std::cout<<checks<<" region streaming checks passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<"Region check "<<checks<<": "<<e.what()<<'\n';return 1;}}

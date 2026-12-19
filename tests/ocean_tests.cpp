@@ -1,4 +1,5 @@
 #include "engine/ocean.hpp"
+#include "engine/water_body.hpp"
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -12,9 +13,41 @@ template<class F> void rejects(F fn){bool rejected=false;try{fn();}catch(const s
 float distance(Vec3 a,Vec3 b){return std::sqrt(dot(a-b,a-b));}
 float energy(const OceanFrame& frame,float extent,float inner=0){float total=0;for(int z=-20;z<=20;++z)for(int x=-20;x<=20;++x){const Vec2 p{x*extent/40,z*extent/40};if(std::hypot(p.x,p.y)>=inner){const auto s=frame.sample(p);total+=s.displacement.y*s.displacement.y;}}return total;}
 float foamSum(const OceanFrame& frame,float extent){float total=0;for(int z=-20;z<=20;++z)for(int x=-20;x<=20;++x)total+=frame.sample({x*extent/40,z*extent/40}).foam;return total;}
+void waterBodies(){
+    const std::array profiles{
+        WaterBodyProfile{.region={{{0,0},{6,0},{6,5},{0,5}},-2},.flow={2,0},.blendDistance=2,.foamStrength=.9f},
+        WaterBodyProfile{.region={{{4,0},{10,0},{10,5},{4,5}},-4},.flow={0,0},.blendDistance=2,.foamStrength=.5f},
+    };
+    const auto water=WaterBodyField::create(profiles);
+    check(!water.sample({5,5.1f},0),"Water lookup leaked outside the shoreline");
+    check(std::abs(water.sample({2,2},1)->flow.x-2)<1e-5f,"River flow was lost");
+    check(std::abs(water.sample({5,2},1)->flow.x-1)<1e-5f,"Overlapping water currents did not blend continuously");
+    check(water.sample({5,.05f},1)->depth<.06f,"Nearshore depth does not attenuate waves");
+    check(water.sample({2,.4f},1)->foam!=water.sample({2,.4f},0)->foam,"Water foam does not move with flow");
+    const auto surface=water.buildSurface({4,2},1,{.nearSpacing=.75f,.farSpacing=2,.nearRadius=2});
+    check(surface.mesh->indices.size()>24&&surface.foam->pixels.size()==64*64*4,"No usable water render output");
+    double area=0;
+    for(std::size_t i=0;i<surface.mesh->indices.size();i+=3){
+        const auto a=surface.mesh->vertices[surface.mesh->indices[i]].position;
+        const auto b=surface.mesh->vertices[surface.mesh->indices[i+1]].position;
+        const auto c=surface.mesh->vertices[surface.mesh->indices[i+2]].position;
+        const auto projectedArea=cross(b-a,c-a).y*.5;
+        check(projectedArea>0,"Invalid generated triangle winding");
+        area+=projectedArea;
+    }
+    check(std::abs(area-50)<.0002,"Water join contains holes or duplicate surface area");
+    const auto elsewhere=water.buildSurface({9,2},1,{.nearSpacing=.75f,.farSpacing=2,.nearRadius=2});
+    check(surface.mesh->vertices.size()!=elsewhere.mesh->vertices.size()||
+          distance(surface.mesh->vertices.front().position,elsewhere.mesh->vertices.front().position)>0,
+          "Water focus did not adjust mesh detail");
+    const auto invalid=WaterBodyDetail{.nearSpacing=0};
+    rejects([&]{water.buildSurface({},0,invalid);});
+    rejects([&]{water.sample({0,0},std::numeric_limits<double>::infinity());});
+}
 }
 int main(){try{
     const auto started=std::chrono::steady_clock::now();
+    waterBodies();
     OceanSettings settings;settings.resolution=32;settings.periods={64,16,4};settings.wakeExtent=16;
     OceanSimulation ocean(settings);check(!ocean.frame(),"New ocean unexpectedly published a frame");
     auto a=ocean.update(1);check(a==ocean.update(1),"Paused ocean rebuilt identical frame");

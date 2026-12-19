@@ -7,6 +7,7 @@ EM_JS(int, gui_extensions_requested, (), { return new URLSearchParams(location.s
 EM_JS(int, gui_settings_requested, (), { return new URLSearchParams(location.search).get('guiSettings') === '1'; });
 EM_JS(int, gui_theme_requested, (), { return new URLSearchParams(location.search).get('guiTheme') === '1'; });
 EM_JS(int, gui_layout_requested, (), { return new URLSearchParams(location.search).get('guiLayout') === '1'; });
+EM_JS(int, gui_list_requested, (), { return new URLSearchParams(location.search).get('guiList') === '1'; });
 namespace engine {
 namespace {
 std::unique_ptr<GuiSystem> demo;
@@ -40,6 +41,21 @@ protected:
 void buildGuiDemo(std::function<void()> resetCamera) {
     if(!gui_demo_requested()) return;
     demo=std::make_unique<GuiSystem>();
+    if(gui_list_requested()) {
+        auto& panel=demo->root().add<Panel>();
+        panel.setPosition({20,20});panel.setSize({300,300});panel.setPadding(12);panel.setLayout(VerticalLayout{8});
+        auto& status=panel.add<TextLabel>("Choose a route");
+        status.setStretch(true);status.setSize({0,28});status.setLiveRegion(true);
+        auto& list=panel.add<GuiList>(32);
+        list.setStretch(true);list.setSize({0,224});list.setAccessibleName("Routes");
+        list.setAccessibleDescription("Use the arrow, page, Home and End keys to move. Press Enter to select a route.");
+        std::vector<GuiListItem> routes;
+        for(GuiListItemId id=1;id<=1000;++id) routes.push_back({id,"Route "+std::to_string(id),{},id!=3});
+        list.setItems(std::move(routes));
+        list.onItemActivated([&status](auto id){ status.setText("Selected route "+std::to_string(id)); });
+        attachBrowserGui(demo.get());
+        return;
+    }
     auto& panel=demo->root().add<Panel>();panel.setPosition({20,20});panel.setSize({312,338});panel.setPadding(16);panel.setLayout(VerticalLayout{8});
     auto& header=panel.add<Panel>();header.setSize({280,52});header.setLayout(HorizontalLayout{12});
     header.style.background={0,0,0,0};header.style.border={0,0,0,0};

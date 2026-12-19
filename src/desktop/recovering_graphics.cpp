@@ -16,10 +16,10 @@ class RecoveringGraphics final:public DesktopGraphics {
     std::string terminal_,reason_,captureError_;
     std::vector<DesktopView> handles(Scene* scene,std::span<const RenderView> views)const{
         RenderViews checked;checked.set(views);if(views.size()>32)throw std::invalid_argument("D3D12 view budget exceeded");
-        std::vector<DesktopView> result;for(const auto& v:views){if(!scene||v.camera->scene()!=scene)throw std::invalid_argument("Recovery camera must belong to its scene");result.push_back({v.camera->id(),v.clearColor,v.skyEnabled,v.fogEnabled,v.target,v.refreshSurface});}return result;
+        return storeDesktopViews(scene,views);
     }
     std::vector<RenderView> resolve()const{
-        std::vector<RenderView> result;if(scene_)for(const auto& v:views_)if(auto* c=dynamic_cast<CameraComponent*>(scene_->findComponent(v.camera)))result.push_back({c,v.clearColor,v.skyEnabled,v.fogEnabled,v.target,v.refreshSurface});return result;
+        return resolveDesktopViews(*scene_,views_,false);
     }
     void retire(){
         if(!active_)return;frames_+=active_->diagnostics().presentedFrames;
@@ -45,7 +45,7 @@ public:
     RecoveringGraphics(DesktopGraphicsFactory factory,const RenderQuality& q,std::function<double()> clock):factory_(std::move(factory)),now_(std::move(clock)),quality_(q){
         q.validate();if(!factory_)throw std::invalid_argument("Missing D3D12 recovery factory");
         if(!now_)now_=[] {return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();};
-        empty_.backend=RenderBackend::Direct3D12;empty_.pbr=empty_.shadowMaps=empty_.instancing=empty_.spotLights=empty_.spotLightShadows=false;
+        empty_.backend=RenderBackend::Direct3D12;empty_.pbr=empty_.shadowMaps=empty_.instancing=empty_.spotLights=empty_.spotLightShadows=empty_.rectangleLights=false;
         acquire();if(active_)attempts_=0;
     }
     ~RecoveringGraphics()override{if(active_)active_->bind(nullptr,{});}
@@ -59,6 +59,7 @@ public:
         if(pending_&&scene_&&now_()>=nextAttempt_)acquire();
     }
     void render(double seconds,double interval)override{if(active_)try{active_->render(seconds,interval);}catch(const DesktopDeviceLost& e){lost(e);}}
+    void setRenderPreparation(std::shared_ptr<RenderPreparationWork> work) override {if(active_)active_->setRenderPreparation(std::move(work));}
     void setWaterTime(double seconds)override{validateWaterTime(seconds);if(active_)active_->setWaterTime(seconds);waterTime_=seconds;}
     void setQuality(const RenderQuality& q)override{q.validate();if(active_)try{active_->setQuality(q);}catch(const DesktopDeviceLost& e){lost(e);}quality_=q;}
     // Stable host-owned value: replacing the GPU must not dangle capability borrows.

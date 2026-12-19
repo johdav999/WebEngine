@@ -99,6 +99,15 @@ Settings are runtime presentation policy, not scene archive data or saved prefer
 
 ### Screen anti-aliasing and temporal upscaling
 
+`RenderQuality::temporalReactiveMeshes` is an opt-in history rejection
+policy for opaque morphs and spectral water meshes. In the eligible
+single-view motion pass, it uses the visible vertex streams and shared depth
+attachment to mark their pixels reactive. The temporal resolve uses the
+current sample there. Ordinary rigid and skinned vectors retain the existing
+history logic. Masked edges, wind-deformed geometry, regular displacement
+water and translucent effects retain image correspondence. The same opt-in
+works on WebGPU, WebGL2, Dawn, and direct D3D12.
+
 `RenderQuality::screenAntiAliasing` selects `ScreenAntiAliasing::Off` (default),
 `Fxaa`, `Taa` or `Taau`. Set quality on the browser renderer or Windows desktop
 host. The browser playground exposes these modes under **Screen anti-aliasing**.
@@ -191,6 +200,73 @@ least two 8-bit levels in an RGB channel.
 These measurements verify local rendered behavior. The depth-matched pass
 depends on repeatable position calculations across the two pipelines on the
 selected GPU and driver. Physical mobile devices were outside this run.
+
+#### Experimental direct D3D12 temporal resolve
+
+This opt-in experiment reuses the ordinary TAAU resolve and history. It also
+estimates the current color over an output pixel's footprint using four source
+samples. A learned weight blends the two RGB estimates. A 16-unit
+ReLU network uses 288 bytes of FP16 coefficients. The scalar shader evaluates
+the same coefficients with FP32 arithmetic. The SM 6.10 pixel shader evaluates
+the hidden layer with a thread-scope FP16 LinAlg matrix-vector multiply.
+`tools/train_temporal_resolve.py` reproduces the weights with NumPy from seeded
+procedural stripes and edges. Training uses jittered prior-frame samples,
+history rejection and an absolute-error objective. Training and evaluation use separate seeds.
+
+After normal Windows dependency setup, build and run the comparison from the
+repository root. The benchmark requires Python, NumPy and Pillow.
+
+```powershell
+python tools/setup_windows.py --neural-only
+cmake -S . -B build/windows -DWEBENGINE_BUILD_WINDOWS=ON -DWEBENGINE_D3D12_NEURAL_TAAU=ON
+cmake --build build/windows --config Release --target webengine_lighting_windows
+python scripts/temporal-pan-benchmark.py build/windows/Release/webengine_lighting_windows.exe --check-quality
+```
+
+In an experimental build, set `WEBENGINE_D3D12_TAAU=auto` before starting
+the application and select ordinary TAAU. The gallery stages Agility 1.621 in
+`D3D12/D3D12Core.dll` beside the executable. Other consumers using this build
+can stage the same directory. The renderer tries a private SDK device factory,
+checks SM 6.10 and FP16 vector-matrix support, then creates the PSO. Automatic
+selection uses the scalar GPU implementation if LinAlg is unavailable. An
+explicit `linalg` request retains ordinary TAAU as its compatibility fallback.
+Inspect `neuralTaau` in the direct
+renderer state for the effective mode or fallback reason. The diagnostic
+`neuralAgilityDevice` identifies a device created by the private factory.
+Select `scalar` for the diagnostic reference implementation or unset the
+environment variable for ordinary TAAU. Browser WebGPU/WebGL2 and Windows
+Dawn use ordinary TAAU.
+
+The benchmark pans a camera past thin fence slats and wind-deformed masked
+leaves. It records whole-frame GPU timestamps before readback, followed by
+eight matched captures. A 960×640 unjittered render box-filtered to 480×320
+provides the reference. The candidate and baseline each render at 322×215.
+Pass `--diagonal --output build/evidence/neural-taau-diagonal` to validate a
+second trajectory with wider angled slats, faster camera motion and stronger
+wind. With `--check-quality`, the benchmark requires every active learned mode
+to beat ordinary TAAU on all three error metrics.
+The output directory `build/evidence/neural-taau` contains the frames, timing
+reports, comparison image and metrics. Errors below use 8-bit RGB levels.
+
+| RTX 5060 Ti, driver 610.88 | Mean absolute error | Error on newly exposed background | Change error between captures | Mean GPU frame |
+|---|---:|---:|---:|---:|
+| Original pan, ordinary TAAU | 11.16 | 12.14 | 19.66 | 0.0455 ms |
+| Original pan, automatic learned resolve | 10.53 | 10.52 | 18.82 | 0.0513 ms |
+| Diagonal pan, ordinary TAAU | 9.85 | 9.08 | 16.37 | 0.0503 ms |
+| Diagonal pan, automatic learned resolve | 8.56 | 8.31 | 15.13 | 0.0547 ms |
+
+On both pans automatic selection used the scalar GPU shader and its eight
+captures matched explicit scalar mode pixel for pixel. The previous network's
+additive luminance correction had increased exposed-background error on the
+original pan to 12.87. The RGB blend lowered that error to 10.52. The explicit
+LinAlg probe used ordinary TAAU on this driver. Hardware LinAlg timing remains
+unmeasured. [Microsoft's SDK and driver support](https://devblogs.microsoft.com/directx/agility-sdk-1-621-retail-and-shader-model-6-10/)
+
+On December 3, 2026, the native `render_quality` test passed. The Windows
+gallery passed the existing SDR/HDR and rigid/skinned motion checks on both
+Dawn and direct D3D12. Desktop Edge passed the screen-AA, disocclusion,
+motion and recovery checks on WebGPU and WebGL2 using the playground rebuilt
+with Emscripten 6.0.11.
 
 ### Hardware multisampling
 

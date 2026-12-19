@@ -30,22 +30,20 @@ def run(exe, evidence, backend):
         result = json.loads(next(line for line in process.stdout.splitlines() if line.startswith("{")))
         return pixels(image), result["performance"]["current" if backend == "dawn" else "counters"]
 
+    cpu, cpu_stats = capture("cpu")
+    opened, open_stats = capture("gpu", "--arch-gpu")
+    assert changed(cpu, opened) < 40
+    assert open_stats["gpuClusterSampleTriangles"] == open_stats["gpuClusterVisibleTriangles"] > 0, open_stats
     if backend == "dawn":
-        cpu, cpu_stats = capture("cpu")
-        opened, open_stats = capture("gpu", "--arch-gpu")
-        assert changed(cpu, opened) < 40
-        assert open_stats["gpuClusterSampleTriangles"] == open_stats["gpuClusterVisibleTriangles"] > 0, open_stats
         assert 0 < open_stats["gpuClusterBins"] < open_stats["gpuClusterCandidates"]
         assert open_stats["drawCalls"] < cpu_stats["drawCalls"]
+    else:
+        assert open_stats["gpuClusterBins"] == open_stats["gpuClusterCandidates"] > 0, open_stats
     wall_cpu, wall_cpu_stats = capture("wall-cpu", "--arch-occluder")
     wall, wall_stats = capture("wall-gpu", "--arch-occluder", "--arch-gpu")
     assert changed(wall_cpu, wall) < 40, (backend, "occluder image changed")
-    if backend == "dawn":
-        assert 0 <= wall_stats["gpuClusterVisibleTriangles"] < wall_stats["gpuClusterSampleTriangles"], wall_stats
-        result = {"cpu": cpu_stats, "gpuOpen": open_stats, "wallCpu": wall_cpu_stats, "gpuWall": wall_stats}
-    else:
-        assert wall_stats.get("gpuClusterBins", 0) == 0 and wall_stats["drawCalls"] == wall_cpu_stats["drawCalls"]
-        result = {"wallCpu": wall_cpu_stats, "gpuWall": wall_stats}
+    assert 0 <= wall_stats["gpuClusterVisibleTriangles"] < wall_stats["gpuClusterSampleTriangles"], wall_stats
+    result = {"cpu": cpu_stats, "gpuOpen": open_stats, "wallCpu": wall_cpu_stats, "gpuWall": wall_stats}
     print(f"{backend}: GPU cluster stone arch passed", flush=True)
     return result
 

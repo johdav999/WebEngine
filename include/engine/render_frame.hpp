@@ -4,6 +4,7 @@
 #include <span>
 
 namespace engine {
+class TerrainLodMorph;
 // Instance attributes occupy 176 bytes in the existing reusable 256-byte slot.
 struct alignas(16) ObjectUniform { Mat4 model,normal; std::array<float,4> color,shadow,wind; };
 static_assert(sizeof(ObjectUniform)==176);
@@ -54,7 +55,7 @@ public:
     std::size_t storageBytes() const;
 private:
     SceneFrame scene_;
-    struct LodState { ComponentId component;std::weak_ptr<const Mesh> source;std::size_t level=0;std::uint64_t instanceKey=0; };
+    struct LodState { ComponentId component;std::weak_ptr<const Mesh> source;std::size_t level=0;std::uint64_t instanceKey=0;std::shared_ptr<TerrainLodMorph> terrainMorph{}; };
     struct ShadowState { std::vector<LodState> levels;std::vector<ShadowBatch> batches; };
     std::vector<LodState> cameraLevels_;
     std::array<ShadowState,4> shadows_;

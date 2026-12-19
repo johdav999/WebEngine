@@ -28,6 +28,32 @@ int settle(DynamicDiffuseGi& gi,std::span<const SceneLight> lights,Vec3 sky) {
     return updates;
 }
 
+void rectangularEmitters() {
+    DynamicDiffuseGi gi;
+    gi.configure(DiffuseGiVolume{});
+    gi.replaceStatic(wall(1,{.8f,.8f,.8f}));
+    SceneLight fixture{};
+    fixture.type=LightType::Rectangle;
+    fixture.direction={1,0,0};
+    fixture.areaRight={0,1,0};
+    fixture.areaSize={6,.25f};
+    fixture.range=1.5f;
+    fixture.color={1,0,0};
+    fixture.intensity=8;
+    const DiffuseGiRay ray{{.75f,1.73f,0},{1,0,0},2};
+    const auto probe=[&]{return gi.traceRadianceBatch({&ray,1},{&fixture,1},{}).front();};
+    const auto front=probe();
+    check(front.hit&&front.radiance.x>.02f&&front.radiance.y==0,"Extended emitter lights a receiver outside its centre's range");
+    fixture.areaRight={0,0,1};
+    check(probe().radiance.x==0,"Turning the rectangle redirects its illumination footprint");
+    fixture.areaRight={0,1,0};fixture.direction={-1,0,0};
+    check(probe().radiance.x==0,"Rectangle emits into only its front hemisphere");
+    fixture.direction={1,0,0};gi.replaceDynamic(wall(.5f),{});
+    check(probe().radiance.x==0,"Rectangle sample rays respect proxy occluders");
+    fixture.areaSize.x=0;
+    rejects([&]{probe();});
+}
+
 void multipleBounces() {
     DiffuseGiVolume volume;
     volume.minimum={-2,-3,-3};volume.maximum={2,3,3};volume.counts={4,4,4};
@@ -259,7 +285,7 @@ int main() {
         try {crowded.traceRadianceBatch(rayBatch,{},{});} catch(const std::runtime_error&) {exhausted=true;}
         check(exhausted&&crowded.snapshot()==beforeTrace&&crowded.revision()==beforeTraceRevision&&crowded.geometryRevision()==beforeGeometry,
               "Synchronous radiance batch exhaustion preserves existing tracer state");
-        multipleBounces();radianceBatches();traceLeases();
+        multipleBounces();radianceBatches();traceLeases();rectangularEmitters();
         std::cout<<"Dynamic diffuse GI budgets, staged bounces, radiance batches, visibility and door refresh passed\n";
     } catch(const std::exception& error) {std::cerr<<error.what()<<'\n';return 1;}
 }

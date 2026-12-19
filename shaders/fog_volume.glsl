@@ -5,7 +5,7 @@ uniform highp sampler2DArrayShadow shadowMaps;
 uniform mat4 shadowMatrix[4];
 uniform vec4 shadowOptions[4],shadowSelection[4];
 bool fogVolumeLightEligible(int index) {
-    return lightColor[index].w>0.0 && (lightPosition[index].w<0.5 || lightPosition[index].w>1.5);
+    return lightColor[index].w>0.0 && (lightPosition[index].w<0.5 || (lightPosition[index].w>1.5 && lightPosition[index].w<2.5));
 }
 ivec4 fogVolumeLightIndices() {
     // Prefer mapped lights, counting a light with multiple cascades only once.

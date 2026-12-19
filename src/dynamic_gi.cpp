@@ -224,14 +224,18 @@ struct TraceLight {
     LightType type=LightType::Directional;
     Vec3 position,direction,color;
     float intensity=0,range=0,innerCos=0,outerCos=0;
+    Vec3 areaRight,areaUp;
+    float cellArea=0;
+    unsigned areaColumns=0;
     bool operator==(const TraceLight& other) const {
         return type==other.type&&equal(position,other.position)&&equal(direction,other.direction)&&equal(color,other.color)&&
-            intensity==other.intensity&&range==other.range&&innerCos==other.innerCos&&outerCos==other.outerCos;
+            intensity==other.intensity&&range==other.range&&innerCos==other.innerCos&&outerCos==other.outerCos&&
+            equal(areaRight,other.areaRight)&&equal(areaUp,other.areaUp)&&cellArea==other.cellArea&&areaColumns==other.areaColumns;
     }
 };
 
 TraceLight traceLight(const SceneLight& light) {
-    if(light.type<LightType::Directional||light.type>LightType::Spot||!inRange(light.position,-worldLimit,worldLimit)||
+    if(light.type<LightType::Directional||light.type>LightType::Rectangle||!inRange(light.position,-worldLimit,worldLimit)||
        !inRange(light.direction,-worldLimit,worldLimit)||!inRange(light.color,0,std::numeric_limits<float>::max())||
        !std::isfinite(light.intensity)||light.intensity<0||!std::isfinite(light.range)||light.range<=0)
         throw std::invalid_argument("Invalid diffuse GI light");
@@ -243,10 +247,23 @@ TraceLight traceLight(const SceneLight& light) {
     if(light.type==LightType::Spot&&(!(light.innerAngle>=0&&light.outerAngle>light.innerAngle&&light.outerAngle<pi/2)||
                                   !(innerCos-outerCos>=1e-6f)||light.range<.001f))
         throw std::invalid_argument("Invalid diffuse GI spotlight cone");
+    Vec3 areaRight,areaUp;
+    float cellArea=0;
+    unsigned areaColumns=0;
+    if(light.type==LightType::Rectangle) {
+        const auto axis=normalized(light.areaRight-direction*dot(light.areaRight,direction));
+        if(!inRange(light.areaRight,-worldLimit,worldLimit)||dot(axis,axis)<.5f||
+           !(light.areaSize.x>=.001f&&light.areaSize.x<=10000&&light.areaSize.y>=.001f&&light.areaSize.y<=10000)||light.range<.001f)
+            throw std::invalid_argument("Invalid diffuse GI rectangle");
+        areaRight=axis*(light.areaSize.x*.5f);
+        areaUp=cross(direction,axis)*(light.areaSize.y*.5f);
+        cellArea=light.areaSize.x*light.areaSize.y/16;
+        areaColumns=light.areaSize.x>2.5f*light.areaSize.y?8u:light.areaSize.y>2.5f*light.areaSize.x?2u:4u;
+    }
     if(light.intensity==0)return {};
     const bool directional=light.type==LightType::Directional;
     return {light.type,directional?Vec3{}:light.position,direction,light.color,light.intensity,
-        directional?0:light.range,innerCos,outerCos};
+        directional?0:light.range,innerCos,outerCos,areaRight,areaUp,cellArea,areaColumns};
 }
 
 Vec3 probePosition(const DiffuseGiVolume& volume,std::size_t index) {
@@ -272,14 +289,13 @@ struct TraceWorld {
         const auto normal=dot(triangle.normal,direction)<0?triangle.normal:triangle.normal*-1;
         const auto surface=origin+direction*hit.distance;
         Vec3 lightAtSurface{};
-        for(const auto& light:lights) {
-            if(light.intensity<=0)continue;
+        const auto sampleLight=[&](const TraceLight& light,Vec3 source){
             Vec3 toLight=light.direction*-1;
             float attenuation=1,limit=rayDistance;
             if(light.type!=LightType::Directional) {
-                const auto delta=light.position-surface;
-                const float distance=std::sqrt(dot(delta,delta));
-                if(distance<=2*rayBias||distance>=light.range)continue;
+                const auto delta=source-surface;
+                const float distanceSquared=dot(delta,delta),distance=std::sqrt(distanceSquared);
+                if(distance<=2*rayBias||distance>=light.range)return;
                 toLight=delta*(1/distance);limit=std::min(limit,distance-rayBias);
                 const float radial=1-distance/light.range;
                 attenuation=radial*radial;
@@ -287,17 +303,30 @@ struct TraceWorld {
                     const float t=std::clamp((dot(light.direction,toLight*-1)-light.outerCos)/(light.innerCos-light.outerCos),0.f,1.f);
                     attenuation*=t*t*(3-2*t);
                 }
+                if(light.type==LightType::Rectangle)
+                    attenuation*=std::max(0.f,dot(light.direction,toLight*-1))*light.cellArea/(distanceSquared+light.cellArea);
             }
             const float cosine=dot(normal,toLight);
-            if(cosine<=0||attenuation<=0)continue;
+            if(cosine<=0||attenuation<=0)return;
             const auto shadowOrigin=surface+normal*rayBias;
             Hit blocker{nullptr,limit};
             statics.trace(shadowOrigin,toLight,blocker,work,true);
             if(!blocker.triangle)dynamics.trace(shadowOrigin,toLight,blocker,work,true);
-            if(blocker.triangle)continue;
+            if(blocker.triangle)return;
             const double gain=double(light.intensity)*cosine*attenuation/pi;
             const auto channel=[gain](float color){return float(std::min(gain*color,double(radianceLimit)));};
             lightAtSurface=lightAtSurface+Vec3{channel(light.color.x),channel(light.color.y),channel(light.color.z)};
+        };
+        for(const auto& light:lights) {
+            if(light.intensity<=0)continue;
+            if(light.type==LightType::Rectangle) {
+                const auto columns=light.areaColumns, rows=16/columns;
+                for(unsigned cell=0;cell<16;++cell) {
+                    const float x=(float(cell%columns)+.5f)*2/float(columns)-1;
+                    const float y=(float(cell/columns)+.5f)*2/float(rows)-1;
+                    sampleLight(light,light.position+light.areaRight*x+light.areaUp*y);
+                }
+            } else sampleLight(light,light.position);
         }
         if(incoming) {
             work.charge(8);

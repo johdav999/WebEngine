@@ -1,6 +1,7 @@
 #include "water_demo.hpp"
 #include "engine/mesh_component.hpp"
 #include "../examples/waterfall_gallery.hpp"
+#include <emscripten.h>
 
 using namespace engine;
 namespace {
@@ -108,6 +109,9 @@ void WaterDemo::start(Scene& scene,OrbitController& orbit) {
     scene.ambient={.16f,.19f,.22f};scene.environmentIntensity=0; // Shared analytic reflection on both backends.
     orbit.restore({{0,0,0},{0,0,0},.65f,.28f,16});active_=true;interactionMode_=1;still_=false;
     ocean_.reset();preset_=0;
+    joined_.reset();
+    if(EM_ASM_INT({return new URLSearchParams(location.search).has("joinedWater");}))
+        joined_.emplace();
 }
 void WaterDemo::stop(Scene& scene,OrbitController& orbit) {
     if(!active_) return;
@@ -123,7 +127,7 @@ void WaterDemo::stop(Scene& scene,OrbitController& orbit) {
         if(previousProjection_==ProjectionMode::Orthographic) camera->setOrthographic(previousOrthoHeight_,previousNear_,previousFar_);
         else camera->setPerspective(previousFov_,previousNear_,previousFar_);
     }
-    camera_={};previousNodes_.clear();active_=false;ocean_.reset();
+    camera_={};previousNodes_.clear();active_=false;ocean_.reset();joined_.reset();
 }
 float WaterDemo::waterfallHeight(int preset) {
     if(preset==shortWaterfallPreset) return waterfall_example::shortDrop;
@@ -163,6 +167,7 @@ void WaterDemo::appearance(Scene& scene,int preset) {
     } else if(ocean_||m->water.spectralSurface) {
         if(auto* boat=floatingBoat(scene))boat->destroy();floatingBoat_={};ocean_.reset();mesh->mesh=surface();
     }
+    if(joined_)joined_->previous=-1e30;
     preset_=preset;m->water.spectralSurface=spectral;m->water.spectralFoamStrength=preset==32?0.f:1.f;
     if(!spectral)m->baseColorTexture.reset();
     m->water.amplitude=preset==1||preset==5 ? 0 : .16f;m->water.rippleStrength=preset==1||preset==4 ? 0 : .18f;
@@ -255,6 +260,17 @@ void WaterDemo::update(Scene& scene,Renderer& renderer,double time,bool exact) {
     if(interactionMode_==1||interactionMode_==3) {
         auto& wake=inputs[count++];wake.position=position(t);wake.position.y=0;wake.direction=heading;
         wake.startTime=ocean_?std::max(0.0,t-1.0/30.0):t;wake.wakeLength=4;wake.radius=.28f;wake.strength=.9f;wake.wavelength=.55f;
+    }
+    if(joined_&&preset_==0) {
+        for(const auto& view:renderer.views())if(view.camera) {
+            if(auto* mesh=dynamic_cast<MeshComponent*>(scene.findComponent(water_)))
+                joined_->update(*mesh,view.camera->worldPosition(),t);
+            break;
+        }
+        if(auto* boat=scene.findComponent(boat_)) {
+            auto& p=boat->transform.position;
+            if(const auto water=joined_->field.sample({p.x,p.z},t))p.y=water->height+.12f;
+        }
     }
     if(interactionMode_==1||interactionMode_==2) {
         auto& ring=inputs[count++];ring.position={-4,0,2};ring.startTime=std::floor(t/4)*4;

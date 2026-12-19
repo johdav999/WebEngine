@@ -2,6 +2,7 @@
 #include "engine/renderer.hpp"
 #include "engine/orbit_controller.hpp"
 #include "../examples/ocean_boat.hpp"
+#include "../examples/water_body_gallery.hpp"
 
 // Playground-owned demo state; rendering mechanisms remain in the engine.
 class WaterDemo {
@@ -27,6 +28,7 @@ private:
     static float waterfallHeight(int preset);
     engine::ActorId waterfallGallery_;
     std::shared_ptr<engine::ocean_example::Surface> ocean_;
+    std::optional<engine::water_body_example::Runtime> joined_;
     engine::ActorId floatingBoat_;
     int preset_=0;
     bool propulsion_=true;

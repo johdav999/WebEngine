@@ -6,6 +6,7 @@
 #include "../examples/fog_doorway.hpp"
 #include "../examples/lighting_zone_doorway.hpp"
 #include "../examples/dynamic_gi_doorway.hpp"
+#include "../examples/lighting_detail.hpp"
 #include "../examples/fog_milestones.hpp"
 #include "../examples/fog_profile.hpp"
 #include "../examples/volumetric_clouds.hpp"
@@ -93,6 +94,8 @@ namespace {
 Application application;
 const SceneId playgroundSceneId=application.loadScene(std::make_unique<Scene>("Demo scene"));
 Scene& scene=*application.findScene(playgroundSceneId);
+std::unique_ptr<render_surface_demo::Monitor> renderSurfaceMonitor;
+std::unique_ptr<GuiSystem> renderSurfaceHud;
 std::unique_ptr<AssetManager> stoneArchAssets;
 AssetRequest stoneArchManifest;
 std::shared_ptr<ClusterPageStream> stoneArchStream;
@@ -324,6 +327,7 @@ EM_BOOL frame(double time,void*) {
     if(application.state()==ApplicationState::Stopped) return EM_FALSE;
     renderer->serviceRecovery();
     const bool suspended=hostSuspended||!renderer->ready();
+    if(suspended&&renderSurfaceMonitor) renderSurfaceMonitor->cancelInput();
     if(crowdDemo.active()&&!openedScene){const auto dt=paused()||suspended||crowdLastTime<0?0:std::clamp((time-crowdLastTime)/1000,0.,.25);if(!suspended){crowdDemo.prepare(scene,dt);crowdDemo.debug(scene);}crowdLastTime=time;}
     if(suspended)adaptiveQuality.resetEvidence();
     if(adaptiveQuality.enabled()&&adaptive_viewport_changed(browser::canvasPixelRatio()))adaptiveQuality.resetEvidence();
@@ -335,6 +339,35 @@ EM_BOOL frame(double time,void*) {
         const auto updateStart=emscripten_get_now();
         ApplicationFrameCallbacks callbacks;
         callbacks.input=[&](Scene& active,const InputSystem& snapshot,const ApplicationFrame& clocks) {
+            if(renderSurfaceMonitor && &active==&scene) {
+                int width=0,height=0;
+                emscripten_get_canvas_element_size("#viewport",&width,&height);
+                if(width<=0||height<=0) return;
+                const auto viewport=camera->pixelViewport(float(width),float(height));
+                for(const auto& event:snapshot.events()) {
+                    const auto type=static_cast<InputEventType>(int(event.type));
+                    if(type==InputEventType::CancelAll) {
+                        renderSurfaceMonitor->cancelInput();
+                        continue;
+                    }
+                    GuiPointer action;
+                    switch(type) {
+                        case InputEventType::PointerDown:
+                            if(!(int(event.buttons)&1)) continue;
+                            action=GuiPointer::Down;break;
+                        case InputEventType::PointerMove: action=GuiPointer::Move;break;
+                        case InputEventType::PointerUp: action=GuiPointer::Up;break;
+                        case InputEventType::PointerCancel: action=GuiPointer::Cancel;break;
+                        default: continue;
+                    }
+                    const auto id=static_cast<std::int32_t>(event.id);
+                    const Vec2 pixel{float(event.pixelX),float(event.pixelY)};
+                    renderSurfaceMonitor->pointer(action,id,pixel,viewport);
+                    if(type==InputEventType::PointerUp&&int(event.device)==int(InputDevice::Touch))
+                        renderSurfaceMonitor->pointer(GuiPointer::Cancel,id,pixel,viewport);
+                }
+                return;
+            }
             if(cinematicActive()||replayReviewing())return;
             if(cutsceneDemoInput(active,snapshot,clocks.input.delta)) return;
             if(!browserEditorActive()){
@@ -472,6 +505,7 @@ EM_BOOL frame(double time,void*) {
             }
             static double lastSkyReport=-1000;
             if(time-lastSkyReport>=250) {reportSkyState();lastSkyReport=time;}
+            if(renderSurfaceMonitor&&renderSurfaceHud) renderSurfaceMonitor->setFont(renderSurfaceHud->font());
             renderer->render(emscripten_get_now()-updateStart,clocks.interval*1000);
             if(!adaptive_replay_enabled())sampleAdaptiveQuality(clocks.interval*1000,!suspended&&renderer->ready());
             static double lastAdaptiveReport=-1000;if(time-lastAdaptiveReport>=250){reportAdaptiveQuality();lastAdaptiveReport=time;}
@@ -1388,22 +1422,28 @@ EMSCRIPTEN_KEEPALIVE int engine_temporal_motion_fixture(int mode) {
 }
 EM_JS(int, render_surface_fixture_enabled, (), {
     const params=new URLSearchParams(location.search);
-    return params.get('scene')==='render-surface'||params.get('renderSurfaceTest')==='1';
+    return ['render-surface','gui-surface'].includes(params.get('scene'))||params.get('renderSurfaceTest')==='1';
 });
 EMSCRIPTEN_KEEPALIVE int engine_render_surface_fixture(int mode) {
     using namespace render_surface_demo;
-    if(!render_surface_fixture_enabled()||!renderer||!camera||mode<0||mode>int(Mode::Removed)) return 0;
+    if(!render_surface_fixture_enabled()||!renderer||!camera||mode<0||mode>int(Mode::GuiRemoved)) return 0;
     try {
-        static std::unique_ptr<Monitor> monitor;
         setPaused(true);
-        if(!monitor) {
+        if(!renderSurfaceMonitor) {
             for(const auto& child:scene.children()) child->enabled=false;
             camera->enabled=true;
-            monitor=std::make_unique<Monitor>(scene.spawn("Render surface monitor"),*camera);
+            renderSurfaceMonitor=std::make_unique<Monitor>(scene.spawn("Render surface monitor"),*camera);
         }
         const auto value=static_cast<Mode>(mode);
-        const auto views=monitor->configure(value);
-        renderer->setViews({views.data(),value==Mode::Removed ? 1u : views.size()});
+        if(isGuiMode(value)&&!renderSurfaceHud) {
+            renderSurfaceHud=std::make_unique<GuiSystem>();
+            renderSurfaceHud->root().add<HudMarker>();
+            attachBrowserGui(renderSurfaceHud.get());
+            renderer->setGui(renderSurfaceHud.get());
+        }
+        if(renderSurfaceHud) renderSurfaceHud->root().setVisible(isGuiMode(value));
+        const auto views=renderSurfaceMonitor->configure(value);
+        renderer->setViews(views);
         scene.synchronize();
         return 1;
     } catch(const std::exception& e) {
@@ -1539,7 +1579,11 @@ EMSCRIPTEN_KEEPALIVE void engine_shutdown() {
     if(application.state()==ApplicationState::Stopped) return;
     shutdownReplay();shutdownCinematic();shutdownCutsceneDemo();dispose_browser_host();shutdownAudioDemo();shutdownDrivingAudio();stopShipStress();stopPhysicsDemo();
     crowdDemo.stop(scene,*orbit);aiDemo.stop(scene,*orbit);
-    attachBrowserGui(nullptr);application.shutdown();
+    attachBrowserGui(nullptr);
+    if(renderSurfaceHud&&renderer) renderer->setGui(nullptr);
+    if(renderSurfaceMonitor) renderSurfaceMonitor->cancelInput();
+    renderSurfaceHud.reset();renderSurfaceMonitor.reset();
+    application.shutdown();
     openedScene=nullptr;openedSceneId={};openedOrbit.reset();openedDocument={};
     pendingDocument={};pendingOrbit.reset();pendingAssetRoot.reset();pendingLibrary={};
     orbit.reset();camera=nullptr;assembly=nullptr;lightRig=nullptr;importedActor=nullptr;importedMesh=nullptr;
@@ -2304,6 +2348,31 @@ extern "C" EMSCRIPTEN_KEEPALIVE int engine_stone_arch_hierarchy(int enabled) {
 EM_JS(int,fog_doorway_requested,(),{return new URLSearchParams(location.search).get('scene')==='fog-doorway';});
 EM_JS(int,lighting_zone_requested,(),{return new URLSearchParams(location.search).get('scene')==='lighting-zone';});
 EM_JS(int,dynamic_gi_requested,(),{return new URLSearchParams(location.search).get('scene')==='dynamic-gi';});
+EM_JS(int,lighting_detail_requested,(),{return new URLSearchParams(location.search).get('scene')==='lighting-detail';});
+extern "C" EMSCRIPTEN_KEEPALIVE int engine_lighting_detail(int mode,int occlusion,int orthographic,int compactPbr,int extraLights) {
+    if(!lighting_detail_requested()||mode<0||mode>4||openedScene||browserEditorPlaying()||browserEditorFxActive())return 0;
+    try {
+        if(!scene.findSavedNode("lighting.detail.fixture")) {
+            for(const auto& child:scene.children())child->enabled=false;
+            camera->enabled=true;
+            camera->setViewport({});
+            camera->setVisibilityMask(~0u);
+            lighting_detail_example::build(scene,*camera,static_cast<lighting_detail_example::SceneMode>(mode),orthographic!=0);
+            scene.spawn("Lighting detail fixture").setSavedId("lighting.detail.fixture");
+            renderer->setViews(std::array{RenderView{camera,std::array<float,4>{.02f,.02f,.02f,1},false,false}});
+            renderer->setShadowsEnabled(false);
+            setPaused(true);
+        }
+        auto quality=manualQuality();
+        quality.webGlPbr=compactPbr!=0;
+        quality.post.enabled=true;
+        quality.post.bloomStrength=0;
+        quality.screenSpaceAmbientOcclusion.enabled=occlusion!=0;
+        quality.extendedLocalLights=extraLights!=0;
+        applyManualQuality(quality);
+        return 1;
+    }catch(const std::exception& error){archive_message(error.what(),1);return 0;}
+}
 extern "C" EMSCRIPTEN_KEEPALIVE int engine_dynamic_gi(int open,int enabled,int reflections) {
     if(!dynamic_gi_requested()||openedScene||browserEditorPlaying()||browserEditorFxActive())return 0;
     try {

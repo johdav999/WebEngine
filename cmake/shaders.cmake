@@ -7,16 +7,27 @@
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_aa.wgsl"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_aa.frag.glsl"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_aa.inc")
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_space_ao.wgsl" SCREEN_SPACE_AO_WGSL)
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_space_ao.frag.glsl" SCREEN_SPACE_AO_GLSL)
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_space_ao.inc" SCREEN_SPACE_AO_EQUATIONS)
+  string(REPLACE "// SCREEN_SPACE_AO_EQUATIONS" "${SCREEN_SPACE_AO_EQUATIONS}" SCREEN_SPACE_AO_GLSL "${SCREEN_SPACE_AO_GLSL}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_space_ao.wgsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_space_ao.frag.glsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/screen_space_ao.inc")
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/post.wgsl" POST_SHADER)
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/post.vert.glsl" POST_VERTEX_GLSL)
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/post.frag.glsl" POST_FRAGMENT_GLSL)
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/camera_lens.inc" CAMERA_LENS_GLSL)
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/camera_lens.wgsl" CAMERA_LENS_WGSL)
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/local_exposure.inc" LOCAL_EXPOSURE_GLSL)
   string(REPLACE "// CAMERA_LENS" "${CAMERA_LENS_GLSL}" POST_FRAGMENT_GLSL "${POST_FRAGMENT_GLSL}")
   string(REPLACE "// CAMERA_LENS" "${CAMERA_LENS_WGSL}" POST_SHADER "${POST_SHADER}")
+  string(REPLACE "// LOCAL_EXPOSURE" "${LOCAL_EXPOSURE_GLSL}" POST_FRAGMENT_GLSL "${POST_FRAGMENT_GLSL}")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/post.wgsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/post.frag.glsl"
-    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/camera_lens.inc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/camera_lens.wgsl")
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/camera_lens.inc" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/camera_lens.wgsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/local_exposure.inc")
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/mesh.wgsl" MESH_SHADER)
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/diffuse_gi.wgsl" DIFFUSE_GI_WGSL)
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/diffuse_gi.glsl" DIFFUSE_GI_GLSL)

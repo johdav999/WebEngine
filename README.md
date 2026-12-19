@@ -83,6 +83,8 @@ bounded quadtree refinement, parent-surface morphs and visual seam skirts. Enabl
 WASD/right-drag flight. Generated browser files live in `build/web-release/planet-site`.
 Stage 2 adds [stable source collision, radial gravity, landing, surface walking,
 jumping and takeoff](docs/planet-physics.md). Visual LOD never changes collision.
+Games can also supply [authored elevation, albedo and land cover](docs/planet-terrain.md#authored-tile-sources)
+to the same terrain and collision paths.
 Atmosphere, oceans and persistence remain future stages. See
 [stage 2 validation](docs/planet-stage2-validation.md) and the
 [stage 1 record](docs/planet-validation.md).
@@ -418,6 +420,13 @@ the default. See [volumetric cloud settings and checks](docs/sky.md#volumetric-c
 
 ## Rendering quality and browser resilience
 
+Before switching from a loading view, an application can prepare a candidate
+scene's mesh and material resources and poll GPU-ready and first-frame
+submission milestones on browser and native Windows backends.
+Material mip residency can also limit committed texture payload across the
+renderer. See [GPU preparation](docs/asset-cooking.md#finished-data-and-gpu-readiness)
+and [material mip residency](docs/mobile-assets.md#material-texture-mip-residency).
+
 Optional **Anti-aliasing** selects Off or 4x MSAA on WebGPU and supported WebGL 2
 devices. Applications set `RenderQuality::msaaSamples` to 1 or 4 and read
 `Renderer::effectiveMsaaSamples()` plus `RenderCapabilities::msaa4x`. Profiles keep
@@ -558,7 +567,7 @@ mesh.receivesShadow = true;
 renderer.setShadowsEnabled(true);
 ```
 
-Each view budgets up to four maps among its first eight active lights. WebGPU
+Each view budgets up to four maps among its eight primary lights. WebGPU
 uses a `Depth32Float` array and WebGL2 a depth24 array, 1024x1024 by default.
 Directional lights default to an orthographic volume centered at `shadow.center`;
 configure its extent and depth to cover the relevant scene. XY translation snaps
@@ -746,7 +755,7 @@ capture using `Material::planarReflectionStrength` (default zero). Place the
 flat receiver at local Y=0 and orient its component toward the scene.
 [Planar reflection materials](docs/water.md#planar-reflections)
 
-Window rendering also supports FXAA, TAA and temporal upscaling with rigid and skinned object motion, automatic HDR exposure, and camera-local lens effects and custom pixel programs. Opaque PBR surfaces accept packed normal-height textures for parallax occlusion mapping. The offline Blender baker exports diffuse lightmaps to ordinary GLB materials. See [anti-aliasing](docs/rendering-quality.md#screen-anti-aliasing-and-temporal-upscaling), [camera lenses](docs/camera-lens.md), [exposure](docs/lighting-post-processing.md#automatic-exposure), [material relief](docs/material-relief.md) and [baked GI](docs/baked-lightmaps.md).
+Window rendering also supports FXAA, TAA and temporal upscaling with rigid and skinned object motion, automatic and spatial HDR exposure, and camera-local lens effects and custom pixel programs. Opaque PBR surfaces accept packed normal-height textures for parallax occlusion mapping. The offline Blender baker exports diffuse lightmaps to ordinary GLB materials. For opt-in contact occlusion, rectangular area emitters, the 32-light browser/Dawn tier and the 64-light direct D3D12 tier, see [lighting detail](docs/lighting-detail.md). See also [anti-aliasing](docs/rendering-quality.md#screen-anti-aliasing-and-temporal-upscaling), [camera lenses](docs/camera-lens.md), [exposure](docs/lighting-post-processing.md#local-exposure), [material relief](docs/material-relief.md) and [baked GI](docs/baked-lightmaps.md).
 The demo includes colored landmarks and planar-off/still
 mirror comparisons. `underwaterStrength` (default zero) enables depth-based fog
 and color absorption inside the water footprint on both backends. Configure
@@ -1103,6 +1112,13 @@ Scope: `.gltf` JSON/external geometry buffers, Draco/meshopt compression, GPU-in
 `python scripts/generate-glb-fixtures.py` recreates the original deterministic fixtures. `glb_importer_tests` covers material maps, skin deformation through the runtime palette, four interpolation clips, sparse morphs, instances/reflections, UV transforms, data URIs, companions, malformed input, budgets, and failure preservation. `scripts/glb-import-smoke.cjs` verifies the real picker and visible GPU pose changes, companion resolution, failure preservation, static replacement, and FBX regression. Set `NODE_PATH`, `BROWSER_EXECUTABLE`, and `DEMO_URL` as for the other browser checks; screenshots and results go to `build/evidence/glb`.
 
 ## Imported mesh optimization
+
+Runtime worlds can combine [clustered culling](docs/clustered-lod.md),
+[cell HLOD](docs/region-streaming.md#runtime-cell-hlod),
+[mutable runtime meshes](docs/runtime-mesh.md), and
+[procedural spline placement and scatter](docs/procedural-runtime.md).
+CPU collision and region
+residency remain explicit application choices.
 
 FBX and GLB imports run a lossless meshoptimizer pass by default: weld only bit-identical
 position/normal/UV/tangent tuples, reorder triangles separately within each material
@@ -1551,7 +1567,7 @@ to bind their own scene, controls and completion logic.
 ## Audio system
 
 The reusable C++ `AudioSystem` provides shared immutable sounds, simultaneous
-voices, loops, variable playback rate, hierarchical buses, volume/mute controls, interruptible fades and
+voices, frame-scheduled PCM starts, loops, variable playback rate, hierarchical buses, volume/mute controls, interruptible fades and
 scene-handle-based positional emitters/listeners. The optional browser backend
 uses Web Audio with explicit activation and host suspension. Open **Audio system**
 in the inspector for overlapping effects, looping music, bus controls, fade-out,
@@ -1722,19 +1738,20 @@ clustered LOD for opaque static meshes. Open `?scene=stone-arch` in the browser
 or run `webengine_lighting_windows.exe --stone-arch streamed` on Windows.
 Compare full detail, whole-mesh, resident clustered and streamed LOD at fixed
 camera positions. Streamed LOD pins a coarse root and loads finer pages on demand.
-Enable GPU cluster submission in the demo on WebGPU or native Dawn to compare
+Enable GPU cluster submission in the demo on WebGPU, native Dawn or direct D3D12 to compare
 hierarchical depth culling and indirect indexed draws with CPU submission.
 Enable **GPU LOD traversal** as well to let the GPU choose camera detail and
 request fine pages. Open `?scene=stone-arch&gpuHierarchy=1` to select both
-options. On Windows, pass `--backend dawn --stone-arch streamed --arch-gpu-hierarchy`.
+options. On Windows, pass `--backend d3d12 --stone-arch streamed --arch-gpu-hierarchy`
+or select `--backend dawn`.
 Press **H** to toggle GPU traversal. Add
 `--arch-no-shadows` when comparing camera page demand independently from the
 CPU shadow selector.
 
 The GPU hierarchy path admits 511 nodes through depth eight per material part,
 64 plans and 4096 total nodes per view. It keeps a parent visible until both
-children are ready and retains the coarse root when a view exceeds its
-capacity. WebGL 2, direct D3D12, MSAA and offscreen captures use the CPU path.
+children are ready and uses the coarse root or CPU selection when a view exceeds
+its GPU budget. WebGL 2, MSAA and offscreen captures use the CPU path.
 The [browser hierarchy smoke](scripts/stone-arch-hierarchy-smoke.cjs) and
 [Windows hierarchy smoke](scripts/stone-arch-hierarchy-windows-smoke.py)
 compare traversal, demand and coarse-to-fine rendering.
@@ -1774,6 +1791,11 @@ For comparisons, use the same Release build, viewport, browser/GPU, scene, camer
 `scripts/performance-smoke.cjs` checks exact Knarr submission/cache/upload counts and mip payload, rolling statistics, asset timings, asynchronous GPU samples, unavailable/disabled GPU fallback, reset, resource release, failed imports, and a physically saved JSON export. Use the same `NODE_PATH`, `BROWSER_EXECUTABLE`, and local server setup as the browser acceptance script below. Optional `EVIDENCE_DIR` selects its output directory.
 
 ## In-engine GUI
+
+`GuiList` realizes visible rows for data-backed lists with stable item
+selection and keyboard/accessible activation. `GuiSurfaceInput` routes hits,
+pointer capture and wheel input to mesh-mounted GUI panels.
+See [widgets](docs/gui-widgets.md) and [render surfaces](docs/render-surfaces.md).
 
 Open **In-engine GUI demo** or `?gui=1` for C++ labels, a text input, image,
 buttons and panels drawn directly inside the WebGPU canvas. The retained widget
@@ -1825,6 +1847,9 @@ actual canvas pixels, shared GPU assets, submissions and scene transitions using
 the same Playwright environment as the other browser smoke scripts.
 
 ## Game AI
+
+Dynamic navigation supports opt-in incremental tiles with a per-prepare work
+budget and atomic publication. See [crowd and dynamic navigation](docs/crowd-navigation.md).
 
 Optional `engine_ai` provides authored waypoint graphs, static collision-baked
 navmeshes and bounded A* search,

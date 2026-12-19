@@ -1,4 +1,5 @@
 #include "engine/foliage.hpp"
+#include "spatial_scatter.hpp"
 #include "engine/rigid_body_component.hpp"
 #include <algorithm>
 #include <limits>
@@ -13,15 +14,8 @@ bool finite(Vec2 v) { return std::isfinite(v.x)&&std::isfinite(v.y); }
 bool finite(Vec3 v) { return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z); }
 constexpr float coordinateLimit=100000;
 void focusCheck(Vec2 v) { require(finite(v)&&std::abs(v.x)<=coordinateLimit&&std::abs(v.y)<=coordinateLimit,"Foliage focus outside finite supported world"); }
-std::uint64_t mix(std::uint64_t v) {
-    v+=0x9e3779b97f4a7c15ull;v=(v^(v>>30))*0xbf58476d1ce4e5b9ull;
-    v=(v^(v>>27))*0x94d049bb133111ebull;return v^(v>>31);
-}
-std::uint64_t identity(std::uint64_t seed,FoliageId id) {
-    return mix(mix(mix(seed^id.species)^std::uint32_t(id.x))^std::uint32_t(id.z));
-}
-float random(std::uint64_t v) { return float(mix(v)>>40)*(1.0f/16777216.0f); }
-double stepFor(const FoliageSpecies& s) { return std::max(double(s.minimumSpacing)/.6,std::sqrt(1.0/double(s.density))); }
+using spatial_scatter::unit;
+double stepFor(const FoliageSpecies& s) {return spatial_scatter::step(s.minimumSpacing,s.density);}
 FoliageCell cellFor(Vec2 p,float size) { return {std::int32_t(std::floor(double(p.x)/size)),std::int32_t(std::floor(double(p.y)/size))}; }
 const FoliageSpecies& speciesFor(const FoliageCatalog& c,std::uint32_t id) {
     const auto& list=c.data().species;
@@ -99,12 +93,13 @@ std::vector<FoliagePlacement> generateFoliageCell(const FoliageCatalog& catalog,
         const auto firstZ=std::int32_t(std::floor(top/step))-1,lastZ=std::int32_t(std::ceil((top+d.cellSize)/step));
         for(auto z=firstZ;z<=lastZ;++z)for(auto x=firstX;x<=lastX;++x) {
             require(++visited<=d.maxCandidatesPerCell,"Foliage candidate budget exceeded");
-            const FoliageId id{s.id,x,z};const auto hash=identity(d.seed,id);
-            const Vec2 p{float((x+.3+.4*random(hash))*step),float((z+.3+.4*random(hash+1))*step)};
+            const FoliageId id{s.id,x,z};
+            const auto hash=spatial_scatter::identity(d.seed,id.species,id.x,id.z);
+            const Vec2 p=spatial_scatter::jitter(x,z,step,hash);
             // Very sparse species can have lattice steps far outside the world.
             // Test ownership before any narrowing of candidate coordinates.
             if(double(p.x)<left||double(p.x)>=left+d.cellSize||double(p.y)<top||double(p.y)>=top+d.cellSize)continue;
-            if(random(hash+2)>std::min(1.0,double(s.density)*step*step))continue;
+            if(unit(hash+2)>std::min(1.0,double(s.density)*step*step))continue;
             bool excluded=false;for(const auto& e:d.exclusions)if(p.x>=e.minimum.x&&p.x<=e.maximum.x&&p.y>=e.minimum.y&&p.y<=e.maximum.y){excluded=true;break;}
             if(excluded)continue;
             auto surface=sample(p);if(!surface)continue;
@@ -112,7 +107,7 @@ std::vector<FoliagePlacement> generateFoliageCell(const FoliageCatalog& catalog,
             const auto n=normalized(surface->normal);
             if(surface->height<s.minimumHeight||surface->height>s.maximumHeight||n.y+1e-6f<std::cos(s.maximumSlope)||!(surface->mask&s.surfaceMask))continue;
             FoliagePlacement place;place.id=id;place.transform.position={p.x,surface->height,p.y};
-            place.transform.rotation.y=random(hash+3)*2*pi;
+            place.transform.rotation.y=unit(hash+3)*2*pi;
             if(s.alignToGround) {
                 // Rz*Ry*Rx: compose a ground basis with yaw, then extract Euler angles.
                 auto forward=normalized(cross({1,0,0},n));
@@ -123,8 +118,8 @@ std::vector<FoliagePlacement> generateFoliageCell(const FoliageCatalog& catalog,
                 if(std::abs(std::cos(place.transform.rotation.y))>1e-5f) {place.transform.rotation.x=std::atan2(n.z,f.z);place.transform.rotation.z=std::atan2(r.y,r.x);}
                 else {place.transform.rotation.x=0;place.transform.rotation.z=std::atan2(-n.x,n.y);}
             }
-            const float scale=s.minimumScale+(s.maximumScale-s.minimumScale)*random(hash+4);
-            place.transform.scale={scale,scale,scale};place.phase=random(hash+5)*2*pi;
+            const float scale=s.minimumScale+(s.maximumScale-s.minimumScale)*unit(hash+4);
+            place.transform.scale={scale,scale,scale};place.phase=unit(hash+5)*2*pi;
             require(out.size()<d.maxInstancesPerCell,"Foliage instance budget exceeded");out.push_back(place);
         }
     }

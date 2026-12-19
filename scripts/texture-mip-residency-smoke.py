@@ -81,7 +81,8 @@ def browser_smoke(args):
                 page = browser.new_page(viewport={"width": 384, "height": 384})
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
-                page.goto(f"http://127.0.0.1:{server.server_port}/?renderer={backend}&gpuTiming=off")
+                budget = "&budget=1" if args.budget else ""
+                page.goto(f"http://127.0.0.1:{server.server_port}/?renderer={backend}&gpuTiming=off{budget}")
 
                 def wait(expression):
                     page.wait_for_function(f"window.mipError || ({expression})", timeout=45000)
@@ -92,17 +93,23 @@ def browser_smoke(args):
                     image = page.locator("#viewport").screenshot(path=args.evidence / f"{backend}-{label}.png")
                     return check_color(Image.open(io.BytesIO(image)), color)
 
-                wait(f"mipSamples.at(-1)?.textureMipResidentBytes === {COARSE_BYTES}")
+                low_ready = ("mipSamples.at(-1)?.managedMaterialTextureBytes >= 21844 && "
+                             "mipSamples.at(-1)?.managedMaterialTextureBytes < 87380" if args.budget
+                             else f"mipSamples.at(-1)?.textureMipResidentBytes === {COARSE_BYTES}")
+                wait(f"window.preparationStage === 5 && {low_ready}")
                 state = page.evaluate("window.renderState")
                 assert state["backend"] == backend and state["textureMipResidency"], state
                 coarse = capture("coarse", 0)
                 page.evaluate("window.mipNear=true")
-                wait(f"mipSamples.at(-1)?.textureMipResidentBytes === {FULL_BYTES}")
-                fine = capture("fine", 1)
+                fine_ready = ("mipSamples.at(-1)?.managedMaterialTextureBytes >= 87380" if args.budget
+                              else f"mipSamples.at(-1)?.textureMipResidentBytes === {FULL_BYTES}")
+                wait(fine_ready)
+                fine = capture("fine", 2 if args.budget else 1)
                 page.evaluate("window.mipNear=false; window.mipLoss=true")
-                wait(f"renderState?.generation > {state['generation']} && mipSamples.at(-1)?.textureMipResidentBytes === {COARSE_BYTES}")
+                wait(f"renderState?.generation > {state['generation']} && {low_ready}")
                 recovered = capture("recovered", 0)
-                samples = check_samples(page.evaluate("mipSamples"), require_promotions=True)
+                samples = page.evaluate("mipSamples")
+                samples = check_budget(samples) if args.budget else check_samples(samples, require_promotions=True)
                 assert not errors, errors
                 result[backend] = {"coarse": coarse, "fine": fine, "recovered": recovered, "samples": samples}
                 page.close()
@@ -113,21 +120,29 @@ def browser_smoke(args):
         return result
 
 
+def check_budget(samples):
+    amounts = sorted(set(sample["managedMaterialTextureBytes"] for sample in samples
+                         if sample.get("materialTextureBudgetBytes") == 90000))
+    assert any(COARSE_BYTES <= value < 87380 for value in amounts), amounts
+    assert any(87380 <= value <= 90000 for value in amounts), amounts
+    assert all(value <= 90000 for value in amounts), amounts
+    return amounts
+
+
 def windows_smoke(args):
     result = {}
     for backend in ("d3d12", "dawn"):
         run = subprocess.run(
-            [str(args.exe.resolve()), backend, str(args.evidence.resolve())],
+            [str(args.exe.resolve()), backend, str(args.evidence.resolve())] + (["--budget"] if args.budget else []),
             capture_output=True, text=True, timeout=60, env={**os.environ, "WEBENGINE_GPU_TIMING": "0"},
         )
         assert run.returncode == 0, run.stderr
+        assert "prepared candidate and presented its first frame" in run.stdout, run.stdout
         reports = [json.loads(line) for line in run.stdout.splitlines() if line.startswith("{")]
-        samples = check_samples(
-            [report.get("counters", report.get("current", {})) for report in reports],
-            require_promotions=False,  # Dawn publishes a sampled performance report.
-        )
+        stats = [report.get("counters", report.get("current", {})) for report in reports]
+        samples = check_budget(stats) if args.budget else check_samples(stats, require_promotions=False)
         result[backend] = {"samples": samples}
-        for label, color in (("coarse", 0), ("fine", 1), ("recovered", 0)):
+        for label, color in (("coarse", 0), ("fine", 2 if args.budget else 1), ("recovered", 0)):
             with Image.open(args.evidence / f"{backend}-{label}.ppm") as image:
                 result[backend][label] = check_color(image, color)
     return result
@@ -139,6 +154,7 @@ def main():
     host.add_argument("--exe", type=Path)
     host.add_argument("--site", type=Path)
     parser.add_argument("--evidence", type=Path, required=True)
+    parser.add_argument("--budget", action="store_true")
     args = parser.parse_args()
     args.evidence.mkdir(parents=True, exist_ok=True)
     result = browser_smoke(args) if args.site else windows_smoke(args)

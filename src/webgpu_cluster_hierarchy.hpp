@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/math.hpp"
+#include "gpu_hierarchy_plan.hpp"
 #include <webgpu/webgpu_cpp.h>
 #include <cstddef>
 #include <cstdint>
@@ -12,47 +12,24 @@
 
 namespace engine {
 
-struct alignas(16) GpuHierarchyNode {
-    std::array<float,4> minimum{},maximum{};
-    std::uint32_t left=std::numeric_limits<std::uint32_t>::max();
-    std::uint32_t right=std::numeric_limits<std::uint32_t>::max();
-    std::uint32_t page=0,firstIndex=0,indexCount=0;
-    float error=0;
-    std::array<std::uint32_t,2> padding{};
-};
-static_assert(sizeof(GpuHierarchyNode)==64);
-
-struct GpuHierarchyPlan {
-    std::vector<GpuHierarchyNode> nodes; // Complete binary tree rooted at local node zero.
-    std::vector<std::uint32_t> pageReady; // Zero or one; page zero is pinned and ready.
-    Mat4 clip=Mat4::identity(),model=Mat4::identity();
-    std::array<float,4> viewport{}; // Pixel x, y, width, height.
-    float scale=1;
-    bool frustumCulling=true;
-};
-
 class WebGpuClusterHierarchy {
 public:
-    static constexpr std::size_t maxPlans=64,maxNodes=511,maxPages=32705;
-    static constexpr unsigned maxDepth=8;
-    static constexpr std::uint32_t leaf=std::numeric_limits<std::uint32_t>::max();
-    static constexpr std::size_t statsWords=4;
 
     // Input buffers are immutable for this preparation. Preparing a later view
     // does not overwrite resources referenced by an earlier command encoder.
     bool prepare(const wgpu::Device& device,std::span<const GpuHierarchyPlan> plans) {
         plans_.clear();selection_=nullptr;feedback_=nullptr;feedbackBytes_=0;
-        if(plans.empty()||plans.size()>maxPlans)return false;
+        if(plans.empty()||plans.size()>gpuHierarchyMaxPlans)return false;
         wgpu::Limits limits{};
         if(device.GetLimits(&limits)!=wgpu::Status::Success||limits.maxStorageBuffersPerShaderStage<4
             ||limits.maxUniformBuffersPerShaderStage<1||limits.maxComputeWorkgroupSizeX<1
             ||limits.maxComputeInvocationsPerWorkgroup<1)return false;
         std::size_t nodeWords=0,feedbackWords=0;
         for(const auto& plan:plans) {
-            if(!validate(plan)||plan.nodes.size()*sizeof(GpuHierarchyNode)>limits.maxStorageBufferBindingSize
+            if(!validateGpuHierarchyPlan(plan)||plan.nodes.size()*sizeof(GpuHierarchyNode)>limits.maxStorageBufferBindingSize
                 ||plan.pageReady.size()*sizeof(std::uint32_t)>limits.maxStorageBufferBindingSize)return false;
             nodeWords+=plan.nodes.size();
-            feedbackWords+=plan.pageReady.size()+statsWords;
+            feedbackWords+=plan.pageReady.size()+gpuHierarchyStatsWords;
         }
         const auto storageLimit=std::min(limits.maxBufferSize,limits.maxStorageBufferBindingSize);
         if(nodeWords*sizeof(std::uint32_t)>storageLimit||feedbackWords*sizeof(std::uint32_t)>storageLimit
@@ -82,7 +59,7 @@ public:
             prepared.push_back({std::move(parameters),std::move(nodes),std::move(ready),
                 selectionOffset,requestOffset,statsOffset});
             selectionOffset+=nodeCount;
-            requestOffset=statsOffset+statsWords;
+            requestOffset=statsOffset+gpuHierarchyStatsWords;
         }
         plans_=std::move(prepared);selection_=std::move(selection);feedback_=std::move(feedback);
         feedbackBytes_=feedbackWords*sizeof(std::uint32_t);
@@ -136,40 +113,6 @@ private:
     std::vector<PlanBuffers> plans_;
     std::uint64_t feedbackBytes_=0;
 
-    template<std::size_t N>
-    static bool finite(const std::array<float,N>& values) {
-        return std::all_of(values.begin(),values.end(),[](float value){return std::isfinite(value);});
-    }
-    static bool validate(const GpuHierarchyPlan& plan) {
-        if(plan.nodes.empty()||plan.nodes.size()>maxNodes||plan.pageReady.empty()||plan.pageReady.size()>maxPages
-            ||plan.pageReady.front()!=1||!finite(plan.clip.m)||!finite(plan.model.m)||!finite(plan.viewport)
-            ||!(plan.scale>0)||!std::isfinite(plan.scale)||plan.viewport[0]<0||plan.viewport[1]<0
-            ||plan.viewport[2]<=0||plan.viewport[3]<=0||plan.nodes.front().page!=0)return false;
-        for(auto ready:plan.pageReady)if(ready>1)return false;
-        for(const auto& node:plan.nodes) {
-            if(!finite(node.minimum)||!finite(node.maximum)||!std::isfinite(node.error)||node.error<0
-                ||node.page>=plan.pageReady.size()||!node.indexCount||node.indexCount%3||node.firstIndex%3
-                ||std::uint64_t(node.firstIndex)+node.indexCount>std::numeric_limits<std::uint32_t>::max()
-                ||(node.left==leaf)!=(node.right==leaf))return false;
-            for(unsigned axis=0;axis<3;++axis)if(node.minimum[axis]>node.maximum[axis])return false;
-        }
-        std::vector<bool> seen(plan.nodes.size());
-        const auto visit=[&](auto&& self,std::uint32_t id,unsigned depth)->bool {
-            if(id>=plan.nodes.size()||seen[id]||depth>maxDepth)return false;
-            seen[id]=true;
-            const auto& node=plan.nodes[id];
-            if(node.left==leaf)return true;
-            for(auto child:{node.left,node.right}) {
-                if(!self(self,child,depth+1))return false;
-                const auto& next=plan.nodes[child];
-                if(next.error>node.error)return false;
-                for(unsigned axis=0;axis<3;++axis)
-                    if(next.minimum[axis]<node.minimum[axis]||next.maximum[axis]>node.maximum[axis])return false;
-            }
-            return true;
-        };
-        return visit(visit,0,0)&&std::find(seen.begin(),seen.end(),false)==seen.end();
-    }
     static wgpu::Buffer emptyBuffer(const wgpu::Device& device,std::uint64_t bytes,wgpu::BufferUsage usage,const char* label) {
         wgpu::BufferDescriptor description{};
         description.label=label;description.size=bytes;description.usage=usage;

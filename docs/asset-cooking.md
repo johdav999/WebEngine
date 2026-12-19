@@ -82,9 +82,45 @@ Windows verifies and hydrates each object on its worker. Browser workers fetch a
 
 The cooked envelope uses a distinct magic and version, a typed root, a length and a CRC. Its fields reuse the archive resource table for shared materials, textures and skeletons. Conventional meshes store finished LOD buffers and thresholds. Texture objects share level zero across their color, data and normal chains and store each lower level. Cooked terrain includes one patch, its source samples and its finished chunk mesh with LODs. Hydration validates the buffers, including hole topology where applicable. Applications can still query the terrain and opt into collision. Existing clustered geometry has its own page format. [Scene archives](scene-archives.md) · [Terrain](terrain.md)
 
-CPU publication uses the existing scene boundary. Graphics resources are created on first render under the active backend's upload rules. WebGPU and WebGL2 admit indivisible resources under the per-frame settings, including the oversized-first-resource exception. Opt-in material texture mip residency can upload the coarse tail first and use the prepared levels for subsequent promotions. Account for renderer readiness separately when enabling input or capturing a fully drawn frame. [GPU upload admission](mobile-assets.md#gpu-upload-admission) · [Material texture mip residency](mobile-assets.md#material-texture-mip-residency)
+CPU publication uses the existing scene boundary. On-demand drawing creates graphics resources under the active backend's upload rules. Games can also prepare an inactive scene's render resources before committing a transition.
+
+On the owner thread, call `Renderer::prepareSceneRendering(candidate)` in a
+browser host or `DesktopHost::prepareSceneRendering(sceneId)` on Windows after
+building the candidate from its validated CPU assets. Poll the returned
+`RenderPreparation` while the current scene continues rendering. The ticket
+moves through `CpuReady`, `Preparing`, `WaitingForGpu`, and `GpuReady`. Request
+the normal scene transition at `GpuReady`. During the transition, the first
+complete target window frame submitted for presentation moves the ticket to
+`FirstFrame`. The app can use that milestone to release an input gate. It marks
+engine submission, without a display-hardware timestamp.
+
+The request snapshots conventional mesh draws and material parameters. The
+snapshot retains asset data and uses the scene's runtime identity. It borrows
+neither scene nor camera. Rendering services the request after drawing the
+foreground, and completes it after a WebGPU/Dawn queue callback, WebGL2 fence,
+or direct D3D12 fence. The snapshot warms mesh and material resources and
+ordinary mesh/shadow pipeline variants. View-dependent LOD and terrain pages,
+render targets, environment, FX, GUI, and specialized pass variants still use
+their normal lazy paths. The browser only reports `FirstFrame` after a target
+window frame completes without deferred asset draws.
+
+Set `RenderPreparationOptions::budget` for soft per-frame time, bytes and
+draw-work limits. A draw can need several resources, so one draw can exceed the
+target. Unsupported input or backend errors can end the request in `Failed`;
+`progress().error` describes the failure. Cancelling or replacing a request
+leaves the active scene bound. Restart preparation after changing candidate
+assets. Cache invalidation and graphics recovery restart unfinished tickets
+against the new cache. [GPU upload admission](mobile-assets.md#gpu-upload-admission) ·
+[Material texture mip residency](mobile-assets.md#material-texture-mip-residency)
 
 ## Verification
+
+The `texture_mip_render_tests` fixture keeps a loading scene bound while
+preparing a candidate, commits at `GpuReady`, and checks the first submitted
+candidate frame. `scripts/texture-mip-residency-smoke.py` exercises the fixture
+in Chrome WebGPU and WebGL2 and on Windows Dawn and direct D3D12. On
+2026-12-17 the four backends passed both the default and capped mip variants
+and restored the initial tail after injected device loss.
 
 Enable `WEBENGINE_BUILD_COOKING_TESTS=ON` in the native and Wasm configurations. For Wasm also set `WEBENGINE_HOST_ASSET_COOKER` and use the repository-local Emscripten SDK pinned in `.emscripten-version`. Build `cooked_asset_tests`, `cooked_loading_tests` and `cooked_render_tests`. The loader target cooks the fixture package into its output directory.
 

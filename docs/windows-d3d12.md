@@ -65,6 +65,7 @@ The editor uses Automatic by default.
 | HDR post | Existing renderer | Checked RGBA16F scene targets, quarter-size bloom, exposure/saturation/contrast and SDR composite before GUI |
 | Retained GUI | Shared WGSL GUI renderer | Same GuiDrawList/font atlas, native HLSL pipeline, clip rectangles and alpha |
 | Views, masks, culling and camera LOD | Existing renderer | Shared RenderViews/RenderFrame collection |
+| GPU cluster LOD and streaming | Compute cut, index compaction and page feedback | Compute cut, depth-filtered indirect commands and fenced page feedback on eligible single-sample window views |
 | Resize/resolution budget | Existing renderer | Fence-safe swapchain/depth replacement, same resolution budget |
 | Fullscreen | SDL borderless fullscreen | SDL borderless fullscreen |
 | Capture | Existing asynchronous PPM readback | Fenced asynchronous PPM readback including GUI |
@@ -75,6 +76,8 @@ The editor uses Automatic by default.
 
 See [detailed GPU profiling](windows-gpu-profiling.md) for timing boundaries,
 controls, exports and resource lifetimes.
+See [GPU cluster hierarchy](clustered-lod.md#gpu-hierarchy-selection-and-page-feedback)
+for the quality flags, view limits and validation fixture.
 
 Milestone 8 extends recovery, batching and compressed uploads; it does not establish full renderer or
 performance parity. Direct capabilities now report PBR, shadows, spotlights and

@@ -29,6 +29,11 @@ function waveRange(start,end){const data=Buffer.alloc(end-start+1),header=Buffer
   await p.locator('#sound-wall').check();await p.waitForFunction(()=>EngineAudioSystemDemo.snapshot().occlusion>.99);await p.waitForFunction(()=>__audioMetrics().high-__audioMetrics().low < -15);const blocked=await p.evaluate(()=>__audioMetrics());assert(blocked.rms<dry.rms*.6,JSON.stringify({dry,blocked}));assert(blocked.high-blocked.low<dry.high-dry.low-15,JSON.stringify({dry,blocked}));
   await p.locator('#sound-occlusion').uncheck();await p.waitForFunction(()=>EngineAudioSystemDemo.snapshot().occlusion<.01);await p.waitForFunction(()=>__audioMetrics().high-__audioMetrics().low > -12);await p.locator('#sound-occlusion').check();await p.locator('#sound-wall').uncheck();await p.waitForFunction(()=>EngineAudioSystemDemo.snapshot().occlusion<.01);
   await p.locator('#sound-room').selectOption('2');assert.equal(await p.evaluate(()=>EngineAudioSystemDemo.snapshot().devices[0].reverb.decaySeconds),3);
+  assert(await p.evaluate(()=>{
+    const device=[...EngineAudioDevices.devices.values()][0],old=device.roomGraph,settings={...device.room};
+    return !!old&&device.reverb({...settings,wet:.2})&&device.roomGraph===old&&
+      device.room.wet===.2&&device.reverb(settings)&&device.roomGraph===old;
+  }),'Wet-only room updates should retain the Web Audio convolver and delay');
   await p.waitForFunction(()=>__audioMetrics().rms>.005);await p.locator('#sound-environment-stop').click();await p.waitForFunction(()=>EngineAudioSystemDemo.snapshot().voices===0);const tailStart=await p.evaluate(()=>[...EngineAudioDevices.devices.values()][0].context.currentTime);await p.waitForFunction(t=>[...EngineAudioDevices.devices.values()][0].context.currentTime>t+.3,tailStart);const tail=await p.evaluate(()=>__audioMetrics().rms);assert(tail>.00001,'Room has an audible sample tail after the analyser dry window expires');
   await p.waitForFunction(()=>__audioMetrics().rms<.00001,{},{timeout:10000});
   await p.locator('#sound-environment-play').click();await p.waitForFunction(()=>__audioMetrics().rms>.005);await p.locator('#sound-environment-stop').click();await p.locator('#sound-mute').check();await p.waitForFunction(()=>__audioMetrics().rms<.00001);await p.locator('#sound-mute').uncheck();

@@ -139,8 +139,8 @@ surviving indices in order and writes one indirect command per compatible
 consecutive page and object/material slot. Existing materials and hardware
 rasterization draw the resulting ranges.
 
-This path uses a single-sample World depth attachment. WebGL 2, direct D3D12,
-MSAA, surface captures, shadow maps, planar reflections and World passes split
+The WebGPU and Dawn path uses a single-sample World depth attachment.
+WebGL 2, MSAA, surface captures, shadow maps, planar reflections and World passes split
 for scene-sampling water use CPU submission. Exceeding the depth or batch
 limits, or deferring a required source upload, also keeps CPU submission for
 that view. The pyramid pads each axis to a power of two and caps the padded
@@ -159,12 +159,38 @@ and `gpuClusterSampleTriangles` report an asynchronous sample of the first
 eligible view, at most four times per second. The ordinary triangle counter
 includes the candidate upper bound for indirect draws.
 
+### Direct D3D12 GPU occlusion and indirect submission
+
+The same `gpuClusterCulling` setting opts direct D3D12 into GPU occlusion of
+the selected resident cluster ranges. In an eligible World pass, the renderer
+computes maximum depth per 16×16 tile from the opaque draws before the first
+cluster candidate. A compute shader tests each projected cluster bound and
+writes indexed indirect arguments. Near-plane intersections, partial
+occlusion, and oversized projected queries conservatively retain the draw.
+Ordinary opaque order and each cluster's mesh, material, and index ranges stay
+intact. The renderer admits up to 256 candidates per view.
+
+Single-sample window views use this path. MSAA, render surfaces, shadow and
+reflection passes, scene-sampling split passes and views above the candidate
+limit use the portable CPU path. Direct D3D12 selects its LOD cut and requests
+stream pages on the CPU. Its indirect commands preserve original clusters
+instead of compacting the index ranges into shared draws.
+
+The frame report counts candidates and records a fenced sample of candidate
+and visible triangles. Ordinary draw and triangle totals are submission upper
+bounds when GPU culling is enabled. View-local depth limits prevent one camera
+viewport from hiding geometry in another.
+
+The native stone arch smoke kept 25,680 of 41,520 candidate triangles in
+the occluded direct D3D12 view. The open view kept every candidate. The
+captures matched the CPU path within the fixture's pixel tolerance.
+
 ## GPU hierarchy selection and page feedback
 
 Set both `RenderQuality::gpuClusterCulling` and
 `RenderQuality::gpuClusterHierarchy` to enable the optional camera path.
 Both flags default to false.
-Browser WebGPU and native Dawn submit the pinned root and structurally
+Browser WebGPU, native Dawn and direct D3D12 submit the pinned root and structurally
 enumerate the immutable hierarchy. Compute chooses the cut using projected
 error, frustum tests and page-readiness flags. Camera preparation does not
 run the CPU hierarchy selector or issue its page demands in this mode.
@@ -172,20 +198,24 @@ Shadow maps independently retain CPU selection and can request pages.
 
 A page is GPU-ready only after its decoded mesh and source indices have been
 admitted by the active backend. Compute retains the parent until both child
-pages are ready. Selected node flags feed the same index compaction and
-indirect drawing path, so residency, selection and occlusion remain separate
-bounded decisions. An unsupported view or unavailable preparation can draw
-its coarse root or use the existing CPU path.
+pages are ready. WebGPU and Dawn feed selected node flags into index compaction
+and indirect drawing. Direct D3D12 filters its per-range indirect commands by
+the same selection flags in the depth-occlusion compute pass. Each backend can
+use the coarse root or CPU selection when the view exceeds its GPU limits.
 
 Each part has at most 511 nodes through depth eight. A view admits up to
 64 hierarchy plans and 4,096 total enumerated nodes. Hierarchy compaction
-allows up to 512 candidates per bin, 64 bins and 8 MiB of output indices.
+on WebGPU and Dawn allows up to 512 candidates per bin, 64 bins and 8 MiB of
+output indices. Direct D3D12 reserves up to 2 MiB of additional upload space
+and 512 KiB of page feedback per frame. A view uses CPU selection if its
+hierarchy would exceed the available frame budget.
 The single-sample, World-layer and material eligibility requirements of
-GPU submission also apply. WebGL 2 and direct D3D12 continue to select and
-submit their cuts on the CPU.
+GPU submission also apply. WebGL 2 selects and submits its cuts on the CPU.
 
-Page requests are read back for at most one canvas view per frame, rotating
-through the canvas views, with at most two readbacks pending. GPU priorities
+WebGPU and Dawn read back page requests for at most one window view per frame,
+rotating through the views with at most two readbacks pending. Direct D3D12
+copies feedback for admitted views to their frame's readback buffer and reads it
+after the corresponding swap-chain frame fence completes. GPU priorities
 encode the projected error as `ceil(error * 256)`, clamped to the finite
 range 1..16,777,215. The owner divides by 256 before applying demand, keeping
 GPU requests and CPU shadow requests on the same priority scale.
@@ -201,8 +231,10 @@ owner thread.
 `gpuHierarchyPlans` describes current encoded plans. The asynchronous
 `gpuHierarchyVisited`, `gpuHierarchySelected`, `gpuHierarchyRequests`
 and `gpuHierarchySampleSerial` fields describe the most recently accepted
-feedback sample. The ordinary indirect triangle counter remains a candidate
-upper bound; use the existing visible-triangle sample to inspect occlusion.
+feedback sample. Direct D3D12 also reports `gpuHierarchyFallback`, the count of
+nodes retained because a requested child page was unavailable. The ordinary
+indirect triangle counter remains a candidate upper bound. Use the existing
+visible-triangle sample to inspect occlusion.
 
 ## Checks
 
@@ -240,16 +272,15 @@ and retrying restored the refined image. The wall/reveal checks passed.
 WebGL 2 passed these scenarios through CPU fallback with zero GPU hierarchy
 plans. Evidence is in `build/evidence/stone-arch-hierarchy-browser`.
 
-The integrated native Windows Release check passed on Dawn and direct D3D12.
-With shadows disabled, Dawn GPU feedback loaded all 15 pages from disk,
-visited 345 nodes and selected 173, and sampled 41,520 visible triangles.
-CPU and GPU refined captures had identical image bytes on both native
-backends. Direct D3D12 used CPU fallback. The native
-suite passed `cluster_lod`, `cluster_stream_feedback`, `mesh_optimizer`,
-`render_view` and `frustum_culling` (five tests). The isolated lighting
-executable and capture evidence are in `build/cluster-hierarchy-native-proof`
-and `build/evidence/stone-arch-hierarchy-windows`. These are desktop browser
-and native Windows checks; they do not establish sustained mobile performance.
+With shadows disabled, the direct D3D12 Windows Release fixture requested a
+fine page from GPU feedback while drawing the 2,406-triangle resident root.
+After GPU feedback loaded all 15 pages, the traversal visited 345 nodes and
+selected 173. The indirect commands recorded 41,520 visible triangles. Dawn
+also loaded all 15 pages through GPU feedback. Both native backends produced
+byte-identical refined CPU and GPU captures. Evidence is in
+`build/evidence/milestone-runtime-hierarchy-windows`.
+The native suite for the original hierarchy milestone passed `cluster_lod`,
+`cluster_stream_feedback`, `mesh_optimizer`, `render_view` and `frustum_culling`.
 The existing GPU submission and occlusion browser regression also passed on
 WebGPU and WebGL 2 after requiring its asynchronous sample to match the
 current candidate geometry.

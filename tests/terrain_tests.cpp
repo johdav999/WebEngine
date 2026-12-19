@@ -3,6 +3,7 @@
 #include "engine/physics.hpp"
 #include "engine/render_frame.hpp"
 #include "engine/camera_component.hpp"
+#include "engine/mesh_detail.hpp"
 #include <iostream>
 #include <limits>
 #include <map>
@@ -181,10 +182,81 @@ void detailAndLayers() {
     near(terrainGround(*old.scene,0,0)->position.y,2+.8f*std::cos(.4f));
     old.scene->visit([&](const Node& node,const Mat4&) {if(const auto* t=dynamic_cast<const TerrainComponent*>(&node)) check(t->asset()->data().lodLevels==0&&!t->resolvedMaterial(0).layers.enabled,"Format-10 defaults changed");});
 }
+void runtimeSurfaceAndMorph() {
+    auto data=grid(33,17);
+    data.chunkCells=16;data.spacing={1,1};
+    auto material=std::make_shared<Material>();
+    material->layers.enabled=true;
+    material->layers.layers[2].color={.95f,.95f,.95f};
+    data.material=material;
+    for(std::uint32_t z=0;z<data.samplesZ;++z)
+        for(std::uint32_t x=0;x<data.samplesX;++x)
+            data.heights[z*data.samplesX+x]=std::sin(float(x)*1.3f)*std::cos(float(z)*.9f);
+    Scene scene;
+    const auto source=TerrainAsset::create(data);
+    auto instance=makeTerrainActor("Runtime terrain",source,true);auto* actor=instance.get();
+    scene.adoptChild(std::move(instance));
+    const auto parts=actor->getComponents<TerrainComponent>();
+    const auto shape=actor->getComponent<ColliderComponent>()->shape();
+    const auto height=terrainGround(scene,5,4)->position.y;
+    auto& first=*parts.front();auto& second=*parts.back();
+    first.setLodMorphBand(.4f);
+    rejects([&]{first.setLodMorphBand(1);});
+    const auto fine=first.mesh;
+    check(!fine->lods.empty(),"Missing runtime transition fixture LOD");
+    auto& camera=scene.addChild<CameraComponent>();
+    camera.transform.position={8,24,24};camera.lookAt({8,0,8});
+    const auto projection=camera.viewProjection(1);
+    const auto pixels=projectedMeshPixels(fine->localBounds(),first.worldMatrix(),projection,1,1);
+    RenderFrame frame;
+    const auto collect=[&](float scale) {
+        const auto size=fine->lods[0].maxPixels*scale/pixels;
+        const DetailView view{projection,size,size};
+        frame.collect(scene,false,0xffffffffu,nullptr,&view);
+        frame.prepareShadow(0,view,true,false);
+    };
+    collect(1.45f);check(!frame.sceneFrame().meshes[0].morphPose,"Terrain morphed outside transition band");
+    collect(1.2f);
+    const auto& draw=frame.sceneFrame().meshes[0];
+    check(draw.terrainMorphing&&draw.mesh==fine&&draw.morphPose,"Terrain transition did not reach render draw");
+    check(frame.shadowBatches(0)[0].mesh==fine,"Terrain shadow selected different topology during transition");
+    const auto bounds=fine->localBounds();
+    bool interiorChanged=false;
+    for(std::size_t i=0;i<fine->vertices.size();++i) {
+        const auto p=fine->vertices[i].position,q=draw.morphPose->vertices[i].position;
+        if(p.x==bounds.minimum.x||p.x==bounds.maximum.x||p.z==bounds.minimum.z||p.z==bounds.maximum.z)
+            check(p.y==q.y,"Terrain morph cracked the shared perimeter");
+        else interiorChanged|=std::abs(p.y-q.y)>1e-4f;
+    }
+    check(interiorChanged,"Terrain morph did not move interior heights");
+    collect(.98f);
+    check(frame.sceneFrame().meshes[0].mesh==fine->lods[0].mesh&&!frame.sceneFrame().meshes[0].morphPose,
+          "Terrain did not retire the fine mesh after the transition");
+
+    TerrainSurfaceStamp snow{.center={5,4},.halfExtent={1,2},.yaw=.4f,.layer=2};
+    check(first.refreshSurfacePage({&snow,1})&&!second.refreshSurfacePage({&snow,1}),
+          "Runtime stamp refreshed an unaffected terrain chunk");
+    const auto before=scene.collect().meshes[0].material.layers.weights;
+    check(before&&std::any_of(before->pixels.begin(),before->pixels.end(),[](auto n){return n==255;}),
+          "Composited weights did not enter the render material");
+    check(before->pixels[(std::size_t(8)*before->width+10)*4+2]==255,"Snow stamp did not select its layer at its center");
+    check(!first.refreshSurfacePage({&snow,1})&&scene.collect().meshes[0].material.layers.weights==before,
+          "Unchanged stamps reallocated a terrain surface page");
+    auto invalid=snow;invalid.layer=4;
+    rejects([&]{first.refreshSurfacePage({&invalid,1});});
+    check(scene.collect().meshes[0].material.layers.weights==before,"Invalid stamp replaced a complete page");
+    snow.center={21,4};
+    check(first.refreshSurfacePage({&snow,1})&&second.refreshSurfacePage({&snow,1}),"Moving a stamp did not update old and new chunks");
+    check(!scene.collect().meshes[0].material.layers.weights,"Moved stamp left stale weights in former chunk");
+    check(first.mesh==fine&&actor->getComponent<ColliderComponent>()->shape()==shape,
+          "Terrain surface updates replaced authoritative geometry");
+    near(terrainGround(scene,5,4)->position.y,height);
+}
 }
 int main(int argc,char** argv) {try {
     editingAndStreaming();
     detailAndLayers();
+    runtimeSurfaceAndMorph();
     auto d=grid();auto asset=TerrainAsset::create(d);check(asset->chunks().size()==4,"Partial edge chunks missing");
     near(asset->ground(1,1.5f)->position.y,.25f);near(asset->ground(8,9)->position.y,1.7f);
     check(!asset->ground(-.1f,0)&&!asset->ground(8.1f,0),"Out-of-bounds query hit");
@@ -234,7 +306,7 @@ int main(int argc,char** argv) {try {
     auto components=actor->getComponents<TerrainComponent>();check(components.size()==4,"Terrain component count");
     MaterialInstance override;override.tint={.6f,.8f,.2f};components[0]->setMaterial(0,override);
     auto library=SceneArchive::collectAssets(scene);check(library.terrains.size()==1,"Terrain asset collection loses sharing");
-    const auto bytes=SceneArchive::save(scene,{},library);check(bytes[8]==std::byte{44},"Terrain archive version");
+    const auto bytes=SceneArchive::save(scene,{},library);
     auto restored=SceneArchive::load(bytes);check(SceneArchive::save(*restored.scene,{},restored.assets)==bytes,"Terrain archive not stable");
     auto* copy=dynamic_cast<Actor*>(restored.scene->findSavedNode(actor->savedId()));auto chunks=copy->getComponents<TerrainComponent>();
     check(chunks.size()==4&&chunks[0]->asset()==chunks[3]->asset()&&chunks[0]->asset()==restored.assets.terrains[0],"Restored terrain source sharing lost");

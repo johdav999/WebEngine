@@ -37,7 +37,9 @@ std::uint32_t checksum(std::span<const std::byte> bytes) {
     return ~crc;
 }
 enum class Kind : std::uint32_t { Node,Scene,Actor,Component,Mesh,SkeletalMesh,Camera,Light,Skeleton,Animation,Emitter,Effect,Collider,Body,Motor,Interaction,Custom,Terrain,Decal,Vehicle,Route,RegionManifest,PrefabInstance,WaterRippleSource };
-constexpr std::uint32_t sceneArchiveVersion=48;
+// Shared v47 added rectangular light fields. Greywake v48 added water foam
+// modes independently. The merged stream carries both fields from v49.
+constexpr std::uint32_t sceneArchiveVersion=49;
 }
 
 // Field-by-field little-endian encoding; no struct padding, pointers, size_t ABI
@@ -342,7 +344,7 @@ public:
         if(version>=13) fields(v.causticsStrength,v.causticsScale,v.causticsSpeed,v.causticsDepth);
         if(version>=42) fields(v.spectralSurface,v.spectralFoamStrength);
         // Upstream format 43 introduced hair and has no separate foam mode field.
-        if(version==48) io(v.foamMode);
+        if(version>=48) io(v.foamMode);
         v.validate();
     }
     void io(MaterialAdvanced& v) {
@@ -854,6 +856,9 @@ public:
                 auto& v=static_cast<LightComponent&>(node);fields(v.type,v.color,v.intensity,v.range,v.direction,v.visibilityMask,v.shadow);
                 if(version>=30)fields(v.innerAngle,v.outerAngle);
                 if(version>=38)io(v.priority);
+                const bool hasRectangleFields=version==47||version>=49;
+                if(hasRectangleFields)fields(v.areaSize,v.areaRight);
+                require(hasRectangleFields||v.type!=LightType::Rectangle,"Rectangle lights require archive support");
                 require(version>=30||v.type!=LightType::Spot,"Spotlights require archive v30");v.validate();break;
             }
             case Kind::Skeleton: {
@@ -986,7 +991,7 @@ std::span<const std::byte> open(std::span<const std::byte> bytes,const ArchiveLi
     require(bytes.size()<=limits.maxBytes,"Archive size limit exceeded");ArchiveCodec header(bytes,limits);
     std::array<std::byte,8> signature{};header.bytes(signature.data(),signature.size());require(signature==expected,"Unexpected WebEngine archive signature");
     std::uint32_t crc=0;std::uint64_t size=0;header.fields(version,size,crc);
-    require(version>=1&&(version<=46||version==sceneArchiveVersion),"Unsupported WebEngine archive version");require(size==bytes.size()-header.offset,"Truncated archive or trailing data");
+    require(version>=1&&version<=sceneArchiveVersion,"Unsupported WebEngine archive version");require(size==bytes.size()-header.offset,"Truncated archive or trailing data");
     const auto payload=bytes.subspan(header.offset);require(checksum(payload)==crc,"Archive checksum mismatch");return payload;
 }
 

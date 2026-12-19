@@ -355,6 +355,7 @@ void TerrainPagedStream::update(Vec2 focus) {
     for(auto it=p.resident.begin();it!=p.resident.end();) {
         if(p.dirty(it->second)&&!p.scene.findActor(it->second.actor)) {
             auto actor=makeTerrainActor("Paged terrain "+std::to_string(it->first),it->second.result->asset,false);actor->transform.position=s.origin;
+            actor->getComponent<TerrainComponent>()->setLodMorphBand(s.lodMorphBand);
             if(s.collision) {actor->addComponent<ColliderComponent>("Page collision",it->second.result->collision);RigidBodySettings body;body.motion=BodyMotion::Static;body.friction=.8f;actor->addComponent<RigidBodyComponent>("Page body",body);}
             auto* raw=actor.get();p.scene.adoptChild(std::move(actor));it->second.actor=raw->id();
         }
@@ -379,6 +380,7 @@ void TerrainPagedStream::update(Vec2 focus) {
             std::size_t residentBytes=0;for(const auto& [page,r]:p.resident)residentBytes+=r.result->sourceBytes;require(residentBytes+sourceBytes<=p.settings.maxSourceBytes,"Physical terrain page exceeds remaining source budget");
             for(const auto& [page,r]:p.resident) overlaps(*result->asset,*r.result->asset);
             auto actor=makeTerrainActor("Paged terrain "+std::to_string(it->first),result->asset,false);actor->transform.position=s.origin;
+            actor->getComponent<TerrainComponent>()->setLodMorphBand(s.lodMorphBand);
             if(s.collision) {actor->addComponent<ColliderComponent>("Page collision",result->collision);RigidBodySettings body;body.motion=BodyMotion::Static;body.friction=.8f;actor->addComponent<RigidBodyComponent>("Page body",body);}
             auto* raw=actor.get();p.scene.adoptChild(std::move(actor));p.resident.emplace(it->first,Impl::Resident{raw->id(),result,result->generation});++admitted;++p.stats.completed;if(result->generatedOffThread) ++p.stats.workerCompleted;
         } catch(const std::exception& e) {p.failures[it->first]=std::string(e.what()).substr(0,1024);}

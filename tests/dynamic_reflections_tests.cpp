@@ -67,6 +67,27 @@ void projectionChecks(const std::shared_ptr<const Environment>& environment) {
 
 int main() try {
     const auto lut=brdfSource();
+    {
+        Scene roomsScene;
+        RuntimeProbeRoom first,second;
+        first.id=1;first.diffuse.minimum={-4,-1,-1};first.diffuse.maximum={0,1,1};
+        first.diffuse.counts={2,2,2};first.diffuse.updatesPerFrame=8;
+        second=first;second.id=2;second.diffuse.minimum.x=0;second.diffuse.maximum.x=4;
+        second.diffuse.updatesPerFrame=1;
+        RuntimeProbeLighting rooms;
+        rooms.setRooms({first,second},lut);
+        rooms.update(roomsScene,{-2,0,0},{},{1,1,1});
+        check(rooms.activeRoom()==1&&roomsScene.diffuseGi(),"First camera room publishes its complete field");
+        const auto initial=roomsScene.diffuseGi();
+        rooms.update(roomsScene,{2,0,0},{},{1,1,1});
+        check(rooms.activeRoom()==1&&roomsScene.diffuseGi()==initial,"Incomplete room cannot replace the published field");
+        for(int i=0;i<8;++i)rooms.update(roomsScene,{2,0,0},{},{1,1,1});
+        check(rooms.activeRoom()==2&&roomsScene.diffuseGi()!=initial,"Completed destination field takes over");
+        check(rooms.replaceDynamic(2,wall(3),{2,0,0})&&!rooms.replaceDynamic(3,{},{2,0,0}),"Dynamic proxy updates resolve validated room IDs");
+        rejects([&]{rooms.setRooms({first,first},lut);});
+        rooms.update(roomsScene,{99,0,0},{},{1,1,1});
+        check(rooms.activeRoom()==0&&!roomsScene.diffuseGi()&&!roomsScene.reflectionProbe(),"Outside restores environment lighting");
+    }
     ReflectionCaptureSettings settings;
     settings.position={};settings.minimum={-2,-2,-2};settings.maximum={2,2,2};
     settings.size=4;settings.workPerUpdate=32;settings.convolutionSamples=4;settings.rayDistance=6;

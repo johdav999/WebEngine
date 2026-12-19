@@ -1,5 +1,7 @@
 #include "engine/planet.hpp"
+#include "engine/planet_physics.hpp"
 #include <iostream>
+#include <limits>
 #include <set>
 
 using namespace engine;
@@ -13,9 +15,83 @@ void coverage(const std::vector<PlanetDraw>& draws){
             const auto shift=child.level-ancestor.level;check((child.x>>shift)!=ancestor.x||(child.y>>shift)!=ancestor.y,"Overlapping leaf coverage");}}
     for(auto a:area)check(std::abs(a-1)<1e-12,"Planet face has missing coverage");
 }
+std::shared_ptr<const Texture> tileTexture(std::uint8_t red){
+    auto texture=std::make_shared<Texture>();
+    texture->width=texture->height=2;
+    texture->wrapU=texture->wrapV=TextureWrap::Clamp;
+    texture->pixels={red,0,0,255,red,0,0,255,red,0,0,255,red,0,0,255};
+    return texture;
+}
+class TestTileProvider final : public PlanetTileProvider {
+public:
+    const std::shared_ptr<const Texture> albedo=tileTexture(10),landCover=tileTexture(2);
+    std::optional<double> height(PlanetPosition d) const override {
+        check(std::abs(d.length()-1)<1e-12,"Provider received an unnormalized sample");
+        if(d.z<-.6)return std::nullopt;
+        if(d.y>.9)return std::numeric_limits<double>::quiet_NaN();
+        if(d.y<-.9)return -1000000.;
+        return -140+650*d.x+90*std::sin(d.x*14)*std::sin(d.y*11);
+    }
+    PlanetTileSurface surface(PlanetTile t) const override {
+        if(t.face==4)return {albedo,landCover};
+        if(t.face==5)return {std::make_shared<const Texture>(),landCover};
+        return {};
+    }
+    std::optional<double> minimumHeight() const override { return -900; }
+    double geometricError(PlanetTile t) const override { return t.face==4&&t.level==13?25:0; }
+};
+void checkProvider(const PlanetTerrain& procedural){
+    const auto provider=std::make_shared<TestTileProvider>();
+    PlanetTerrain terrain({},provider);
+    const double radius=terrain.settings().radius;
+    check(terrain.height({0,0,100})==-140,"Signed provider elevation was lost");
+    for(auto d:{PlanetPosition{0,0,-1},PlanetPosition{0,1,0},PlanetPosition{0,-1,0}})
+        check(terrain.height(d)==procedural.height(d),"Unavailable/invalid elevation did not preserve the procedural source");
+    PlanetSettings flatFallback;
+    flatFallback.heightScale=0;
+    PlanetTerrain regional(flatFallback,provider);
+    check(regional.height({0,0,-1})==0&&regional.height({0,0,1})==-140,
+          "A flat fallback suppressed the covered elevations or generated relief outside coverage");
+
+    const PlanetTile key{4,13,4096,4096};
+    const auto patch=terrain.prepare(key);
+    check(patch->surface.albedo==provider->albedo&&patch->surface.landCover==provider->landCover,
+          "Immutable tile imagery or mask was lost");
+    check(patch->mesh->materials[0]->baseColorTexture==provider->albedo,"Tile albedo is not bound to the mesh");
+    check(patch->error>=25,"Provider refinement hint was lost");
+    const auto absent=terrain.prepare({5,0,0,0});
+    check(!absent->surface.albedo&&absent->surface.landCover==provider->landCover&&
+          absent->mesh->materials[0]->baseColorTexture->width==terrain.settings().cells+1,
+          "Invalid/missing imagery did not fall back independently of valid land cover");
+
+    const auto focus=PlanetTerrain::direction(key,.5,.5);
+    const auto contact=preparePlanetCollision(terrain,focus*radius,{64,16});
+    check((patch->anchor-contact->origin).length()<1e-8,"Visual patch and collision use different heights");
+    check(std::abs(contact->origin.length()-radius-terrain.height(focus))<1e-8,
+          "Collision anchor did not sample provider elevation");
+    const auto center=terrain.settings().cells/2;
+    check(dot(patch->mesh->vertices[center*(terrain.settings().cells+1)+center].normal,focus.relativeTo({}))>.99f,
+          "Provider terrain produced a bad normal");
+    const auto a=terrain.surface(PlanetTerrain::direction({0,0,0,0},0,.66));
+    const auto b=terrain.surface(PlanetTerrain::direction({4,0,0,0},1,.66));
+    check((a-b).length()<1e-8,"Authored height created a cube-face seam");
+
+    PlanetView view{focus*(radius+5000),(focus*-1).relativeTo({}),pi/3,900};
+    const auto draw=terrain.update(view,0);
+    check(terrain.stats().splits==1,"Authored terrain did not refine under the normal update path");
+    coverage(draw);
+    unsigned authoredChildren=0;
+    for(const auto& leaf:draw)if(leaf.patch->tile.level&&leaf.patch->tile.face==4){
+        ++authoredChildren;
+        check(leaf.parentWeight==1&&leaf.patch->surface.albedo==provider->albedo,
+              "Child coverage was published before its imagery or morph was set");
+    }
+    check(authoredChildren==4,"Authored tile was not replaced by a complete child group");
+}
 }
 int main(){try{
     PlanetTerrain terrain;
+    checkProvider(terrain);
     rejects([]{PlanetSettings s;s.radius=0;PlanetTerrain invalid(s);});rejects([]{PlanetSettings s;s.cells=7;PlanetTerrain invalid(s);});
     rejects([]{PlanetSettings s;s.maxLeaves=5;PlanetTerrain invalid(s);});rejects([]{PlanetTerrain::direction({6,0,0,0},0,0);});
     rejects([]{PlanetTerrain::direction({0,24,1u<<24,0},0,0);});rejects([]{PlanetPosition{}.unit();});
@@ -64,5 +140,5 @@ int main(){try{
     // Origin changes preserve the same global vertex, within float local precision.
     const auto patch=terrain.prepare({4,18,160000,110000});const auto vertex=patch->mesh->vertices[0].position;const auto global=patch->anchor+PlanetPosition{vertex.x,vertex.y,vertex.z};
     const auto a=patch->anchor.relativeTo(global);check((a+vertex).x==0&&(a+vertex).y==0&&(a+vertex).z==0,"Patch relative position drift");
-    std::cout<<"Planet tests passed: cube seams, parent morph, precise origin, winding, coverage, invalid preservation, bounded descent/ascent; deepest="<<deepest<<"\n";return 0;
+    std::cout<<"Planet tests passed: authored height, imagery, collision, cube seams, parent morph, precise origin, winding, coverage, invalid preservation, bounded descent/ascent; deepest="<<deepest<<"\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

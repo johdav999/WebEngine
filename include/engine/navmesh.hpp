@@ -13,7 +13,13 @@ struct NavMeshBuildSettings {
 struct NavMeshStats { std::size_t inputTriangles=0,gridCells=0,polygons=0,vertices=0,dataBytes=0; };
 struct NavMeshLocation { Vec3 position;std::uint32_t polygon=0; };
 struct NavMeshObstacle { Vec3 minimum,maximum; }; // Owned world-space solid footprint.
-// Immutable static single-tile navigation resource. Recast/Detour types and
+struct NavMeshTileLayout {
+    Vec3 origin{};
+    float top=16; // Upper bound of authored collision in the tile domain.
+    std::uint32_t cells=64,columns=1,rows=1;
+    void validate(const NavMeshBuildSettings&) const;
+};
+// Immutable navigation resource. Recast/Detour types and
 // mutable per-request query work remain private. No scene/motor is retained.
 class NavMesh final:public NavigationSurface {
 public:
@@ -35,6 +41,16 @@ public:
     const NavMeshStats& stats() const { return stats_; }
     const std::shared_ptr<const Mesh>& debugMesh() const { return debugMesh_; }
 private:
+    friend class DynamicNavigation;
+    struct Tile;
+    struct TileRegion {Vec3 minimum,maximum;std::uint32_t x,z,cells;};
+    using TilePtr=std::shared_ptr<const Tile>;
+    static TilePtr bakeTile(const PhysicsGeometry&,const NavMeshBuildSettings&,
+        const std::function<bool(Vec3)>&,const TileRegion* region=nullptr);
+    static TilePtr bakeDynamicTile(const Scene&,const PhysicsGeometry&,std::span<const NavMeshObstacle>,
+        const NavMeshBuildSettings&,const PhysicsQueryFilter&,const TileRegion&);
+    static std::shared_ptr<const NavMesh> assemble(std::span<const TilePtr>,const NavMeshBuildSettings&,
+        const NavMeshTileLayout* layout=nullptr);
     static std::shared_ptr<const NavMesh> bakeGeometry(const PhysicsGeometry&,NavMeshBuildSettings,const std::function<bool(Vec3)>&);
     NavMesh();
     struct Impl;

@@ -1,6 +1,7 @@
 #include "engine/renderer.hpp"
 #include "webgpu_renderer.hpp"
 #include "webgl_renderer.hpp"
+#include "render_preparation_work.hpp"
 #include <emscripten.h>
 EM_JS(int, renderer_webgpu_available, (), { return isSecureContext && !!navigator.gpu; });
 namespace engine {
@@ -8,11 +9,12 @@ struct Renderer::Impl {
     WebGpuRenderer gpu;
     WebGlRenderer gl;
     bool useGl=false,forceGpu=false,initialized=false;
+    std::shared_ptr<RenderPreparationWork> preparation;
     explicit Impl(Scene& scene):gpu(scene),gl(scene) {}
 };
 Renderer::Renderer(Scene& scene):impl_(std::make_unique<Impl>(scene)) {}
 Renderer::Renderer(Scene& scene,CameraComponent& camera):Renderer(scene) { const RenderView view{&camera};setViews({&view,1}); }
-Renderer::~Renderer()=default;
+Renderer::~Renderer(){if(impl_->preparation)impl_->preparation->cancel();}
 void Renderer::initialize(RenderBackendPreference preference) {
     if(impl_->initialized) return;
     if(preference!=RenderBackendPreference::Automatic&&preference!=RenderBackendPreference::WebGpu&&preference!=RenderBackendPreference::WebGl2)
@@ -48,6 +50,14 @@ void Renderer::resizeCanvas() { if(impl_->useGl) impl_->gl.resizeCanvas();else i
 void Renderer::refreshQualityReport() { if(impl_->useGl) impl_->gl.refreshQualityReport();else impl_->gpu.refreshQualityReport(); }
 void Renderer::simulateDeviceLoss() { if(impl_->useGl) impl_->gl.simulateDeviceLoss();else impl_->gpu.simulateDeviceLoss(); }
 void Renderer::render(double updateMs,double intervalMs) { if(impl_->useGl) impl_->gl.render(updateMs,intervalMs);else impl_->gpu.render(updateMs,intervalMs); }
+RenderPreparation Renderer::prepareSceneRendering(const Scene& scene,RenderPreparationOptions options) {
+    auto work=std::make_shared<RenderPreparationWork>(scene,options);
+    if(impl_->preparation)impl_->preparation->cancel();
+    impl_->preparation=work;
+    impl_->gpu.setRenderPreparation(work);
+    impl_->gl.setRenderPreparation(work);
+    return RenderPreparation(std::move(work));
+}
 void Renderer::resetMeasurements() { if(impl_->useGl) impl_->gl.resetMeasurements();else impl_->gpu.resetMeasurements(); }
 void Renderer::setInstancingEnabled(bool enabled) { if(!impl_->useGl) impl_->gpu.setInstancingEnabled(enabled);impl_->gl.setInstancingEnabled(enabled); }
 void Renderer::setFrustumCullingEnabled(bool enabled) { if(!impl_->useGl) impl_->gpu.setFrustumCullingEnabled(enabled);impl_->gl.setFrustumCullingEnabled(enabled); }

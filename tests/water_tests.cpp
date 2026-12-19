@@ -165,10 +165,14 @@ int main() {try {
     coverage->pixels={0,127,0,0};
     shorelineMaterial->baseColorTexture=coverage;
     assets.materials={shorelineMaterial};
-    const auto shorelineAsset=SceneArchive::loadAssets(SceneArchive::saveAssets(assets)).materials[0];
+    auto shorelineArchive=SceneArchive::saveAssets(assets);
+    const auto shorelineAsset=SceneArchive::loadAssets(shorelineArchive).materials[0];
     check(shorelineAsset->water.foamMode==WaterFoamMode::ShorelineMask,"Shoreline asset mode lost on load");
     check(shorelineAsset->baseColorTexture&&shorelineAsset->baseColorTexture->pixels==coverage->pixels,
           "Shoreline mask channels lost on load");
+    shorelineArchive[8]=std::byte{48}; // This water asset has no rectangular light records.
+    check(SceneArchive::loadAssets(shorelineArchive).materials[0]->water.foamMode==WaterFoamMode::ShorelineMask,
+          "Greywake v48 shoreline mode survives upgrade");
     auto shorelineOverride=instance;shorelineOverride.water=shoreline;
     a.setMaterial(0,shorelineOverride);
     check(!waterSceneInputsRequired(scene),"Mask-only water should not capture scene inputs");

@@ -50,7 +50,7 @@ ShadowPlan planShadows(std::span<const SceneLight> lights,const CameraComponent&
     const auto eligibleSpot=[](const SceneLight& light){return light.type==LightType::Spot&&light.shadow.enabled&&light.intensity>0;};
     auto reserved=std::min({q.localShadowReserve,q.maxShadowMaps,std::uint32_t(std::count_if(lights.begin(),lights.end(),eligibleSpot))});
     for(std::uint32_t i=0;i<lights.size()&&result.count<q.maxShadowMaps;++i) {
-        const auto& l=lights[i];if(!l.shadow.enabled||l.intensity<=0||l.type==LightType::Point)continue;
+        const auto& l=lights[i];if(!l.shadow.enabled||l.intensity<=0||(l.type!=LightType::Directional&&l.type!=LightType::Spot))continue;
         if(l.type==LightType::Spot) {
             result.maps[result.count++]={spotShadowMatrix(l.position,l.direction,l.outerAngle,l.range),i};
             if(reserved) --reserved;
@@ -109,7 +109,8 @@ ViewLighting ViewLightSelection::prepare(std::span<const SceneLight> lights,cons
                 const double x=double(light.position.x)-eye.x,y=double(light.position.y)-eye.y,z=double(light.position.z)-eye.z;
                 const double distance=std::sqrt(x*x+y*y+z*z)/light.range;
                 score/=1+distance*distance;
-                if(!frustum.intersectsSphere(light.position,light.range)) score/=16;
+                const float radius=light.type==LightType::Rectangle?light.range+.5f*std::hypot(light.areaSize.x,light.areaSize.y):light.range;
+                if(!frustum.intersectsSphere(light.position,radius)) score/=16;
             }
             if(keepHistory&&light.component&&std::find(previous_.begin(),previous_.end(),light.component)!=previous_.end())score*=1.125;
             const Candidate candidate{&light,score};

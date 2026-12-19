@@ -2,12 +2,87 @@
 #include "engine/renderer.hpp" // Public facade must compile without browser/backend headers.
 #include "engine/texture.hpp"
 #include "../src/screen_aa.hpp"
+#include "../src/screen_space_ao.hpp"
 #include <cassert>
 #include <limits>
 
 using namespace engine;
-template<class F> void rejects(F f) { bool threw=false;try { f(); } catch(const std::invalid_argument&) { threw=true; }assert(threw); }
+template<class F> void rejects(F f) {
+    try { f(); } catch(const std::invalid_argument&) { return; }
+    throw std::runtime_error("Expected an invalid render quality setting to be rejected");
+}
 int main() {
+    {
+        Scene scene;
+        PostProcessVolume exterior,interior;
+        exterior.saturation=.5f;exterior.localExposureStrength=.2f;exterior.blendDistance=2;
+        interior.minimum={0,-1,-1};interior.maximum={1,1,1};
+        interior.priority=2;interior.exposure=-2.f;interior.saturation=1.5f;interior.blendDistance=2;
+        interior.localExposureStrength=.8f;
+        scene.setPostProcessVolumes({interior,exterior});
+        const auto inside=blendPostProcessing({},scene.postProcessVolumes(),{.5f,0,0});
+        assert(inside.exposure==-2&&inside.saturation==1.5f);
+        if(inside.localExposure.strength!=.8f)
+            throw std::runtime_error("Local exposure did not resolve the interior volume");
+        const auto doorway=blendPostProcessing({},scene.postProcessVolumes(),{-1,0,0});
+        assert(doorway.exposure==-1&&doorway.saturation==1);
+        if(std::abs(doorway.localExposure.strength-.5f)>=1e-6f)
+            throw std::runtime_error("Local exposure did not blend at the doorway");
+        interior.localExposureStrength=1.1f;
+        rejects([&]{scene.setPostProcessVolumes({interior});});
+        interior.localExposureStrength=.8f;
+        interior.exposure=100.f;
+        rejects([&]{scene.setPostProcessVolumes({interior});});
+        assert(scene.postProcessVolumes().size()==2);
+
+        MeshDraw draw{};
+        draw.mesh=Mesh::cube();draw.component={1,1,1};draw.layer=RenderLayer::World;
+        draw.material.shader=MaterialShader::Water;draw.material.water.spectralSurface=true;
+        assert(ScreenAaFrame::reactiveDrawEligible(draw)&&!ScreenAaFrame::motionDrawEligible(draw));
+        draw.material.water.spectralSurface=false;
+        assert(!ScreenAaFrame::reactiveDrawEligible(draw));
+        draw.material.shader=MaterialShader::Pbr;
+        assert(ScreenAaFrame::motionDrawEligible(draw)&&!ScreenAaFrame::reactiveDrawEligible(draw));
+        draw.morphPose=std::make_shared<MorphPose>();
+        assert(ScreenAaFrame::reactiveDrawEligible(draw)&&!ScreenAaFrame::motionDrawEligible(draw));
+        draw.material.alphaMode=AlphaMode::Mask;
+        assert(!ScreenAaFrame::reactiveDrawEligible(draw)&&!ScreenAaFrame::motionDrawEligible(draw));
+        draw.material.alphaMode=AlphaMode::Opaque;
+        draw.skinPose=std::make_shared<SkinPose>();
+        assert(!ScreenAaFrame::reactiveDrawEligible(draw)&&!ScreenAaFrame::motionDrawEligible(draw));
+    }
+    {
+        RenderQuality quality;
+        auto& ao=quality.screenSpaceAmbientOcclusion;
+        assert(!ao.active()&&ao.radius==.65f&&ao.strength==1);
+        ao.enabled=true;
+        quality.validate();
+        assert(ao.active());
+        ao.strength=0;
+        quality.validate();
+        assert(!ao.active());
+        for(const auto invalid:{-.01f,2.01f,std::numeric_limits<float>::infinity()}) {
+            ao.strength=invalid;
+            rejects([&]{quality.validate();});
+        }
+        ao.strength=1;
+        for(const auto invalid:{.009f,25.01f,std::numeric_limits<float>::quiet_NaN()}) {
+            ao.radius=invalid;
+            rejects([&]{quality.validate();});
+        }
+        ao.radius=.65f;
+        Scene scene("Ambient occlusion");
+        auto& camera=scene.addChild<CameraComponent>("Camera");
+        camera.setOrthographic(4,.1f,50);
+        const auto matrix=camera.projection(2);
+        const ResolvedRenderView view{0,{80,20,160,80},80,20,160,80};
+        const auto parameters=prepareScreenSpaceAo(ao,matrix,ProjectionMode::Orthographic,view);
+        assert((parameters.bounds==std::array{80.f,20.f,240.f,100.f}));
+        assert(parameters.options[2]==std::abs(matrix.m[0])*80&&parameters.options[3]==0);
+        const auto gl=prepareScreenSpaceAo(ao,matrix,ProjectionMode::Orthographic,view,200);
+        assert((gl.bounds==std::array{80.f,100.f,240.f,180.f}));
+        assert((gl.viewport==std::array{80.f,100.f,160.f,80.f}));
+    }
     {
         Scene scene("Temporal motion history");
         auto& camera=scene.addChild<CameraComponent>("Camera");
@@ -79,6 +154,9 @@ int main() {
     assert(post.post.exposureBlend(0,false)==1&&std::abs(post.post.exposureBlend(500,true)-.5f)<1e-5f);
     invalid=post;invalid.post.exposureHalfLife=-1;rejects([&]{invalid.validate();});
     invalid=post;invalid.post.bloomStrength=-1;rejects([&]{invalid.validate();});
+    post.post.localExposure={.7f,30,3,1};post.validate();
+    invalid=post;invalid.post.localExposure.strength=1.1f;rejects([&]{invalid.validate();});
+    invalid=post;invalid.post.localExposure.radiusPixels=0;rejects([&]{invalid.validate();});
     invalid=post;invalid.post.toneMapper=static_cast<ToneMapper>(-1);rejects([&]{invalid.validate();});
     invalid=post;invalid.directionalCascades=5;rejects([&]{invalid.validate();});
     invalid=post;invalid.shadowDistance=0;rejects([&]{invalid.validate();}); }

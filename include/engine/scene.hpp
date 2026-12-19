@@ -8,6 +8,7 @@
 #include "engine/environment_lighting.hpp"
 #include "engine/sky.hpp"
 #include "engine/fog.hpp"
+#include "engine/post_process_volume.hpp"
 #include <optional>
 #include <array>
 
@@ -47,12 +48,16 @@ struct MeshDraw {
     std::shared_ptr<const MeshWindState> wind;
     float windPhase=0;
     std::uint64_t instanceKey=0;
+    float terrainLodMorphBand=0; // Terrain-only presentation, captured during collection.
+    bool terrainMorphing=false;
 };
 struct SceneLight {
     LightType type; Vec3 position, direction, color; float intensity, range; ShadowSettings shadow; Vec3 shadowCenter;
     float innerAngle=pi/9,outerAngle=pi/6;
     std::int32_t priority=0;
     ComponentId component;
+    Vec2 areaSize{1,.25f};
+    Vec3 areaRight{1,0,0}; // Unit world-space width axis for a rectangle.
 };
 struct SceneFrame {
     std::vector<PeriodicWaterRipple> waterRipples;
@@ -82,6 +87,8 @@ public:
     const std::shared_ptr<const DiffuseGiSnapshot>& diffuseGi() const { return diffuseGi_; }
     void setReflectionProbe(std::shared_ptr<const ReflectionProbeSnapshot> snapshot);
     const std::shared_ptr<const ReflectionProbeSnapshot>& reflectionProbe() const { return reflectionProbe_; }
+    void setPostProcessVolumes(std::vector<PostProcessVolume> volumes);
+    std::span<const PostProcessVolume> postProcessVolumes() const { return postProcessVolumes_; }
     void setFog(std::optional<FogSettings> fog) { if(fog) fog->validate();fog_=std::move(fog); }
     const std::optional<FogSettings>& fog() const { return fog_; }
     void setSky(std::optional<SkyBackground> sky) { if(sky) sky->validate();sky_=std::move(sky); }
@@ -120,6 +127,7 @@ private:
     std::optional<SkyBackground> sky_;
     std::optional<FogSettings> fog_;
     std::vector<LightingZone> lightingZones_;
+    std::vector<PostProcessVolume> postProcessVolumes_;
     std::shared_ptr<const DiffuseGiSnapshot> diffuseGi_;
     std::shared_ptr<const ReflectionProbeSnapshot> reflectionProbe_;
     friend class Application;

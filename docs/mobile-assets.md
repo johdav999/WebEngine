@@ -101,6 +101,26 @@ still preparing its resources.
 
 ## Material texture mip residency
 
+Set `RenderQuality::textureMipResidency.maxResidentBytes` with mip residency
+enabled to target the total committed material image payload across the active
+renderer. It applies to material maps in WebGPU, WebGL2, Dawn and direct D3D12.
+The cap is optional. With a target set, the backend can allocate a physically
+smaller mip chain and expose the uploaded tail. Promotions that would exceed the
+target wait. Pressure can reclaim cache entries unused by the previous views,
+with submitted draws keeping their GPU lifetimes. New maps bias toward coarser
+mips as headroom shrinks. The smallest drawable tails and compressed block
+padding can exceed the target when the visible working set is too large.
+
+Performance reports expose `materialTextureBudgetBytes` and
+`managedMaterialTextureBytes`. The estimate covers committed material image
+payload. Driver allocation overhead, in-flight references, upload staging,
+non-material textures and render targets have separate lifetimes and budgets.
+
+The 2026-12-17 smoke with a 90,000-byte target drew the 128-pixel mip at
+87,388 bytes on WebGL2 and 87,392 bytes on WebGPU, Dawn and direct D3D12,
+including the material fallback maps. It withheld the 256-pixel promotion
+and restored the initial tail after graphics recovery.
+
 ```cpp
 auto quality = renderer.quality();
 quality.textureMipResidency.enabled = true;

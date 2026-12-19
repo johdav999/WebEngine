@@ -19,6 +19,8 @@ nearby probes early. The tracer uses separate CPU BVHs and an explicit sky
 radiance color. It shades hits with bounded punctual-light visibility rays.
 Geometry and material inputs are opaque proxies. Alpha cutouts, texture
 evaluation and skinned geometry updates require additional integration.
+Rectangular emitters sample their extended source and test proxy visibility for
+each contributing sample. See [rectangular area lights](lighting-detail.md#rectangular-area-lights).
 
 Each later bounce samples the previous complete probe sweep. The direct light
 and emission are evaluated once at the hit, then reflected incoming diffuse
@@ -104,6 +106,21 @@ participating glossy receivers use the same cache approximation. Read `screenRef
 data to see whether a capture ran.
 
 ## Workshop and verification
+
+`RuntimeProbeLighting` configures up to 16 rooms with world bounds and
+priority. Each owns a bounded diffuse tracer and can also own an off-screen
+reflection capture. Call `update` at an idle presentation boundary with the
+viewer focus, selected lights, and sky radiance. The scheduler advances the
+highest-priority room containing the viewer. When idle it can prewarm a nearby
+room within its declared distance. Dynamic proxy changes are explicit and use
+the room's stable numeric ID.
+
+The scene's existing diffuse and reflection bindings consume the active room.
+The previously published diffuse field stays valid until a complete new
+room field is available. The destination uses its environment until its first
+reflection capture finishes. Leaving the room set restores environmental
+lighting. Room configuration, proxy ownership, and cached GPU resources have
+separate lifetimes. One room feeds the current renderer binding at a time.
 
 Open `?scene=dynamic-gi`. Close the door with the camera and ceramic sample fixed
 to block the bounce from a red panel outside the camera view. Disable dynamic

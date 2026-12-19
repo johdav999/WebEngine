@@ -71,6 +71,7 @@ std::string PerformanceMonitor::json(double nowMs,const char* gpuState) const {
     out<<",\"assetUploadBytes\":"<<latest_.assetUploadBytes<<",\"assetUploadResources\":"<<latest_.assetUploadResources
        <<",\"deferredAssetUploads\":"<<latest_.deferredAssetUploads<<",\"deferredAssetDraws\":"<<latest_.deferredAssetDraws
        <<",\"screenReflectionSnapshots\":"<<latest_.screenReflectionSnapshots
+       <<",\"screenSpaceAmbientOcclusionPasses\":"<<latest_.screenSpaceAmbientOcclusionPasses
        <<",\"gpuClusterBins\":"<<latest_.gpuClusterBins<<",\"gpuClusterCandidates\":"<<latest_.gpuClusterCandidates
        <<",\"gpuClusterCandidateTriangles\":"<<latest_.gpuClusterCandidateTriangles
        <<",\"gpuClusterSampleTriangles\":"<<latest_.gpuClusterSampleTriangles
@@ -102,6 +103,8 @@ std::string PerformanceMonitor::json(double nowMs,const char* gpuState) const {
        <<",\"shadowMapResolution\":"<<latest_.shadowMapResolution<<",\"shadowFilterTaps\":"<<latest_.shadowFilterTaps;
     out<<",\"partialMipTextures\":"<<latest_.partialMipTextures
        <<",\"textureMipResidentBytes\":"<<latest_.textureMipResidentBytes
+       <<",\"materialTextureBudgetBytes\":"<<latest_.materialTextureBudgetBytes
+       <<",\"managedMaterialTextureBytes\":"<<latest_.managedMaterialTextureBytes
        <<",\"textureMipFullBytes\":"<<latest_.textureMipFullBytes
        <<",\"textureMipPromotions\":"<<latest_.textureMipPromotions
        <<",\"textureMipPromotionBytes\":"<<latest_.textureMipPromotionBytes;
