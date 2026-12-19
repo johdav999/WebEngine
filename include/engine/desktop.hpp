@@ -4,6 +4,7 @@
 #include "engine/gui.hpp"
 #include "engine/render_quality.hpp"
 #include "engine/render_view.hpp"
+#include "engine/render_preparation.hpp"
 #include "engine/water.hpp"
 #include "engine/desktop_services.hpp"
 #include <filesystem>
@@ -49,12 +50,14 @@ struct DesktopSettings {
 // deliberately cap the actual render extent below the physical window size.
 struct DesktopSize { float width=0,height=0,pixelRatio=1; };
 // Scene-scoped camera handles survive only while that camera remains alive.
+// For GUI surface producers, leave the camera handle empty.
 struct DesktopView {
-    ComponentId camera;
+    ComponentId camera{};
     std::optional<std::array<float,4>> clearColor=std::array<float,4>{.018f,.026f,.042f,1};
     bool skyEnabled=true,fogEnabled=true;
     RenderSurfaceHandle target{};
     bool refreshSurface=true;
+    std::shared_ptr<GuiSystem> surfaceGui{};
 };
 struct DesktopDiagnostics {
     bool ready=false;
@@ -82,6 +85,7 @@ public:
     // The host reserves Application's scene-binding slot; do not replace it.
     // Register before start/transition. Validates the complete candidate before publication.
     void setViews(SceneId scene,std::span<const DesktopView> views);
+    RenderPreparation prepareSceneRendering(SceneId scene,RenderPreparationOptions options={});
     // Polls platform events, services graphics, advances Application once, then renders
     // after callbacks.present. Optional monotonic seconds support deterministic tools/tests.
     // Returns false when close is requested or Application has shut down.

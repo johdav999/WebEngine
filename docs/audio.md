@@ -55,6 +55,21 @@ playground uses presentation time, so simulation pause keeps sound/fades running
 Fade gain is updated at host frame cadence; playback completion and looping use
 the browser device clock. This is not sample-accurate fade scheduling.
 
+## Voice concurrency
+
+Call `createConcurrencyGroup` with a positive maximum at most the system
+voice budget. Pass the returned handle in `AudioPlayOptions::concurrency`
+for PCM, streams, emitters, or an incoming PCM queue. A group can reject
+excess voices or replace its lowest-priority voice. Equal priorities displace
+the oldest voice within that group. A lower-priority incoming sound is
+rejected while the group is full.
+
+A replacement starts through the same backend before the old voice is
+released. If the device has exhausted its own capacity or rejects the new
+sound, the old voice keeps its handle and playback state. Pending, muted and
+fading voices are counted until they stop or the normal update removes them.
+Group definitions are scoped to one audio system for its lifetime.
+
 ## Playback rate
 
 `AudioPlayOptions::playbackRate` defaults to 1. `setVoicePlaybackRate(voice, rate)`
@@ -194,6 +209,38 @@ adapter also has real SDL output, local encoded streams and native filtering/rev
 See [Windows audio](windows-audio-environment.md) and its separate platform evidence.
 
 See [recorded validation](audio-validation.md) for the checks actually run.
+
+## Schedule PCM starts on the device clock
+
+`AudioSystem::deviceClock()` returns the active backend's current render frame,
+sample rate and minimum scheduling lead in frames. Pass a future frame on that
+device to `playAtFrame` to align immutable PCM sounds with each other, including
+starts between two frames of game simulation. For instance, two calls with the
+same target frame start together even if they land in different game updates.
+
+```cpp
+if (const auto clock = audio.deviceClock()) {
+    const auto lead = std::max(clock->minimumLeadFrames, clock->sampleRate / 10);
+    const auto voice = audio.playAtFrame(note, clock->frame + lead);
+    // Keep the handle to adjust gain or call audio.stop(voice) before the start.
+}
+```
+
+An unavailable clock, exhausted budget or missed deadline returns an empty handle
+and leaves existing voices in place. Malformed playback options still throw.
+Take a fresh clock reading and leave margin beyond the minimum lead for main-thread
+work and uncached PCM upload. Pending starts reserve the usual voice budget and
+follow the same options, bus gain and voice group rules as `play`. The source
+cursor holds at its requested offset until the target is rendered. The backend
+retains queued starts through suspension, and its paused render clock continues
+when audio resumes. Browser resumption still requires the usual activation step.
+
+The browser schedules against `AudioContext` render time with a 2,048-frame lead.
+The Windows SDL mixer uses its 48 kHz input timeline with a 256-frame lead and
+begins the voice at the exact offset within its mix block. These clocks track
+rendering and can lead speaker output by the platform's buffering latency. Starts
+are sample-accurate on that device's timeline. URI streams, incoming queues,
+game-driven fades and effects keep their existing timing.
 
 ## Playback snapshots and incoming speech PCM
 

@@ -6,6 +6,7 @@
 #include <vector>
 
 namespace engine {
+class GuiSystem;
 // Caller-owned cameras; order in the list is the compositing order.
 // nullopt preserves earlier color, while each view/layer has independent depth.
 struct RenderView {
@@ -14,7 +15,8 @@ struct RenderView {
     bool skyEnabled=true; // Explicitly disable for views preserving earlier background color.
     bool fogEnabled=true; // World materials, particles and sky; never Overlay/GUI.
     RenderSurfaceHandle target{}; // Empty means window. Surface producers run before window views.
-    bool refreshSurface=true; // False keeps the last complete capture while the producer is registered.
+    bool refreshSurface=true; // False keeps the last complete image while the producer is registered.
+    std::shared_ptr<GuiSystem> surfaceGui{}; // Requires a target and no camera. Used on the renderer's owner thread.
 };
 struct ResolvedRenderView {
     std::size_t index=0;
@@ -27,7 +29,8 @@ public:
     static constexpr std::uint64_t maxSurfacePixels=4*1024*1024;
     void set(std::span<const RenderView> views); // Validates atomically, accepts an empty list.
     std::span<const RenderView> views() const { return views_; }
-    // Window views only. Both resolve methods skip disabled and subpixel-empty views.
+    // Window and surface camera views only. Both skip disabled and subpixel-empty views.
+    // GUI producers are in views() and use the full extent of their target.
     void resolve(std::uint32_t width,std::uint32_t height,std::vector<ResolvedRenderView>& output) const;
     void resolveSurfaces(std::vector<ResolvedRenderView>& output) const;
     bool hasSurface(const RenderSurface* target) const;

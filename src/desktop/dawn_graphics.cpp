@@ -35,6 +35,9 @@ public:
         renderer_->render(0,intervalMs);
         if(!renderer_->ready())host_.releaseClipFrames();
     }
+    void setRenderPreparation(std::shared_ptr<RenderPreparationWork> work) override {
+        if(renderer_)renderer_->setRenderPreparation(std::move(work));
+    }
     void setQuality(const RenderQuality& q) override {q.validate();if(renderer_)renderer_->setQuality(q);quality_=q;}
     const RenderCapabilities& capabilities() const override {return renderer_?renderer_->capabilities():empty_;}
     void setShadows(bool enabled) override {shadows_=enabled;if(renderer_)renderer_->setShadowsEnabled(enabled);}

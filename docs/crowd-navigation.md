@@ -149,11 +149,48 @@ storm against unchanged failed input. `untrack(handle)` invalidates before
 removing a tracked definition and releasing its slot; mutate/remove the physical
 body afterward. Destroyed handles remain inert tracking records until untracked.
 
-Untracked floor/topology changes still need explicit invalidation. This extension
-uses bounded full rebakes, not asynchronous/tiled incremental rebuilding. Frequent
-continuous obstacle movement can hold routes waiting between publications; local
-clearance still checks current collision. Applications choose tracking/cooldown
-and update timing. There are no implicit physics subscriptions or worker bakes.
+Untracked floor/topology changes still need explicit invalidation. Whole-resource
+baking is the default. Frequent continuous obstacle movement can hold routes
+waiting between publications. Local clearance still checks current collision.
+
+### Opt-in incremental tiles
+
+```cpp
+engine::DynamicNavigationSettings settings;
+settings.build.cellSize = .25f;
+settings.tiles = engine::NavMeshTileLayout{
+    .origin = {0, -4, 0}, .top = 12, .cells = 64, .columns = 4, .rows = 3
+};
+settings.tilesPerPrepare = 2;
+engine::DynamicNavigation navigation(settings);
+
+navigation.invalidate(changedBounds); // Union of prior and new static bounds.
+// Apply the static collision change. Then drive preparation at idle boundaries.
+const bool published = navigation.prepare(scene, simulationSeconds);
+```
+
+The domain is an XZ grid starting at `origin`. Tile width is `cells * cellSize`.
+`origin.y` and `top` delimit the covered static geometry. Layouts support up to
+64 tiles, 16–256 cells per side, and one to eight tile builds per idle call.
+The existing per-bake raster and occupancy budgets apply per tile. The configured
+polygon budget caps the complete stitched snapshot.
+
+An obstacle change marks tiles overlapping its old and new world bounds,
+including the voxel border used by Recast erosion and stitching. Explicit
+`invalidate(bounds)` also refreshes the static geometry snapshot and marks
+the padded affected tiles. Use `invalidate()` if the complete changed bounds are
+unknown. Static geometry is captured on the owner thread. Tracked obstacle
+motion reuses that geometry snapshot. Only dirty tiles run rasterization and
+carving. Empty tiles are legal in a snapshot with other walkable tiles.
+
+Detour stitches the immutable tile data into a complete revision at publication.
+`prepare` returns true only for publication. `stats()` exposes pending tiles, tiles
+built in the last call, and cumulative tile builds. Dirty or failed sources keep
+the previous snapshot for inspection and existing navigators wait for a ready
+revision. While a change is pending, `cancelPending()` pauses further work until
+`retry()` or another affected change. Subsequent changes supersede the affected
+pending tile results. Unaffected tile data is reused during assembly. There are
+no worker callbacks or implicit physics subscriptions.
 
 ## Integration and persistence
 

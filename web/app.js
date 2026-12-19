@@ -418,10 +418,11 @@ async function loadDefaultModel() {
     initCutsceneGame();
     return;
   }
-  if(sceneName==='render-surface'||new URLSearchParams(location.search).get('renderSurfaceTest')==='1'){
-    const ok=Module._engine_render_surface_fixture(0);
+  if(sceneName==='render-surface'||sceneName==='gui-surface'||new URLSearchParams(location.search).get('renderSurfaceTest')==='1'){
+    const gui=sceneName==='gui-surface';
+    const ok=Module._engine_render_surface_fixture(gui ? 5 : 0);
     document.body.dataset.defaultModel=ok?'ready':'error';
-    document.querySelector('#scene-description').textContent='Dashboard monitor · live rear camera texture';
+    document.querySelector('#scene-description').textContent=gui ? 'Control boards · live GUI textures' : 'Dashboard monitor · live rear camera texture';
     return;
   }
   if(sceneName==='stone-arch'){
@@ -461,7 +462,7 @@ async function loadDefaultModel() {
   if(sceneName==='cinematic'){document.body.dataset.defaultModel=Module._engine_cinematic_example()?'ready':'error';document.querySelector('#scene-description').textContent='Cinematic sequencer · camera cuts, performer motion, animation, sound and fountain';return;}
   if(sceneName==='audio'){document.body.dataset.defaultModel='ready';document.querySelector('#scene-description').textContent='Audio lab · wall occlusion, room reverb and streamed music';return;}
   if(sceneName==='volumetric-clouds'){document.body.dataset.defaultModel=Module._engine_cloud_demo()?'ready':'error';document.querySelector('#scene-description').textContent='Volumetric clouds · sunlit billows, self-shadowing and wind · orbit and pan to explore';return;}
-  if(sceneName==='lighting'||sceneName==='lighting-zone'||sceneName==='dynamic-gi'||sceneName==='spotlight'||sceneName==='fog-doorway'||sceneName==='fog-water-test'||sceneName==='fog-shadow-test'||sceneName==='fog-milestone-test'||sceneName==='fog-profile'){document.body.dataset.defaultModel='ready';return;}
+  if(sceneName==='lighting'||sceneName==='lighting-zone'||sceneName==='lighting-detail'||sceneName==='dynamic-gi'||sceneName==='spotlight'||sceneName==='fog-doorway'||sceneName==='fog-water-test'||sceneName==='fog-shadow-test'||sceneName==='fog-milestone-test'||sceneName==='fog-profile'){document.body.dataset.defaultModel='ready';return;}
   if(sceneName==='crowd'){document.body.dataset.defaultModel=Module._engine_crowd_demo(1)?'ready':'error';document.querySelector('#scene-description').textContent='Crowd navigation · passing characters and a changing gate';window.EngineCrowd?.open();return;}
   if(sceneName==='prefabs'){document.body.dataset.defaultModel=Module._engine_prefab_demo()?'ready':'error';document.querySelector('#scene-description').textContent='Prefab assets · linked lanterns · variants and preserved instance overrides';return;}
   if(sceneName==='retarget'){document.body.dataset.defaultModel=Module._engine_retarget_demo()?'ready':'error';document.querySelector('#scene-description').textContent='Animation retargeting · blue source, gold destination · different limb lengths and bind orientations';return;}

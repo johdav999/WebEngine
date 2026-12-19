@@ -3,7 +3,8 @@ std::size_t motionUploadBudget() const {
     std::size_t bytes=0;
     std::set<const SkinPose*> palettes;
     for(const auto& draw:preflight_.meshes) {
-        if(!ScreenAaFrame::motionDrawEligible(draw))continue;
+        if(!ScreenAaFrame::motionDrawEligible(draw)&&
+           !(quality_.temporalReactiveMeshes&&ScreenAaFrame::reactiveDrawEligible(draw)))continue;
         bytes+=256;
         if(draw.skinPose&&palettes.insert(draw.skinPose.get()).second)
             bytes+=draw.skinPose->bones.size()*sizeof(BoneUniform)+256;
@@ -40,14 +41,25 @@ void drawScreenMotion(Frame& frame,const SceneFrame& scene,const Mat4& projectio
     const PixelViewport viewport{float(resolved.x),float(resolved.y),float(resolved.width),float(resolved.height)};
     std::map<const ScreenAaFrame::SkinMotion*,D3D12_GPU_VIRTUAL_ADDRESS> oldPalettes;
     for(const auto& draw:scene.meshes) {
-        if(!ScreenAaFrame::motionDrawEligible(draw))continue;
+        const bool reactive=quality_.temporalReactiveMeshes&&ScreenAaFrame::reactiveDrawEligible(draw);
+        if(!reactive&&!ScreenAaFrame::motionDrawEligible(draw))continue;
         const auto mesh=meshes_.find(draw.mesh.get());
         if(mesh==meshes_.end())continue;
         const auto* current=draw.skinPose.get();
         const auto skin=skins_.find(current);
         if(current&&(skin==skins_.end()||skin->second.revision!=current->revision))continue;
-        const auto [motion,previous]=aaFrame_.motionDraw(draw,projection,viewport,{width_,height_});
+        auto [motion,previous]=aaFrame_.motionDraw(draw,projection,viewport,{width_,height_});
         if(!aaFrame_.reuse)continue;
+        auto vertexView=mesh->second.vb;
+        if(reactive) {
+            motion.previous={};
+            if(draw.morphPose) {
+                const auto morph=morphs_.find(draw.morphPose.get());
+                if(morph==morphs_.end()||morph->second.revision!=draw.morphPose->revision)continue;
+                vertexView={morph->second.image->GetGPUVirtualAddress(),
+                            UINT(draw.morphPose->vertices.size()*sizeof(Vertex)),sizeof(Vertex)};
+            }
+        }
         struct MotionObject {Mat4 model,previous;std::array<float,4> scaleAndJitter;};
         const MotionObject object{motion.model,motion.previous,motion.scaleAndJitter};
         list_->SetGraphicsRootConstantBufferView(1,upload(frame,&object,sizeof(object)));
@@ -63,7 +75,7 @@ void drawScreenMotion(Frame& frame,const SceneFrame& scene,const Mat4& projectio
             list_->SetGraphicsRootShaderResourceView(23,old);
             list_->IASetVertexBuffers(1,1,&mesh->second.skinVb);
         }
-        list_->IASetVertexBuffers(0,1,&mesh->second.vb);list_->IASetIndexBuffer(&mesh->second.ib);
+        list_->IASetVertexBuffers(0,1,&vertexView);list_->IASetIndexBuffer(&mesh->second.ib);
         list_->SetPipelineState(motionPipeline(current!=nullptr));
         list_->DrawIndexedInstanced(draw.indexCount,1,draw.firstIndex,0,0);
         ++(current?aaMotionSkinDraws_:aaMotionRigidDraws_);
@@ -99,7 +111,17 @@ void drawScreenAa(Frame& frame,UINT index) {
     list_->RSSetViewports(1,&viewport);list_->RSSetScissorRects(1,&rect);list_->OMSetRenderTargets(1,&dest,FALSE,nullptr);
     list_->SetGraphicsRootDescriptorTable(9,srvGpu(frame,first));
     list_->SetGraphicsRootDescriptorTable(24,srvGpu(frame,first+2));
-    list_->SetPipelineState(aaPipeline_.Get());list_->DrawInstanced(3,1,0,0);
+    auto* pipeline=aaPipeline_.Get();
+#ifdef WEBENGINE_NEURAL_TAAU
+    if(aaMode_==ScreenAntiAliasing::Taau) {
+        prepareNeuralResolve(frame);
+        if(neuralPipeline_) {
+            list_->SetGraphicsRootShaderResourceView(25,neuralWeights_->GetGPUVirtualAddress());
+            pipeline=neuralPipeline_.Get();
+        }
+    }
+#endif
+    list_->SetPipelineState(pipeline);list_->DrawInstanced(3,1,0,0);
     if(aaMotionEncoded_)
         transition(*list_.Get(),aaMotion_.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
     transition(*list_.Get(),aaInput_.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);

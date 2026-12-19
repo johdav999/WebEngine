@@ -7,7 +7,9 @@ const fs=require('node:fs/promises'),path=require('node:path'),assert=require('n
   const report={browser:await browser.version(),checks:[],errors:[]};
   try {
     const page=await browser.newPage();page.on('pageerror',e=>report.errors.push(String(e)));
-    await page.setContent('<button id="activate">Enable audio</button>');
+    await page.route('http://localhost/audio-playback-fixture',route=>route.fulfill({
+      contentType:'text/html',body:'<button id="activate">Enable audio</button>'}));
+    await page.goto('http://localhost/audio-playback-fixture');
     await page.addScriptTag({path:path.resolve('web/audio-system.js')});
     await page.evaluate(()=>{
       window.device=EngineAudioDevices.get(EngineAudioDevices.create());
@@ -27,6 +29,50 @@ const fs=require('node:fs/promises'),path=require('node:path'),assert=require('n
     await page.waitForTimeout(70);assert.equal((await snap(1)).state,3);assert.equal((await snap(1)).sourceSeconds,frozen.sourceSeconds);
     await page.evaluate(()=>device.suspend(false));await page.click('#activate');await page.waitForFunction(()=>device.active);await page.waitForTimeout(40);
     assert((await snap(1)).sourceSeconds>frozen.sourceSeconds);report.checks.push('Suspension freezes source clock and explicit resume continues');
+    const scheduled=await page.evaluate(async()=>{
+      device.stop(1);
+      // Observe graph output with the processor's absolute render frame, before device buffering.
+      const code=`class ScheduleProbe extends AudioWorkletProcessor {
+        process([channels]) {
+          const samples=channels[0];
+          if(samples)for(let i=0;i<samples.length;++i)if(Math.abs(samples[i])>.005)
+            this.port.postMessage([currentFrame+i,samples[i]]);
+          return true;
+        }
+      }
+      registerProcessor('schedule-probe',ScheduleProbe);`;
+      const url=URL.createObjectURL(new Blob([code],{type:'application/javascript'}));
+      try { await device.context.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+      const probe=new AudioWorkletNode(device.context,'schedule-probe');
+      device.output.connect(probe);probe.connect(device.context.destination);
+      window.scheduleProbe=probe;window.scheduledSamples=[];
+      probe.port.onmessage=e=>scheduledSamples.push(e.data);
+      const {frame,sampleRate,minimumLeadFrames}=device.deviceClock();
+      const startFrame=frame+Math.max(minimumLeadFrames*3,Math.floor(sampleRate/4))+17;
+      const impulse=new Float32Array(64);impulse[0]=.8;
+      const start=(id,gain,target)=>device.start(id,10,sampleRate,1,impulse,options,gain,target);
+      if(start(10,1,frame)||!start(11,.5,startFrame)||!start(12,1,startFrame+11)||!start(13,.125,startFrame+29))
+        throw Error('Web Audio scheduled start/deadline failed: '+device.error);
+      device.gain(11,.25);device.stop(12);
+      if(device.playbackSnapshot(11).state!==1||device.playbackSnapshot(11).sourceSeconds!==0)
+        throw Error('A scheduled browser source advanced early');
+      device.suspend(true);
+      return {startFrame,sampleRate};
+    });
+    await page.waitForFunction(()=>device.context.state==='suspended');
+    const delayed=await snap(11);assert.equal(delayed.state,3);assert.equal(delayed.sourceSeconds,0);
+    assert.equal(await page.evaluate(()=>device.deviceClock()),undefined);
+    await page.evaluate(()=>device.suspend(false));await page.click('#activate');await page.waitForFunction(()=>device.active);
+    await page.waitForFunction(target=>device.deviceClock()?.frame>target+2048,scheduled.startFrame);
+    const actual=await page.evaluate(()=>{
+      scheduleProbe.port.onmessage=null;device.output.disconnect(scheduleProbe);scheduleProbe.disconnect();
+      return scheduledSamples;
+    });
+    assert.deepEqual(actual.map(([frame])=>frame),[scheduled.startFrame,scheduled.startFrame+29]);
+    assert(Math.abs(actual[0][1]-.2)<1e-5&&Math.abs(actual[1][1]-.1)<1e-5);
+    assert.equal((await snap(12)).state,0);
+    report.schedule={...scheduled,actual};
+    report.checks.push('Exact Web Audio render frames for two PCM starts, pending gain, cancellation, stale rejection and suspended device clock');
     await page.evaluate(()=>{
       device.stop(1);
       const analyser=device.context.createAnalyser();analyser.fftSize=1024;device.output.connect(analyser);window.analyser=analyser;

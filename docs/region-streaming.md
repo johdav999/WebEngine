@@ -89,6 +89,51 @@ bounded by content limits; there is no worker-based scene construction or frame-
 latency guarantee. `stats()` and `residency()` expose waiting, errors, pins,
 reservations, starts, publication, cancellation and eviction.
 
+## Runtime cell HLOD
+
+Pass one optional `RegionHlodRecord` for each cell with a supplied distant
+proxy. The rule references the manifest's existing detail asset and a
+distinct proxy asset registered in the same `AssetManager`. Register the
+proxy as a `RegionSource` with `RegionPart::Proxy`, or reuse an ordinary Visual
+source containing static meshes only. Proxy geometry must fit the cell bounds.
+Keep lights that should survive a detail switch in the persistent scene.
+
+```cpp
+const RegionHlodRecord hlod[] = {{"road0", "world/road0/proxy", 90, 110, 65536}};
+RegionStream stream(scene, assets, manifest, {}, hlod);
+const RegionInterest interests[] = {{"road0", 20, true, true}};
+assets.update();
+stream.updateHlod(cameraPosition, interests);
+```
+
+The supplied finite viewpoint measures three-dimensional distance to the
+nearest point of each cell's bounds. The cell asks for its proxy at or beyond
+the outer distance, returns to detail at or inside the inner distance, and
+holds its choice between the two. A plain `update` requests detail. Visual
+interests still define which cells may draw. A cell can use one shared HLOD
+viewpoint for all cameras. Applications choose the viewpoint and interests.
+
+An admitted replacement uses the same source validation and publication
+budget as normal region content. The outgoing representation stays available
+while its replacement loads or fails. After successful scene publication,
+the same idle update retires the outgoing roots. If the first choice fails
+before either version becomes resident, the scheduler requests the alternate.
+Report fields
+`visual`, `proxy` and `representation` distinguish target progress from the
+visible mode. `visualReady` accepts either representation. This handoff is on
+the scene owner thread. Renderer uploads follow the active renderer's normal
+resource admission policy.
+
+Budget for the sum of detail, proxy and any required collision reservations
+during overlap. The constructor rejects a visual pair that could never fit.
+Pressure from other cells can delay a swap or evict lower-priority visual
+content under the existing region policy. Collision interests, body pins
+and saved identities are independent of HLOD. Proxy nodes carry the
+`rg:<scope>:<key>:p:<sourceSavedId>` prefix and are accessible through
+`resolve(key, RegionPart::Proxy, id)` while resident. The application supplies
+the HLOD rules when recreating the stream. The rules, visual residency and
+camera history live at runtime.
+
 ## Physics safety, crossing and identity
 
 Every update scans active registered nonstatic rigid bodies, including sleeping,
@@ -127,7 +172,7 @@ application teardown destroys the stream before its scene.
 
 ## Persistence and restoration
 
-Scene/application envelope **v31**, reading v1..31, adds manifest records/resources.
+Scene/application envelope **v31** introduced manifest records and resources.
 Runtime resident roots carry a private transient marker: archive node indexing,
 child writing and resource discovery omit those entire subtrees. Requests, caches,
 residency statuses and runtime handles are never saved. `SceneArchive::cloneSubtree`

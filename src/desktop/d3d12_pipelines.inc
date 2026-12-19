@@ -1,6 +1,14 @@
 // Private D3D12Graphics root signature and PSO construction.
 void pipelines() {
-    std::array<D3D12_ROOT_PARAMETER,25> params{};
+    std::array<D3D12_ROOT_PARAMETER,28> params{};
+    params[25].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;
+    params[25].Descriptor.ShaderRegister=30;
+    params[25].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
+    for(UINT slot=26;slot<=27;++slot) {
+        params[slot].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;
+        params[slot].Descriptor.ShaderRegister=slot+5;
+        params[slot].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
+    }
     params[0].ParameterType=params[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;params[0].Descriptor.ShaderRegister=0;params[1].Descriptor.ShaderRegister=1;
     std::array<D3D12_DESCRIPTOR_RANGE,3> ranges{{
         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,5,0,0,D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND},

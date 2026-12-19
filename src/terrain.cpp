@@ -3,6 +3,7 @@
 #include <limits>
 #include <map>
 #include <cstring>
+#include <tuple>
 #include "engine/scene.hpp"
 
 namespace engine {
@@ -442,6 +443,126 @@ TerrainComponent::TerrainComponent(std::string name,std::shared_ptr<const Terrai
 void TerrainComponent::validate() const {
     Component::validate();require(asset_&&chunk_<asset_->chunkCount()&&mesh==sourceMesh_,"Terrain geometry cannot be replaced independently of its asset");
 }
+void TerrainComponent::setLodMorphBand(float fraction) {
+    require(std::isfinite(fraction)&&fraction>=0&&fraction<=.5f,"Terrain LOD morph band must be in [0,.5]");
+    if(scene())scene()->requireIdle();
+    lodMorphBand_=fraction;
+}
+namespace {
+bool same(Vec2 a,Vec2 b) {return a.x==b.x&&a.y==b.y;}
+std::array<float,4> sampleLayerWeights(const Material& material,Vec2 uv) {
+    const auto& texture=material.layers.weights;
+    if(!texture)return {1,0,0,0};
+    uv={uv.x*material.uvScale.x+material.uvOffset.x,uv.y*material.uvScale.y+material.uvOffset.y};
+    uv={uv.x*material.layers.weightScale.x+material.layers.weightOffset.x,
+        uv.y*material.layers.weightScale.y+material.layers.weightOffset.y};
+    const auto axis=[](float u,int extent,TextureWrap wrap) {
+        const auto coord=(wrap==TextureWrap::Repeat?u-std::floor(u):std::clamp(u,0.f,1.f))*extent-.5f;
+        const int first=int(std::floor(coord));
+        const auto index=[&](int i){return wrap==TextureWrap::Repeat?(i+extent)%extent:std::clamp(i,0,extent-1);};
+        return std::tuple{index(first),index(first+1),coord-float(first)};
+    };
+    const auto [x1,x2,u]=axis(uv.x,int(texture->width),texture->wrapU);
+    const auto [y1,y2,v]=axis(uv.y,int(texture->height),texture->wrapV);
+    const auto texel=[&](int x,int y,int i){return float(texture->pixels[(std::size_t(y)*texture->width+x)*4+i]);};
+    std::array<float,4> weights{};
+    float sum=0;
+    for(int i=0;i<4;++i) {
+        weights[i]=std::lerp(std::lerp(texel(x1,y1,i),texel(x2,y1,i),u),
+                             std::lerp(texel(x1,y2,i),texel(x2,y2,i),u),v);
+        sum+=weights[i];
+    }
+    if(sum<=0)return {1,0,0,0};
+    for(auto& weight:weights)weight/=sum;
+    return weights;
+}
+}
+void TerrainSurfaceStamp::validate() const {
+    require(std::isfinite(center.x)&&std::isfinite(center.y)&&std::abs(center.x)<=1e8f&&std::abs(center.y)<=1e8f&&
+        std::isfinite(halfExtent.x)&&std::isfinite(halfExtent.y)&&halfExtent.x>0&&halfExtent.y>0&&
+        halfExtent.x<=1e6f&&halfExtent.y<=1e6f&&std::isfinite(yaw)&&
+        std::isfinite(feather)&&feather>=0&&feather<=std::min(halfExtent.x,halfExtent.y)&&
+        std::isfinite(strength)&&strength>=0&&strength<=1&&layer<4,"Invalid terrain surface stamp");
+}
+bool TerrainSurfaceStamp::operator==(const TerrainSurfaceStamp& other) const {
+    return same(center,other.center)&&same(halfExtent,other.halfExtent)&&yaw==other.yaw&&
+        feather==other.feather&&strength==other.strength&&layer==other.layer;
+}
+void TerrainComponent::applySurfacePage(Material& material) const {
+    auto& layers=material.layers;
+    if(!surfacePage_||!layers.enabled||layers.weights!=surfaceBase_||!same(layers.weightScale,surfaceBaseScale_)||
+       !same(layers.weightOffset,surfaceBaseOffset_)||!same(material.uvScale,surfaceUvScale_)||
+       !same(material.uvOffset,surfaceUvOffset_))return;
+    layers.weights=surfacePage_;
+    layers.weightScale=surfaceScale_;
+    layers.weightOffset=surfaceOffset_;
+}
+bool TerrainComponent::refreshSurfacePage(std::span<const TerrainSurfaceStamp> stamps,std::uint32_t texelsPerCell) {
+    if(scene())scene()->requireIdle();
+    require(stamps.size()<=64&&texelsPerCell>=1&&texelsPerCell<=4,"Invalid terrain surface page budget");
+    const auto bounds=mesh->localBounds();
+    std::vector<TerrainSurfaceStamp> local;
+    std::vector<Vec2> rotation;
+    for(const auto& stamp:stamps) {
+        stamp.validate();
+        if(!bounds.valid||!stamp.strength)continue;
+        const float cosine=std::cos(stamp.yaw),sine=std::sin(stamp.yaw);
+        const auto x=std::abs(cosine)*stamp.halfExtent.x+std::abs(sine)*stamp.halfExtent.y;
+        const auto z=std::abs(sine)*stamp.halfExtent.x+std::abs(cosine)*stamp.halfExtent.y;
+        if(stamp.center.x+x<bounds.minimum.x||stamp.center.x-x>bounds.maximum.x||
+           stamp.center.y+z<bounds.minimum.z||stamp.center.y-z>bounds.maximum.z)continue;
+        local.push_back(stamp);
+        rotation.push_back({cosine,sine});
+    }
+    if(local.empty()) {
+        const bool changed=bool(surfacePage_);
+        surfacePage_.reset();surfaceBase_.reset();surfaceStamps_.clear();
+        return changed;
+    }
+    const auto base=resolvedMaterial(0,false);
+    require(base.layers.enabled&&base.uvScale.x>0&&base.uvScale.y>0,
+            "Terrain surface pages need enabled layers and positive UV scale");
+    if(surfacePage_&&surfaceStamps_==local&&surfaceTexelsPerCell_==texelsPerCell&&
+       surfaceBase_==base.layers.weights&&same(surfaceBaseScale_,base.layers.weightScale)&&
+       same(surfaceBaseOffset_,base.layers.weightOffset)&&same(surfaceUvScale_,base.uvScale)&&
+       same(surfaceUvOffset_,base.uvOffset))return false;
+    const auto& data=asset_->data();
+    const float extentX=bounds.maximum.x-bounds.minimum.x,extentZ=bounds.maximum.z-bounds.minimum.z;
+    auto page=std::make_shared<Texture>();
+    page->width=std::uint32_t(std::lround(extentX/data.spacing.x))*texelsPerCell+1;
+    page->height=std::uint32_t(std::lround(extentZ/data.spacing.y))*texelsPerCell+1;
+    require(page->width>1&&page->height>1&&page->width<=513&&page->height<=513,"Invalid terrain surface page dimensions");
+    page->name="Runtime terrain surface weights";
+    page->wrapU=page->wrapV=TextureWrap::Clamp;
+    page->pixels.resize(std::size_t(page->width)*page->height*4);
+    for(std::uint32_t z=0;z<page->height;++z) for(std::uint32_t x=0;x<page->width;++x) {
+        const Vec2 p{bounds.minimum.x+x*data.spacing.x/texelsPerCell,bounds.minimum.z+z*data.spacing.y/texelsPerCell};
+        auto weights=sampleLayerWeights(base,{p.x/data.textureMeters,p.y/data.textureMeters});
+        for(std::size_t i=0;i<local.size();++i) {
+            const auto& stamp=local[i];const auto rot=rotation[i];
+            const auto dx=p.x-stamp.center.x,dz=p.y-stamp.center.y;
+            const auto edge=std::min(stamp.halfExtent.x-std::abs(dx*rot.x+dz*rot.y),
+                                     stamp.halfExtent.y-std::abs(dz*rot.x-dx*rot.y));
+            if(edge<0)continue;
+            const auto weight=stamp.strength*(stamp.feather>0?std::min(1.f,edge/stamp.feather):1);
+            for(auto& channel:weights)channel*=1-weight;
+            weights[stamp.layer]+=weight;
+        }
+        const auto texel=(std::size_t(z)*page->width+x)*4;
+        for(std::size_t i=0;i<weights.size();++i)page->pixels[texel+i]=std::uint8_t(std::lround(std::clamp(weights[i],0.f,1.f)*255));
+    }
+    const Vec2 scale{data.textureMeters*(page->width-1)/(extentX*page->width*base.uvScale.x),
+                     data.textureMeters*(page->height-1)/(extentZ*page->height*base.uvScale.y)};
+    const Vec2 offset{.5f/page->width-(bounds.minimum.x/data.textureMeters*base.uvScale.x+base.uvOffset.x)*scale.x,
+                      .5f/page->height-(bounds.minimum.z/data.textureMeters*base.uvScale.y+base.uvOffset.y)*scale.y};
+    auto candidate=base.layers;
+    candidate.weights=page;candidate.weightScale=scale;candidate.weightOffset=offset;candidate.validate();
+    surfaceStamps_=std::move(local);surfacePage_=std::move(page);surfaceBase_=base.layers.weights;
+    surfaceTexelsPerCell_=texelsPerCell;surfaceScale_=scale;surfaceOffset_=offset;
+    surfaceBaseScale_=base.layers.weightScale;surfaceBaseOffset_=base.layers.weightOffset;
+    surfaceUvScale_=base.uvScale;surfaceUvOffset_=base.uvOffset;
+    return true;
+}
 std::unique_ptr<Actor> makeTerrainActor(std::string name,std::shared_ptr<const TerrainAsset> asset,bool collision) {
     require(asset!=nullptr,"Missing terrain asset");auto actor=std::make_unique<Actor>(std::move(name));
     for(std::uint32_t i=0;i<asset->chunkCount();++i) actor->addComponent<TerrainComponent>("Terrain chunk "+std::to_string(i),asset,i);
@@ -513,6 +634,7 @@ void applyTerrainEdit(Actor& actor,const TerrainEdit& edit) {
 void TerrainStreamSettings::validate() const {
     require(radiusChunks<=32&&maxResident>=1&&maxResident<=256&&buildsPerUpdate>=1&&buildsPerUpdate<=64,"Invalid terrain streaming budget");
     require(finite(origin)&&std::abs(origin.x)<=1000000&&std::abs(origin.y)<=1000000&&std::abs(origin.z)<=1000000,"Invalid terrain streaming origin");
+    require(std::isfinite(lodMorphBand)&&lodMorphBand>=0&&lodMorphBand<=.5f,"Invalid terrain LOD morph band");
 }
 TerrainStream::TerrainStream(Scene& scene,std::shared_ptr<const TerrainAsset> source,TerrainStreamSettings settings)
     :scene_(scene),asset_(std::move(source)),settings_(settings) {
@@ -552,7 +674,7 @@ void TerrainStream::update(Vec2 focus) {
         if(std::any_of(resident_.begin(),resident_.end(),[&](auto entry){return entry.first==chunk&&scene_.findActor(entry.second);})) continue;
         ++pending;if(prepared.size()>=settings_.buildsPerUpdate) continue;
         auto actor=std::make_unique<Actor>("Streamed terrain chunk "+std::to_string(chunk));actor->transform.position=settings_.origin;
-        actor->addComponent<TerrainComponent>("Terrain chunk",asset_,chunk);
+        actor->addComponent<TerrainComponent>("Terrain chunk",asset_,chunk).setLodMorphBand(settings_.lodMorphBand);
         if(settings_.collision) {
             auto shape=asset_->chunkCollision(chunk);
             auto& collider=actor->addComponent<ColliderComponent>("Chunk collision",shape?shape:CollisionShape::box({.01f,.01f,.01f}));collider.setEnabled(bool(shape));

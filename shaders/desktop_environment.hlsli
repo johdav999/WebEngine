@@ -9,6 +9,7 @@ cbuffer Sky : register(b4) {
 Texture2D skyCloudNoise : register(t27);
 cbuffer Post : register(b5) {
     float4 postParams,postGrade,lensRect,lensEffects,lensFocus,lensOptions,lensInstructions[16],lensConstants[16];
+    float4 localExposure,localExposureRect;
 };
 Texture2D postScene : register(t9);
 Texture2D postBloom : register(t10);
@@ -229,11 +230,16 @@ float cloudShadowPS(float4 pixel:SV_Position):SV_Depth {
     }
     return exp(-min(80.0,optical*skyCloudLayer.z));
 }
+// Reject NaN and infinity before HDR filtering can spread them to other pixels.
+float3 finiteHdrColor(float3 color) {
+    const bool3 finite = (asuint(color) & 0x7f800000u) != 0x7f800000u;
+    return select(finite, color, float3(0,0,0));
+}
 float4 meterPS(float4 p:SV_Position):SV_Target {
     uint w,h;postScene.GetDimensions(w,h);float sum=0;
     [loop]for(int y=0;y<16;y++) [loop]for(int x=0;x<16;x++) {
         int2 pixel=min((int2(x,y)*2+1)*int2(w,h)/32,int2(w,h)-1);
-        sum+=log2(max(dot(postScene.Load(int3(pixel,0)).rgb,float3(.2126,.7152,.0722)),.0001));
+        sum+=log2(max(dot(finiteHdrColor(postScene.Load(int3(pixel,0)).rgb),float3(.2126,.7152,.0722)),.0001));
     }
     float target=clamp(log2(.18)-sum/256,-8,8);
     return float4(0,0,0,lerp(postBloom.Load(int3(0,0,0)).a,target,postGrade.w));
@@ -241,7 +247,7 @@ float4 meterPS(float4 p:SV_Position):SV_Target {
 float4 bloomPS(float4 p:SV_Position):SV_Target {
     uint w,h;postScene.GetDimensions(w,h);float3 sum=0;
     [unroll]for(int y=0;y<4;y++)[unroll]for(int x=0;x<4;x++) {
-        const float3 c=postScene.Load(int3(clamp(int2(p.xy)*4+int2(x,y),int2(0,0),int2(w,h)-1),0)).rgb;
+        const float3 c=finiteHdrColor(postScene.Load(int3(clamp(int2(p.xy)*4+int2(x,y),int2(0,0),int2(w,h)-1),0)).rgb);
         const float peak=max(max(c.x,c.y),c.z);sum+=c*(max(peak-postParams.z,0)/max(peak,1e-5));
     }return float4(sum/16,postParams.w>0?postBloom.Load(int3(0,0,0)).a:0);
 }
@@ -258,6 +264,12 @@ float3 pbrNeutral(float3 color) {
     const float desaturate=1-1/(1+.15*(peak-compressed));
     return lerp(adjusted*(compressed/peak),compressed,desaturate);
 }
+float3 localExposureColorAt(float2 pixel) {
+    return finiteHdrColor(postScene.Load(int3(int2(pixel),0)).rgb);
+}
+#define EXPOSURE2 float2
+#define EXPOSURE3 float3
+#include "local_exposure.inc"
 float4 compositePS(float4 p:SV_Position):SV_Target {
     uint w,h,bw,bh;postScene.GetDimensions(w,h);postBloom.GetDimensions(bw,bh);const float2 uv=p.xy/float2(w,h);float3 glow=0;float weight=0;
     if(postParams.y>0) {
@@ -266,8 +278,9 @@ float4 compositePS(float4 p:SV_Position):SV_Target {
             glow+=postBloom.SampleLevel(environmentSampler,uv+float2(x,y)*2/float2(bw,bh),0).rgb*v;
         }glow/=weight;
     }
-    float3 c=max(lensSurface(p.xy,postScene.Load(int3(int2(p.xy),0)).rgb)+glow*postParams.y,0)*postParams.x;
-    if(postParams.w>0)c*=exp2(postBloom.Load(int3(0,0,0)).a);
+    const float3 center=localExposureColorAt(p.xy);
+    const float globalEv=postParams.w>0?postBloom.Load(int3(0,0,0)).a:0;
+    float3 c=max(finiteHdrColor(lensSurface(p.xy,center))*localExposureGain(p.xy,center,globalEv)+glow*postParams.y,0)*postParams.x*exp2(globalEv);
     c=postGrade.z==1 ? pbrNeutral(c) : c/(1+c);
     c=lerp(dot(c,float3(.2126,.7152,.0722)),c,postGrade.x);c=saturate((c-.18)*postGrade.y+.18);
     return float4(srgb(lensFinish(p.xy,c)),1);

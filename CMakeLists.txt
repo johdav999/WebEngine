@@ -50,6 +50,7 @@ add_library(engine_core
   src/rigid_body_component.cpp
   src/spline.cpp
   src/region_stream.cpp
+  src/procedural.cpp
   src/route.cpp
   src/vehicle_component.cpp
   src/character_motor_component.cpp
@@ -70,9 +71,11 @@ add_library(engine_core
   src/environment_lighting.cpp
   src/dynamic_gi.cpp
   src/dynamic_reflections.cpp
+  src/runtime_probe_lighting.cpp
   src/fog.cpp
   src/sky.cpp
   src/water.cpp
+  src/water_body.cpp
   src/waterfall.cpp
   src/waterfall_visuals.cpp
   src/waterfall_impacts.cpp
@@ -90,6 +93,7 @@ add_library(engine_core
   src/mesh.cpp
   src/mesh_optimizer.cpp
   src/mesh_component.cpp
+  src/runtime_mesh.cpp
   src/mesh_instances.cpp
   src/fbx_importer.cpp
   src/glb_importer.cpp
@@ -105,7 +109,7 @@ add_library(engine_core
   src/cluster_lod.cpp
   src/cluster_stream.cpp
   src/mesh_detail.cpp
-  src/render_view.cpp)
+  src/render_view.cpp src/render_preparation.cpp)
 target_sources(engine_core PRIVATE src/animation.cpp src/skeleton_component.cpp
   src/ik.cpp src/animation_retarget.cpp src/animation_component.cpp src/animation_controller.cpp src/animation_library.cpp src/skeletal_mesh_component.cpp src/fbx_animation_import.cpp)
 target_sources(engine_core PRIVATE src/facial_animation.cpp src/facial_stream.cpp)
@@ -125,7 +129,7 @@ if(MSVC)
 else()
   target_compile_options(engine_ai PRIVATE -Wall -Wextra -Wpedantic)
 endif()
-add_library(engine_gui src/gui.cpp src/gui_font.cpp)
+add_library(engine_gui src/gui.cpp src/gui_font.cpp src/gui_surface_input.cpp)
 target_include_directories(engine_gui PUBLIC include PRIVATE third_party/stb)
 target_link_libraries(engine_gui PUBLIC engine_core)
 add_library(engine_editor src/editor.cpp src/editor_properties.cpp src/editor_content.cpp src/editor_structure.cpp src/editor_play.cpp src/editor_terrain.cpp src/editor_fx.cpp src/effect_preview.cpp src/editor_ai.cpp)
@@ -248,6 +252,12 @@ if(EMSCRIPTEN)
   target_compile_options(ocean_wasm PRIVATE -fexceptions)
   target_link_options(ocean_wasm PRIVATE -fexceptions -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 -sEXIT_RUNTIME=1)
   set_target_properties(ocean_wasm PROPERTIES SUFFIX ".js")
+  add_executable(dynamic_reflections_wasm_tests EXCLUDE_FROM_ALL tests/dynamic_reflections_tests.cpp)
+  target_link_libraries(dynamic_reflections_wasm_tests PRIVATE engine_core)
+  target_compile_options(dynamic_reflections_wasm_tests PRIVATE -fexceptions)
+  target_link_options(dynamic_reflections_wasm_tests PRIVATE -fexceptions -sENVIRONMENT=node
+    -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 -sEXIT_RUNTIME=1)
+  set_target_properties(dynamic_reflections_wasm_tests PROPERTIES SUFFIX ".cjs")
   target_compile_options(engine_editor PRIVATE -fexceptions -Wall -Wextra -Wpedantic)
   target_compile_options(engine_gui PRIVATE -fexceptions -Wall -Wextra -Wpedantic)
   target_compile_options(meshoptimizer PRIVATE -fexceptions)
@@ -536,6 +546,9 @@ else()
     target_link_libraries(gui_tests PRIVATE engine_gui)
     target_compile_definitions(gui_tests PRIVATE GUI_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/noto/NotoSans-Regular.ttf")
     add_test(NAME gui COMMAND gui_tests)
+    add_executable(gui_surface_input_tests tests/gui_surface_input_tests.cpp)
+    target_link_libraries(gui_surface_input_tests PRIVATE engine_gui)
+    add_test(NAME gui_surface_input COMMAND gui_surface_input_tests)
     add_executable(material_tests tests/material_tests.cpp)
     target_link_libraries(material_tests PRIVATE engine_core)
     target_compile_definitions(material_tests PRIVATE FBX_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")
@@ -564,6 +577,9 @@ else()
     add_executable(region_stream_tests tests/region_stream_tests.cpp)
     target_link_libraries(region_stream_tests PRIVATE engine_editor)
     add_test(NAME region_stream COMMAND region_stream_tests)
+    add_executable(procedural_tests tests/procedural_tests.cpp)
+    target_link_libraries(procedural_tests PRIVATE engine_core)
+    add_test(NAME procedural_runtime COMMAND procedural_tests)
     add_executable(spotlight_tests tests/spotlight_tests.cpp)
     target_link_libraries(spotlight_tests PRIVATE engine_editor)
     add_test(NAME spotlight COMMAND spotlight_tests)
@@ -806,6 +822,11 @@ if(EMSCRIPTEN)
  target_compile_options(region_stream_wasm_tests PRIVATE -fexceptions)
  target_link_options(region_stream_wasm_tests PRIVATE -fexceptions -sALLOW_MEMORY_GROWTH=1 -sENVIRONMENT=node -sSTACK_SIZE=2097152)
  set_target_properties(region_stream_wasm_tests PROPERTIES SUFFIX ".cjs")
+ add_executable(procedural_wasm_tests EXCLUDE_FROM_ALL tests/procedural_tests.cpp)
+ target_link_libraries(procedural_wasm_tests PRIVATE engine_core)
+ target_compile_options(procedural_wasm_tests PRIVATE -fexceptions)
+ target_link_options(procedural_wasm_tests PRIVATE -fexceptions -sALLOW_MEMORY_GROWTH=1 -sENVIRONMENT=node -sSTACK_SIZE=2097152)
+ set_target_properties(procedural_wasm_tests PROPERTIES SUFFIX ".cjs")
 endif()
 
 option(WEBENGINE_BUILD_WINDOWS "Build the SDL3/Dawn Windows desktop host and vehicle application" OFF)
@@ -870,3 +891,4 @@ if(EMSCRIPTEN)
   target_link_options(instancing_wasm_tests PRIVATE -fexceptions -sALLOW_MEMORY_GROWTH=1 -sENVIRONMENT=node -sEXIT_RUNTIME=1)
   set_target_properties(instancing_wasm_tests PROPERTIES SUFFIX ".cjs")
 endif()
+include(cmake/runtime_mesh_tests.cmake)

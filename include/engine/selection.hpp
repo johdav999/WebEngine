@@ -59,6 +59,10 @@ public:
     std::optional<SelectionHit> resolveRay(Ray ray,const SelectionQuery& query={},SelectionKind kind=SelectionKind::Selection);
     std::optional<SelectionHit> resolvePointer(Vec2 pixel,const CameraComponent& camera,PixelViewport viewport,
         const SelectionQuery& query={},SelectionKind kind=SelectionKind::Selection);
+    // Exact triangle picking for an explicit set of mesh handles. No interaction
+    // provider or proxy is required. With occlusion, even a sibling mesh blocks.
+    std::optional<SelectionHit> resolveMeshPointer(Vec2 pixel,const CameraComponent& camera,PixelViewport viewport,
+        std::span<const ComponentId> surfaces,const SelectionQuery& query={});
     // Backing-pixel pointer packets + Select action pulses. Drags never select by
     // themselves. Cancellation clears hover, preserving explicit selection.
     void processInput(const InputSystem& input,const CameraComponent& camera,PixelViewport viewport,const SelectionQuery& query={});
@@ -78,6 +82,9 @@ private:
     std::uint64_t nextListener_=1,sequence_=0;
     bool publishing_=false;
     bool valid(ActorId id,SelectionKind kind) const;
+    std::optional<SelectionHit> resolveRayImpl(Ray,const SelectionQuery&,SelectionKind,std::span<const ComponentId>);
+    std::optional<SelectionHit> resolvePointerImpl(Vec2,const CameraComponent&,PixelViewport,
+        const SelectionQuery&,SelectionKind,std::span<const ComponentId>);
     bool set(ActorId id,SelectionKind kind,SelectionReason reason);
     void publish();
     ActionEligibility eligibility(const InteractionAction& action,const InteractionContext& context) const;

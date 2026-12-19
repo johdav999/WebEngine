@@ -25,22 +25,40 @@ inline std::uint64_t textureMipBytes(const Texture& texture,std::uint32_t level,
 }
 
 inline bool streamsMaterialTexture(const Texture& texture,const TextureMipResidencySettings& settings) {
-    return settings.enabled&&std::max(texture.width,texture.height)>settings.initialMaxDimension;
+    return settings.enabled&&(settings.maxResidentBytes||std::max(texture.width,texture.height)>settings.initialMaxDimension);
 }
 
 inline bool textureMipAllocationChanged(const TextureMipResidencySettings& old,
                                         const TextureMipResidencySettings& next) {
     return old.enabled!=next.enabled||
-        (next.enabled&&old.initialMaxDimension!=next.initialMaxDimension);
+        (next.enabled&&(old.initialMaxDimension!=next.initialMaxDimension||old.maxResidentBytes!=next.maxResidentBytes));
 }
 
 struct TextureMipRange {
     std::uint32_t first=0,count=0;
     std::uint64_t uploadedBytes=0;
-    void initialize(const Texture& texture,bool streamed,bool compressed,const TextureMipResidencySettings& settings) {
+    std::uint32_t allocationFirst=0;
+    std::uint64_t allocationBytes=0,fullBytes=0;
+    void sizeTail(const Texture& texture,bool compressed,std::uint32_t level,bool trim) {
+        first=level;
         count=textureMipCount(texture);
-        first=streamed?textureMipForDimension(texture,float(settings.initialMaxDimension)):0;
-        for(auto level=first;level<count;++level) uploadedBytes+=textureMipBytes(texture,level,compressed);
+        allocationFirst=trim?first:0;
+        // A rebased compressed image must have block-aligned base dimensions.
+        // Keep any inaccessible padding levels above the visible tail.
+        while(compressed&&allocationFirst&&
+              ((std::max(1u,texture.width>>allocationFirst)%4)||
+               (std::max(1u,texture.height>>allocationFirst)%4))) --allocationFirst;
+        uploadedBytes=allocationBytes=fullBytes=0;
+        for(std::uint32_t mip=0;mip<count;++mip) {
+            const auto bytes=textureMipBytes(texture,mip,compressed);
+            fullBytes+=bytes;
+            if(mip>=allocationFirst)allocationBytes+=bytes;
+            if(mip>=first)uploadedBytes+=bytes;
+        }
+    }
+    void initialize(const Texture& texture,bool streamed,bool compressed,const TextureMipResidencySettings& settings) {
+        sizeTail(texture,compressed,streamed?textureMipForDimension(texture,float(settings.initialMaxDimension)):0,
+                 streamed&&settings.maxResidentBytes);
     }
     void promote(std::uint64_t bytes) {--first;uploadedBytes+=bytes;}
 };
@@ -58,7 +76,7 @@ public:
                !(draw.material.shader==MaterialShader::Water&&draw.material.water.spectralSurface)) sources[0]=draw.texture;
             float pixels=0;
             for(const auto& source:sources) {
-                if(!source||std::max(source->width,source->height)<=settings.initialMaxDimension) continue;
+                if(!source||!streamsMaterialTexture(*source,settings)) continue;
                 if(pixels==0) {
                     // Use the unjittered camera, conservative bounds and two texels per pixel.
                     // Missing/near-plane bounds request full detail.
@@ -73,7 +91,25 @@ public:
         const auto demand=demand_.find(&texture);
         return first&&demand!=demand_.end()&&textureMipForDimension(texture,demand->second)<first;
     }
+    bool contains(const Texture* texture) const {return demand_.contains(texture);}
     void clear() {demand_.clear();}
+};
+
+// GPU objects remain backend-owned. Track committed cache payload separately
+// from staging buffers, in-flight references, and unbudgeted render targets.
+struct MaterialTextureBudget {
+    std::uint64_t bytes=0;
+    bool pressure=false;
+    bool fits(std::uint64_t total,std::uint64_t ceiling) {
+        if(total<=ceiling)return true;
+        pressure=true;
+        return false;
+    }
+    void admit(TextureMipRange& range,const Texture& texture,bool compressed,std::uint64_t ceiling) {
+        while(!fits(bytes+range.allocationBytes,ceiling)&&range.first+1<range.count)
+            range.sizeTail(texture,compressed,range.first+1,true);
+    }
+    void replace(std::uint64_t removed,std::uint64_t added){bytes=bytes-removed+added;}
 };
 
 struct TextureMipPromotionBudget {

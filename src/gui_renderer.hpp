@@ -1,6 +1,7 @@
 #pragma once
 #include "engine/gui.hpp"
 #include <webgpu/webgpu_cpp.h>
+#include <optional>
 #include <unordered_map>
 
 namespace engine {
@@ -12,7 +13,8 @@ public:
     };
     GuiRenderer(wgpu::Device device,wgpu::TextureFormat format);
     void render(const GuiDrawList& list,Vec2 logicalSize,std::uint32_t width,std::uint32_t height,
-        const wgpu::TextureView& target,const wgpu::CommandEncoder& encoder);
+        const wgpu::TextureView& target,const wgpu::CommandEncoder& encoder,
+        std::optional<wgpu::Color> clearColor=std::nullopt);
     const Stats& stats() const { return stats_; }
 private:
     Stats stats_;

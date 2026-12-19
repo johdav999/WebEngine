@@ -97,6 +97,38 @@ fn surfaceFog(color:vec3f,input:VertexOutput) -> vec3f {
 // FOG_GRID_SAMPLING
 // DIFFUSE_GI
 fn safeNormal(v: vec3f, fallback: vec3f) -> vec3f { return select(fallback,v*inverseSqrt(max(dot(v,v),1e-12)),dot(v,v)>1e-12); }
+fn lightSampleGrid(light:Light) -> vec2u {
+    if(light.positionType.w<2.5) {return vec2u(1);}
+    let width=length(light.cone.xyz);
+    let height=light.cone.w;
+    if(width>2.5*height) {return vec2u(8,2);}
+    if(height>2.5*width) {return vec2u(2,8);}
+    return vec2u(4,4);
+}
+fn directLightSample(light:Light, world:vec3f, normal:vec3f, sampleIndex:u32, grid:vec2u) -> vec4f {
+    if(light.positionType.w>2.5) {
+        // Midpoints represent equal-area cells, with more along a long fixture.
+        let right=light.cone.xyz;
+        let up=cross(light.directionRange.xyz,normalize(right))*light.cone.w;
+        let cell=vec2u(sampleIndex%grid.x,sampleIndex/grid.x);
+        let node=(vec2f(cell)+.5)*2/vec2f(grid)-1;
+        let delta=light.positionType.xyz-world+right*node.x+up*node.y;
+        let distanceSquared=dot(delta,delta);
+        let distance=sqrt(max(distanceSquared,1e-12));
+        let l=delta/distance;
+        let cellArea=length(right)*light.cone.w*.25;
+        let rangeFade=clamp(1-distance/light.directionRange.w,0,1);
+        return vec4f(l,clamp(dot(light.directionRange.xyz,-l),0,1)*rangeFade*rangeFade*cellArea/(distanceSquared+cellArea));
+    }
+    if(light.positionType.w<.5) {return vec4f(safeNormal(-light.directionRange.xyz,normal),1);}
+    let delta=light.positionType.xyz-world;
+    let distance=max(length(delta),.001);
+    let rangeFade=clamp(1-distance/max(light.directionRange.w,.001),0,1);
+    let l=delta/distance;
+    var coneFade=1.0;
+    if(light.positionType.w>1.5) {coneFade=smoothstep(light.cone.y,light.cone.x,dot(light.directionRange.xyz,-l));}
+    return vec4f(l,rangeFade*rangeFade*coneFade);
+}
 fn outputVertex(p: vec3f,n: vec3f,t: vec3f,b: vec3f,uv: vec2f,o: Object) -> VertexOutput {
     var out: VertexOutput;
     var position=p;var surfaceNormal=n;var surfaceTangent=t;var surfaceBitangent=b;
@@ -265,7 +297,17 @@ fn shadowVisibility(index:u32,input:VertexOutput,normal:vec3f,l:vec3f) -> f32 {
     }
     return 1;
 }
+fn directLightCount() -> u32 {
+    let extra=select(u32(frame.extraLightOptions.x),0u,frame.reflectionOptions.y>0.5);
+    return u32(frame.ambientCount.w)+extra;
+}
+fn directLight(index:u32) -> Light {
+    let primary=u32(frame.ambientCount.w);
+    if(index<primary) {return frame.lights[index];}
+    return frame.extraLights[index-primary];
+}
 fn surfaceLightVisibility(index:u32,input:VertexOutput,normal:vec3f,l:vec3f,light:Light,attenuation:f32) -> f32 {
+    if(index>=u32(frame.ambientCount.w)) {return 1.0;}
     let cloudVisibility=select(1.0,cloudSurfaceShadow(input.world,l),light.positionType.w<0.5 && input.receivesShadow>0.5 && input.fogMode>0.5);
     let visibility=shadowVisibility(index,input,normal,l)*cloudVisibility;
     if(visibility<=0 || attenuation<=0 || light.colorIntensity.w<=0 || input.fogMode<0.5 ||
@@ -318,7 +360,8 @@ fn coatNormal(uv:vec2f,n:vec3f,t:vec3f,b:vec3f) -> vec3f {
 }
 fn fresnel(f0: vec3f,vh: f32) -> vec3f { return f0+(vec3f(1)-f0)*pow(clamp(1-vh,0,1),5); }
 fn directBrdf(n: vec3f,v: vec3f,l: vec3f,coatN:vec3f,tangent: vec3f,base: vec3f,rough: f32,metal: f32,f0: vec3f) -> vec3f {
-    let h=safeNormal(v+l,n);let nv=max(dot(n,v),0.001);let nl=max(dot(n,l),0);let nh=max(dot(n,h),0);let vh=max(dot(v,h),0);
+    // Roundoff can push a normalized dot product above one, outside the domain of pow(1 - dot, exponent).
+    let h=safeNormal(v+l,n);let nv=clamp(dot(n,v),0.001,1);let nl=max(dot(n,l),0);let nh=max(dot(n,h),0);let vh=clamp(dot(v,h),0,1);
     let a=rough*rough;let a2=a*a;let denom=nh*nh*(a2-1)+1;var d=a2/(3.14159265*denom*denom);
     let an=surfaceAdvanced[3].w;
     if(abs(an)>0.0001) {
@@ -583,27 +626,37 @@ fn shade(input: VertexOutput,front: bool) -> vec4f {
         let diffuseEnv=textureSampleLevel(diffuseEnvironment,environmentSampler,environmentDirection(fiberNormal,frame.environmentOptions.x),0,0).rgb*frame.cameraEnvironment.w;
         let reflectEnv=textureSampleLevel(specularEnvironment,environmentSampler,environmentDirection(reflect(-v,fiberNormal),frame.environmentOptions.x),0,fiberRough*frame.environmentOptions.y).rgb*frame.cameraEnvironment.w;
         var fiberLight=ao*(base*(diffuseEnv+frame.ambientCount.xyz)*.6+reflectEnv*(.0465*surfaceAdvanced[5].x));
-        for(var i=0u;i<u32(frame.ambientCount.w);i++) {
-            let light=frame.lights[i];var l=safeNormal(-light.directionRange.xyz,normal);var attenuation=1.0;
-            if(light.positionType.w>0.5) {let delta=light.positionType.xyz-input.world;let distance=max(length(delta),.001);l=delta/distance;attenuation=pow(clamp(1-distance/max(light.directionRange.w,.001),0,1),2);if(light.positionType.w>1.5){attenuation*=smoothstep(light.cone.y,light.cone.x,dot(light.directionRange.xyz,-l));}}
-            fiberLight+=hairDirect(t,v,l,base,fiberRough,surfaceAdvanced[5].x)*light.colorIntensity.xyz*light.colorIntensity.w*attenuation*surfaceLightVisibility(i,input,normal,l,light,attenuation);
+        for(var i=0u;i<directLightCount();i++) {
+            let light=directLight(i);
+            let rectangle=light.positionType.w>2.5;
+            let grid=lightSampleGrid(light);
+            for(var s=0u;s<grid.x*grid.y;s++) {
+                let incident=directLightSample(light,input.world,normal,s,grid);
+                if(incident.w<=0) {continue;}
+                var visibility=1.0;
+                if(!rectangle) {visibility=surfaceLightVisibility(i,input,normal,incident.xyz,light,incident.w);}
+                fiberLight+=hairDirect(t,v,incident.xyz,base,fiberRough,surfaceAdvanced[5].x)*light.colorIntensity.xyz*light.colorIntensity.w*incident.w*visibility;
+            }
         }
         let combined=select(fiberLight+emission,cloudApply(fiberLight+emission,input.world,input.fogMode>1.5),input.fogMode>0.5);
         return vec4f(srgb(surfaceFog(select(combined/(vec3f(1)+combined),combined,hdrOutput),input)),select(alpha,1.0,f32(materialAlpha)<2));
     }
-    let nv=max(dot(normal,v),0.001);
+    let nv=clamp(dot(normal,v),0.001,1);
     let dielectric=pow((surfaceAdvanced[0].w-1)/(surfaceAdvanced[0].w+1),2)*(surfaceAdvanced[5].x*2);
     let f0=select(mix(vec3f(dielectric),base,metal),vec3f(0.02),materialShader==2u);
     var lighting=vec3f(0);
     if(f32(materialShader)<=1.5) {
-        for(var i=0u;i<u32(frame.ambientCount.w);i++) {
-            let light=frame.lights[i];var l=safeNormal(-light.directionRange.xyz,normal);var attenuation=1.0;
-            if(light.positionType.w>0.5) {
-                let delta=light.positionType.xyz-input.world;let distance=max(length(delta),0.001);l=delta/distance;
-                attenuation=pow(clamp(1-distance/max(light.directionRange.w,0.001),0,1),2);
-                if(light.positionType.w>1.5){attenuation*=smoothstep(light.cone.y,light.cone.x,dot(light.directionRange.xyz,-l));}
+        for(var i=0u;i<directLightCount();i++) {
+            let light=directLight(i);
+            let rectangle=light.positionType.w>2.5;
+            let grid=lightSampleGrid(light);
+            for(var s=0u;s<grid.x*grid.y;s++) {
+                let incident=directLightSample(light,input.world,normal,s,grid);
+                if(incident.w<=0) {continue;}
+                var visibility=1.0;
+                if(!rectangle) {visibility=surfaceLightVisibility(i,input,normal,incident.xyz,light,incident.w);}
+                lighting+=directBrdf(normal,v,incident.xyz,coatN,t,base,rough,metal,f0)*light.colorIntensity.xyz*light.colorIntensity.w*incident.w*visibility;
             }
-            lighting+=directBrdf(normal,v,l,coatN,t,base,rough,metal,f0)*light.colorIntensity.xyz*light.colorIntensity.w*attenuation*surfaceLightVisibility(i,input,normal,l,light,attenuation);
         }
     }
     let reflectionDirection=reflect(-v,normal);
@@ -666,17 +719,20 @@ fn shade(input: VertexOutput,front: bool) -> vec4f {
         let fWater=0.02+0.98*pow(1-nv,5);
         // Surface reflection is composed with depth-aware transmission after tone mapping.
         var waterLight=base*(frame.ambientCount.xyz+vec3f(0.12));
-        for(var i=0u;i<u32(frame.ambientCount.w);i++) {
-            let light=frame.lights[i];var l=safeNormal(-light.directionRange.xyz,normal);var attenuation=1.0;
-            if(light.positionType.w>0.5) {
-                let delta=light.positionType.xyz-input.world;let distance=max(length(delta),0.001);l=delta/distance;
-                attenuation=pow(clamp(1-distance/max(light.directionRange.w,0.001),0,1),2);
-                if(light.positionType.w>1.5){attenuation*=smoothstep(light.cone.y,light.cone.x,dot(light.directionRange.xyz,-l));}
+        for(var i=0u;i<directLightCount();i++) {
+            let light=directLight(i);
+            let rectangle=light.positionType.w>2.5;
+            let grid=lightSampleGrid(light);
+            for(var s=0u;s<grid.x*grid.y;s++) {
+                let incident=directLightSample(light,input.world,normal,s,grid);
+                if(incident.w<=0) {continue;}
+                let l=incident.xyz;
+                let h=safeNormal(v+l,normal);
+                let highlight=pow(max(dot(normal,h),0),mix(256.0,8.0,rough))*fWater*material.horizon.w;
+                var visibility=1.0;
+                if(!rectangle) {visibility=surfaceLightVisibility(i,input,normal,l,light,incident.w);}
+                waterLight+=(base*max(dot(normal,l),0)*0.25+vec3f(highlight))*light.colorIntensity.xyz*light.colorIntensity.w*incident.w*visibility;
             }
-            let h=safeNormal(v+l,normal);
-            let power=mix(256.0,8.0,rough);
-            let highlight=pow(max(dot(normal,h),0),power)*fWater*material.horizon.w;
-            waterLight+=(base*max(dot(normal,l),0)*0.25+vec3f(highlight))*light.colorIntensity.xyz*light.colorIntensity.w*attenuation*surfaceLightVisibility(i,input,normal,l,light,attenuation);
         }
         lighting=waterLight*(1-fWater*material.horizon.w)+reflectedColor*fWater*material.horizon.w;
     }

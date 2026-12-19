@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -264,6 +265,39 @@ private:
     float offset_=0,maximum_=0;
     friend class GuiSystem;
 };
+using GuiListItemId = std::uint64_t;
+struct GuiListItem {
+    GuiListItemId id=0;
+    std::string label;
+    std::string description;
+    bool enabled=true;
+};
+// Fixed-height rows owned and realized by the GUI system. Item IDs are supplied
+// by the application and are independent of transient accessibility widget IDs.
+class GuiList : public ScrollPanel {
+public:
+    explicit GuiList(float rowHeight=32);
+    void setItems(std::vector<GuiListItem> items);
+    std::size_t itemCount() const { return items_.size(); }
+    bool setSelectedItem(std::optional<GuiListItemId> item);
+    std::optional<GuiListItemId> selectedItem() const { return selected_; }
+    std::optional<GuiListItemId> currentItem() const { return cursor_; }
+    void onItemActivated(std::function<void(GuiListItemId)> callback) { activated_=std::move(callback); }
+private:
+    friend class GuiSystem;
+    using Widget::add;
+    class Row;
+    void activateItem(GuiListItemId id);
+    bool canFocus(GuiListItemId id) const;
+    std::optional<std::size_t> navigate(GuiKey key,float viewportHeight) const;
+    std::vector<GuiListItem> items_;
+    std::unordered_map<GuiListItemId,std::size_t> positions_;
+    std::vector<std::size_t> enabledItems_;
+    std::optional<GuiListItemId> selected_,cursor_;
+    std::function<void(GuiListItemId)> activated_;
+    float rowHeight_;
+    std::uint64_t revision_=0;
+};
 class TextLabel : public Widget {
 public:
     GuiStyleKind styleKind() const override { return GuiStyleKind::TextLabel; }
@@ -396,6 +430,7 @@ public:
     float scale() const { return scale_; }
     const GuiDrawList& draw(double seconds);
     bool pointer(GuiPointer action,Vec2 position,bool extendSelection=false);
+    void leavePointer() { hover_=nullptr; }
     bool wheel(Vec2 position) const;
     bool wheel(Vec2 position,Vec2 delta);
     std::vector<GuiAccessibleNode> accessibilityNodes() const;
@@ -426,6 +461,8 @@ private:
     Vec2 measure(Widget& widget,Vec2 available,bool stretchWidth,bool stretchHeight,LayoutPass& pass,unsigned depth);
     std::vector<GuiRect> childRects(Widget& widget,Vec2 size,bool measuringHeight,LayoutPass& pass,unsigned depth);
     void arrange(Widget& widget,GuiRect bounds,GuiRect clip,bool active,LayoutPass& pass,unsigned depth);
+    void arrangeList(GuiList& list,GuiRect bounds,GuiRect clip,GuiRect content,GuiRect childClip,LayoutPass& pass,unsigned depth);
+    void restoreListFocus(GuiList& list,bool pickFirst);
     Widget* hit(Widget& widget,Vec2 point) const;
     void paint(Widget& widget,double seconds);
     void text(std::string_view value,Vec2 position,GuiRect clip,GuiColor color);

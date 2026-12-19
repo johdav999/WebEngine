@@ -853,6 +853,8 @@ public:
                 auto& v=static_cast<LightComponent&>(node);fields(v.type,v.color,v.intensity,v.range,v.direction,v.visibilityMask,v.shadow);
                 if(version>=30)fields(v.innerAngle,v.outerAngle);
                 if(version>=38)io(v.priority);
+                if(version>=47)fields(v.areaSize,v.areaRight);
+                require(version>=47||v.type!=LightType::Rectangle,"Rectangle lights require archive v47");
                 require(version>=30||v.type!=LightType::Spot,"Spotlights require archive v30");v.validate();break;
             }
             case Kind::Skeleton: {

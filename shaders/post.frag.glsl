@@ -3,6 +3,7 @@ precision highp float;
 precision highp int;
 uniform highp sampler2D sourceColor,bloomColor;
 uniform vec4 params,grade;
+uniform vec4 localExposure,localExposureRect;
 uniform highp sampler2D lensDepth;
 uniform vec4 lensRect,lensEffects,lensFocus,lensOptions,lensInstructions[16],lensConstants[16];
 vec3 lensSceneAt(vec2 pixel) {
@@ -34,13 +35,25 @@ vec3 pbrNeutral(vec3 color) {
     float desaturate=1.0-1.0/(1.0+.15*(peak-compressed));
     return mix(adjusted*(compressed/peak),vec3(compressed),desaturate);
 }
+// Reject NaN and infinity before HDR filtering can spread them to other pixels.
+vec3 finiteHdrColor(vec3 color) {
+    uvec3 exponent = floatBitsToUint(color) & uvec3(0x7f800000u);
+    return mix(vec3(0), color, notEqual(exponent, uvec3(0x7f800000u)));
+}
+vec3 localExposureColorAt(vec2 pixel) {
+    return finiteHdrColor(texelFetch(sourceColor,
+        ivec2(pixel.x,float(textureSize(sourceColor,0).y)-pixel.y),0).rgb);
+}
+#define EXPOSURE2 vec2
+#define EXPOSURE3 vec3
+// LOCAL_EXPOSURE
 void main() {
     ivec2 size=textureSize(sourceColor,0);
     if(meterExposure) {
         float sum=0.0;
         for(int y=0;y<16;y++)for(int x=0;x<16;x++){
             ivec2 pixel=min((ivec2(x,y)*2+1)*size/32,size-1);
-            sum+=log2(max(dot(texelFetch(sourceColor,pixel,0).rgb,vec3(.2126,.7152,.0722)),.0001));
+            sum+=log2(max(dot(finiteHdrColor(texelFetch(sourceColor,pixel,0).rgb),vec3(.2126,.7152,.0722)),.0001));
         }
         float target=clamp(log2(.18)-sum/256.0,-8.0,8.0);
         outputColor=vec4(0,0,0,mix(texelFetch(bloomColor,ivec2(0),0).a,target,grade.w));return;
@@ -48,7 +61,7 @@ void main() {
     if(extractBloom) {
         vec3 sum=vec3(0);
         for(int y=0;y<4;y++)for(int x=0;x<4;x++) {
-            vec3 c=texelFetch(sourceColor,clamp(ivec2(gl_FragCoord.xy)*4+ivec2(x,y),ivec2(0),size-1),0).rgb;
+            vec3 c=finiteHdrColor(texelFetch(sourceColor,clamp(ivec2(gl_FragCoord.xy)*4+ivec2(x,y),ivec2(0),size-1),0).rgb);
             float peak=max(max(c.x,c.y),c.z);sum+=c*(max(peak-params.z,0.0)/max(peak,1e-5));
         }
         outputColor=vec4(sum/16.0,params.w>0.0?texelFetch(bloomColor,ivec2(0),0).a:0.0);return;
@@ -61,8 +74,9 @@ void main() {
         }glow/=weight;
     }
     vec2 lensPixel=vec2(gl_FragCoord.x,float(size.y)-gl_FragCoord.y);
-    vec3 c=max(lensSurface(lensPixel,texelFetch(sourceColor,ivec2(gl_FragCoord.xy),0).rgb)+glow*params.y,vec3(0))*params.x;
-    if(params.w>0.0)c*=exp2(texelFetch(bloomColor,ivec2(0),0).a);
+    vec3 center=localExposureColorAt(lensPixel);
+    float globalEv=params.w>0.0?texelFetch(bloomColor,ivec2(0),0).a:0.0;
+    vec3 c=max(finiteHdrColor(lensSurface(lensPixel,center))*localExposureGain(lensPixel,center,globalEv)+glow*params.y,vec3(0))*params.x*exp2(globalEv);
     c=grade.z==1.0 ? pbrNeutral(c) : c/(vec3(1)+c);
     c=mix(vec3(dot(c,vec3(.2126,.7152,.0722))),c,grade.x);
     c=clamp((c-vec3(.18))*grade.y+vec3(.18),vec3(0),vec3(1));

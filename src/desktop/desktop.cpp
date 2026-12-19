@@ -1,6 +1,7 @@
 #include "engine/desktop.hpp"
 #include "clip_encoder.hpp"
 #include "desktop_graphics.hpp"
+#include "../render_preparation_work.hpp"
 #include "sdl_text_input.hpp"
 #include "desktop_files.hpp"
 #include "windows_lifecycle.hpp"
@@ -83,6 +84,8 @@ struct DesktopHost::Impl {
     std::shared_ptr<DesktopClipSession> clip;
     DesktopBackend backend;
     Application app;
+    std::shared_ptr<RenderPreparationWork> renderPreparation;
+    SceneId preparationScene{};
     GuiSystem gui;
     std::optional<double> waterTime;
     std::unique_ptr<SdlTextInput> text;
@@ -113,6 +116,7 @@ struct DesktopHost::Impl {
         app.setSceneBinding([this](Scene* scene){bindScene(scene);});openPad();
     }
     ~Impl() {
+        if(renderPreparation)renderPreparation->cancel();
         accessibility.reset(); // Disconnect COM snapshots before releasing GUI/window.
         lifecycle.reset(); // Unhook before window destruction and user-owned state release.
         handler={}; // Never call application captures during teardown.
@@ -166,12 +170,7 @@ struct DesktopHost::Impl {
     }
     void cancel() { text->cancel();gui.pointer(GuiPointer::Cancel,{});gui.blur();textFocus=0;pointerOwned=false;cancelBindings(); }
     std::vector<RenderView> resolve(Scene& scene,const std::vector<DesktopView>& source,bool strict) const {
-        std::vector<RenderView> result;
-        for(const auto& view:source) {
-            auto* camera=dynamic_cast<CameraComponent*>(scene.findComponent(view.camera));
-            if(!camera) { if(strict)throw std::invalid_argument("Desktop view has a stale or foreign camera");continue; }
-            result.push_back({camera,view.clearColor,view.skyEnabled,view.fogEnabled,view.target,view.refreshSurface});
-        }
+        auto result=resolveDesktopViews(scene,source,strict);
         RenderViews checked;checked.set(result);return result;
     }
     const std::vector<DesktopView>& viewsFor(Scene& scene) const {
@@ -326,6 +325,18 @@ void DesktopHost::setViews(SceneId id,std::span<const DesktopView> source) {
     if(scene==p.app.activeScene())p.graphics->setViews(views);
     p.sceneViews.swap(replacement);
 }
+RenderPreparation DesktopHost::prepareSceneRendering(SceneId id,RenderPreparationOptions options) {
+    auto& p=*impl_;
+    p.requireOwner();
+    if(p.advancing)throw std::logic_error("Prepare desktop scene rendering at an idle boundary");
+    const auto* scene=p.app.findScene(id);
+    if(!scene)throw std::invalid_argument("Unknown desktop scene");
+    auto work=std::make_shared<RenderPreparationWork>(*scene,options);
+    if(p.renderPreparation)p.renderPreparation->cancel();
+    p.renderPreparation=work;
+    p.preparationScene=id;
+    return RenderPreparation(std::move(work));
+}
 bool DesktopHost::step(const ApplicationFrameCallbacks& callbacks,std::optional<double> timestamp) {
     auto& p=*impl_;p.requireOwner();if(p.stepping)throw std::logic_error("DesktopHost step is not reentrant");
     struct Guard { bool& value;explicit Guard(bool& v):value(v){value=true;}~Guard(){value=false;} } guard(p.stepping);
@@ -334,6 +345,7 @@ bool DesktopHost::step(const ApplicationFrameCallbacks& callbacks,std::optional<
     if(p.closing){p.cancel();p.app.shutdown();return false;}
     if(p.app.state()!=p.lastState) {p.cancelBindings();p.lastState=p.app.state();}
     std::erase_if(p.sceneViews,[&](const auto& entry){return !p.app.findScene(entry.second.first);});
+    if(p.renderPreparation&&!p.app.findScene(p.preparationScene))p.renderPreparation->cancel();
     p.poll();
     if((p.closing||p.app.state()==ApplicationState::Stopped)&&p.finishClipBeforeClose()){SDL_Delay(5);return true;}
     if(p.app.state()==ApplicationState::Stopped)return false;
@@ -342,6 +354,9 @@ bool DesktopHost::step(const ApplicationFrameCallbacks& callbacks,std::optional<
     const auto previousBackend=p.graphics->backend();p.graphics->service();
     if(previousBackend!=p.graphics->backend()){p.finishClip();p.graphicsBlocked=true;p.cancelBindings();}
     const auto graphicsState=p.graphics->diagnostics();
+    if(p.renderPreparation&&(previousBackend!=p.graphics->backend()||!graphicsState.ready)&&
+       p.renderPreparation->progress().stage!=RenderPreparationStage::CpuReady)
+        p.renderPreparation->restart();
     if(!graphicsState.error.empty()){p.finishClip();throw std::runtime_error(graphicsState.error);}
     if(p.app.activeScene()&&!graphicsState.ready) {p.finishClip();if(!p.graphicsBlocked)p.cancel();p.graphicsBlocked=true;if(p.closing){if(p.finishClipBeforeClose()){SDL_Delay(5);return true;}p.app.shutdown();return false;}SDL_Delay(1);return true;}
     if(p.graphicsBlocked){p.app.resetClocks();p.graphicsBlocked=false;}
@@ -351,6 +366,7 @@ bool DesktopHost::step(const ApplicationFrameCallbacks& callbacks,std::optional<
         // Resolve handles again after user callbacks/ticks may have destroyed cameras.
         p.graphics->setViews(p.resolve(scene,p.viewsFor(scene),false));p.layout();p.graphics->setWaterTime(p.waterTime.value_or(frame.simulation.seconds));
         if(!p.closing)p.scheduleClipFrame();
+        p.graphics->setRenderPreparation(p.renderPreparation);
         p.graphics->render(frame.presentation.seconds,frame.interval*1000);
     };
     {Guard applicationGuard(p.advancing);p.app.advance(timestamp.value_or(nowSeconds()),frameCallbacks);}

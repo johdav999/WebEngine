@@ -1,6 +1,7 @@
 #include "engine/gui.hpp"
 #include "gui_utf8.hpp"
 #include <atomic>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <tuple>
@@ -305,12 +306,100 @@ void TextInput::setSelection(std::size_t start,std::size_t end,bool backward) {
     if(start!=selectionStart_||end!=selectionEnd_||backward!=selectionBackward_) ++textRevision_;
     selectionStart_=start;selectionEnd_=end;selectionBackward_=backward;
 }
+class GuiList::Row final : public Button {
+public:
+    Row(GuiList& list,const GuiListItem& item,std::uint64_t revision)
+        : list_(list),itemId_(item.id) {
+        apply(item,revision);
+        onClick([this]{ list_.activateItem(itemId_); });
+    }
+    void apply(GuiListItem item,std::uint64_t revision) {
+        setText(std::move(item.label));
+        setAccessibleDescription(std::move(item.description));
+        setEnabled(item.enabled);
+        revision_=revision;
+    }
+    GuiList& list_;
+    const GuiListItemId itemId_;
+    std::uint64_t revision_=0;
+protected:
+    bool checkedStyle() const override { return list_.selected_==itemId_; }
+};
+GuiList::GuiList(float rowHeight) : rowHeight_(rowHeight) {
+    if(!std::isfinite(rowHeight)||rowHeight<1||rowHeight>16777216)
+        throw std::invalid_argument("Invalid GUI list row height");
+}
+void GuiList::setItems(std::vector<GuiListItem> items) {
+    // Limit the extent to the design-unit range of the float scroll offset.
+    if(double(items.size())*rowHeight_>16777216) throw std::invalid_argument("GUI list extent exceeds the scroll range");
+    std::unordered_map<GuiListItemId,std::size_t> positions;
+    positions.reserve(items.size());
+    std::vector<std::size_t> enabledItems;
+    for(std::size_t i=0;i<items.size();++i) {
+        const auto& item=items[i];
+        if(item.id==0||!positions.emplace(item.id,i).second) throw std::invalid_argument("GUI list IDs must be unique and nonzero");
+        gui_detail::validate(item.label);
+        gui_detail::validate(item.description);
+        if(item.enabled) enabledItems.push_back(i);
+    }
+    float offset=std::max(0.f,scrollOffset());
+    if(!items_.empty()) {
+        const auto first=std::size_t(std::min(double(items_.size()-1),std::floor(double(offset)/rowHeight_)));
+        const auto anchor=positions.find(items_[first].id);
+        if(anchor!=positions.end()) offset=layoutNumber(double(anchor->second)*rowHeight_+std::fmod(offset,rowHeight_));
+    }
+    items_=std::move(items);
+    positions_=std::move(positions);
+    enabledItems_=std::move(enabledItems);
+    if(selected_&&!positions_.contains(*selected_)) selected_.reset();
+    if(cursor_&&!canFocus(*cursor_)) cursor_.reset();
+    setScrollOffset(offset);
+    ++revision_;
+}
+bool GuiList::setSelectedItem(std::optional<GuiListItemId> item) {
+    if(item&&!positions_.contains(*item)) return false;
+    selected_=item;
+    return true;
+}
+bool GuiList::canFocus(GuiListItemId id) const {
+    const auto position=positions_.find(id);
+    return position!=positions_.end()&&items_[position->second].enabled;
+}
+void GuiList::activateItem(GuiListItemId id) {
+    if(!canFocus(id)) return;
+    selected_=cursor_=id;
+    if(activated_) { auto callback=activated_;callback(id); }
+}
+std::optional<std::size_t> GuiList::navigate(GuiKey key,float viewportHeight) const {
+    if(enabledItems_.empty()) return {};
+    if(key==GuiKey::Home) return enabledItems_.front();
+    if(key==GuiKey::End) return enabledItems_.back();
+    const bool backwards=key==GuiKey::Up||key==GuiKey::PageUp;
+    const bool page=key==GuiKey::PageUp||key==GuiKey::PageDown;
+    const double step=page ? std::max(1.0,std::floor(double(viewportHeight)/rowHeight_)) : 1;
+    const double next=cursor_ ? double(positions_.at(*cursor_))+(backwards ? -step : step)
+                              : std::floor(double(scrollOffset())/rowHeight_);
+    const auto index=std::size_t(std::clamp(next,0.0,double(items_.size()-1)));
+    if(backwards) {
+        const auto after=std::upper_bound(enabledItems_.begin(),enabledItems_.end(),index);
+        return after==enabledItems_.begin() ? enabledItems_.front() : *std::prev(after);
+    }
+    const auto at=std::lower_bound(enabledItems_.begin(),enabledItems_.end(),index);
+    return at==enabledItems_.end() ? enabledItems_.back() : *at;
+}
 struct GuiSystem::LayoutPass {
     using Key=std::tuple<Widget*,float,float,bool,bool>;
     std::map<Key,Vec2> measurements;
     unsigned work=0;
     struct Item { Widget* widget;GuiRect bounds,clip;std::vector<std::string> lines;float maximum=0,offset=0; };
     std::vector<Item> items;
+    struct ListRows {
+        GuiList* list;
+        struct Entry { std::size_t oldSlot;std::optional<GuiListItem> update; };
+        std::vector<Entry> entries;
+        std::vector<std::unique_ptr<Widget>> rows;
+    };
+    std::vector<ListRows> lists;
 };
 Vec2 GuiSystem::measure(Widget& widget,Vec2 available,bool stretchWidth,bool stretchHeight,LayoutPass& pass,unsigned depth) {
     if(depth>128||++pass.work>65536) throw std::invalid_argument("GUI layout measurement budget exceeded");
@@ -322,7 +411,7 @@ Vec2 GuiSystem::measure(Widget& widget,Vec2 available,bool stretchWidth,bool str
     Vec2 result=widget.size_,natural=widget.size_;
     auto* label=dynamic_cast<TextLabel*>(&widget);
     auto* image=dynamic_cast<Image*>(&widget);
-    const bool container=dynamic_cast<Panel*>(&widget)||!widget.children_.empty();
+    const bool container=!dynamic_cast<GuiList*>(&widget)&&(dynamic_cast<Panel*>(&widget)||!widget.children_.empty());
     if(font_) {
         if(label) {
             const auto lines=wrapText(label->text_,*font_,0,false);natural={0,layoutNumber(double(lines.size())*font_->lineHeight())};
@@ -455,7 +544,23 @@ void GuiSystem::layout(Vec2 logicalSize) {
         if(auto* label=dynamic_cast<TextLabel*>(item.widget)) label->lines_=std::move(item.lines);
         if(auto* scroll=dynamic_cast<ScrollPanel*>(item.widget)) { scroll->maximum_=item.maximum;scroll->offset_=item.offset; }
     }
+    for(auto& planned:pass.lists) {
+        auto& current=planned.list->children_;
+        for(std::size_t i=0;i<planned.rows.size();++i) {
+            auto& entry=planned.entries[i];
+            if(!planned.rows[i]) planned.rows[i]=std::move(current[entry.oldSlot]);
+            if(entry.update) static_cast<GuiList::Row&>(*planned.rows[i]).apply(std::move(*entry.update),planned.list->revision_);
+        }
+        for(auto& row:current) if(row) {
+            if(hover_==row.get()) hover_=nullptr;
+            if(focus_==row.get()) focus_=planned.list;
+            if(captured_==row.get()) cancelPointer();
+        }
+        current=std::move(planned.rows);
+    }
+    if(auto* row=dynamic_cast<GuiList::Row*>(focus_);row&&!row->active()) focus_=&row->list_;
     if(focus_&&(!focus_->active()||focus_->clip_.empty()||focus_->accessibilityHidden())) blur();
+    if(auto* list=dynamic_cast<GuiList*>(focus_)) restoreListFocus(*list,false);
     if(captured_&&(!captured_->active()||captured_->clip_.empty())) {
         cancelPointer();scrollCapture_=nullptr;scrollDragging_=false;
     }
@@ -472,6 +577,10 @@ void GuiSystem::arrange(Widget& widget,GuiRect bounds,GuiRect clip,bool shown,La
         layoutNumber(std::max(0.0,double(bounds.width)-2*padding)),layoutNumber(std::max(0.0,double(bounds.height)-2*padding))};
     auto* scroll=dynamic_cast<ScrollPanel*>(&widget);
     const auto childClip=(widget.clipChildren_||scroll) ? intersect(content,clip) : clip;
+    if(auto* list=dynamic_cast<GuiList*>(&widget)) {
+        arrangeList(*list,bounds,shown ? intersect(bounds,clip) : GuiRect{},content,shown ? childClip : GuiRect{},pass,depth);
+        return;
+    }
     const auto rectangles=childRects(widget,{bounds.width/scale_,bounds.height/scale_},false,pass,depth);
     double extent=0;
     for(std::size_t i=0;i<rectangles.size();++i) if(widget.children_[i]->visible_)
@@ -487,6 +596,63 @@ void GuiSystem::arrange(Widget& widget,GuiRect bounds,GuiRect clip,bool shown,La
         GuiRect placed{layoutNumber(double(bounds.x)+r.x*scale_),layoutNumber(double(bounds.y)+(r.y-offset)*scale_),
             layoutNumber(double(r.width)*scale_),layoutNumber(double(r.height)*scale_)};
         arrange(*widget.children_[i],placed,childClip,shown,pass,depth+1);
+    }
+}
+void GuiSystem::arrangeList(GuiList& list,GuiRect bounds,GuiRect clip,GuiRect content,GuiRect childClip,LayoutPass& pass,unsigned depth) {
+    const double extent=double(list.items_.size())*list.rowHeight_;
+    const float maximum=layoutNumber(std::max(0.0,extent-double(content.height)/scale_));
+    const float offset=std::clamp(list.offset_,0.f,maximum);
+    pass.items.push_back({&list,bounds,clip,{},maximum,offset});
+
+    LayoutPass::ListRows planned{&list,{},{}};
+    std::unordered_map<GuiListItemId,std::size_t> oldSlots;
+    oldSlots.reserve(list.children_.size());
+    for(std::size_t i=0;i<list.children_.size();++i) {
+        const auto* row=dynamic_cast<const GuiList::Row*>(list.children_[i].get());
+        if(!row) throw std::invalid_argument("GUI lists own their row widgets");
+        oldSlots.emplace(row->itemId_,i);
+    }
+    if(!childClip.empty()) {
+        const auto limit=[&](double index) { return std::size_t(std::clamp(index,0.0,double(list.items_.size()))); };
+        const double firstUnit=double(offset)+(double(childClip.y)-content.y)/scale_;
+        const auto first=limit(std::floor(firstUnit/list.rowHeight_));
+        const auto end=limit(std::ceil((firstUnit+double(childClip.height)/scale_)/list.rowHeight_));
+        if(end-first>65536-pass.work) throw std::invalid_argument("GUI layout measurement budget exceeded");
+        pass.work+=unsigned(end-first);
+        planned.rows.reserve(end-first);
+        planned.entries.reserve(end-first);
+        for(auto index=first;index<end;++index) {
+            const auto& item=list.items_[index];
+            const auto previous=oldSlots.find(item.id);
+            std::unique_ptr<GuiList::Row> added;
+            GuiList::Row* row;
+            LayoutPass::ListRows::Entry entry{};
+            if(previous==oldSlots.end()) {
+                added=std::make_unique<GuiList::Row>(list,item,list.revision_);
+                added->parent_=&list;
+                row=added.get();
+            } else {
+                entry.oldSlot=previous->second;
+                row=static_cast<GuiList::Row*>(list.children_[entry.oldSlot].get());
+                if(row->revision_!=list.revision_) entry.update=item;
+            }
+            const float top=layoutNumber(double(content.y)+(double(index)*list.rowHeight_-offset)*scale_);
+            arrange(*row,{content.x,top,content.width,layoutNumber(double(list.rowHeight_)*scale_)},childClip,true,pass,depth+1);
+            planned.rows.push_back(std::move(added));
+            planned.entries.push_back(std::move(entry));
+        }
+    }
+    pass.lists.push_back(std::move(planned));
+}
+void GuiSystem::restoreListFocus(GuiList& list,bool pickFirst) {
+    for(auto& child:list.children_) {
+        auto* row=dynamic_cast<GuiList::Row*>(child.get());
+        if(!row||!row->active()||row->clip_.empty()||!list.canFocus(row->itemId_)) continue;
+        if(list.cursor_==row->itemId_||(!list.cursor_&&pickFirst)) {
+            list.cursor_=row->itemId_;
+            focus_=row;
+            return;
+        }
     }
 }
 Widget* GuiSystem::hit(Widget& widget,Vec2 point) const {
@@ -522,6 +688,7 @@ bool GuiSystem::pointer(GuiPointer action,Vec2 position,bool extend) {
         if(!dynamic_cast<TextInput*>(target)) for(auto* w=target;w;w=w->parent_) if(auto* s=dynamic_cast<ScrollPanel*>(w)) { scrollCapture_=s;break; }
         blur();
         if(target&&target->focusable()) focus_=target;
+        if(auto* row=dynamic_cast<GuiList::Row*>(focus_);row&&row->list_.canFocus(row->itemId_)) row->list_.cursor_=row->itemId_;
         if(auto* input=focusedInput();input&&font_) {
             const auto offset=font_->byteAt(input->text_,(position.x-input->bounds_.x)/scale_-9+input->scroll_);
             selectionAnchor_=extend ? (input->selectionBackward_ ? input->selectionEnd_ : input->selectionStart_) : offset;
@@ -599,10 +766,18 @@ bool GuiSystem::focusWidget(std::uint64_t id) {
     visit(visit,root_);
     if(!target||!target->focusable()||!reachable(*target)) return false;
     if(target->accessibilityHidden()) return false;
-    blur();reveal(*target);focus_=target;resetCaret();return true;
+    if(auto* row=dynamic_cast<GuiList::Row*>(target)) {
+        if(!row->list_.canFocus(row->itemId_)) return false;
+        row->list_.cursor_=row->itemId_;
+        blur();focus_=row;return true;
+    }
+    blur();reveal(*target);focus_=target;
+    if(auto* list=dynamic_cast<GuiList*>(target)) restoreListFocus(*list,true);
+    resetCaret();return true;
 }
 bool GuiSystem::activateWidget(std::uint64_t id) {
     if(!focusWidget(id)) return false;
+    if(const auto* row=dynamic_cast<const GuiList::Row*>(focused());row&&row->id()!=id) return false;
     if(auto* button=dynamic_cast<Button*>(focused())) { activate(*button);return true; }
     return focused()->onActivate();
 }
@@ -632,20 +807,37 @@ std::vector<GuiAccessibleNode> GuiSystem::accessibilityNodes() const {
     };visit(visit,root_,true);return nodes;
 }
 bool GuiSystem::key(GuiKey key,bool shift,bool repeat) {
+    auto* row=dynamic_cast<GuiList::Row*>(focused());
+    auto* list=row ? &row->list_ : dynamic_cast<GuiList*>(focused());
     if(key==GuiKey::Tab) {
         std::vector<Widget*> widgets;
         const auto collect=[&](auto&& self,Widget& w)->void {
             if(!w.active()||w.accessibilityHidden_) return;
             if(w.focusable()&&reachable(w)) widgets.push_back(&w);
+            if(dynamic_cast<GuiList*>(&w)) return;
             for(const auto& child:w.children_) self(self,*child);
         };
         collect(collect,root_);if(widgets.empty()) return false;
-        const auto it=std::find(widgets.begin(),widgets.end(),focused());
+        const auto it=std::find(widgets.begin(),widgets.end(),list ? list : focused());
         const auto next=it==widgets.end() ? (shift ? widgets.size()-1 : 0) : (std::size_t(it-widgets.begin())+widgets.size()+(shift ? -1 : 1))%widgets.size();
         return focusWidget(widgets[next]->id_);
     }
     if(!focused()) return false;
     if(key==GuiKey::Escape) { cancelPointer();scrollCapture_=nullptr;scrollDragging_=false;blur();return true; }
+    if(list&&key>=GuiKey::Up&&key<=GuiKey::End) {
+        const auto content=inset(list->bounds_,list->padding_*scale_);
+        const auto visible=intersect(content,list->clip_);
+        if(const auto next=list->navigate(key,visible.height/scale_)) {
+            list->cursor_=list->items_[*next].id;
+            const double top=double(*next)*list->rowHeight_+double(content.y-visible.y)/scale_;
+            const double viewport=double(visible.height)/scale_;
+            const double low=std::max(0.0,top-std::max(0.0,viewport-list->rowHeight_));
+            const double high=std::max(0.0,top);
+            list->offset_=float(std::clamp(std::clamp(double(list->offset_),low,high),0.0,double(list->maximum_)));
+            focus_=list;layout(logicalSize_);
+        }
+        return true;
+    }
     if(focused()->onKey({key,shift,repeat})) return true;
     if(key>=GuiKey::Up) {
         // Single-line text navigation remains with the native text service.
@@ -717,7 +909,11 @@ void GuiSystem::paint(Widget& widget,double seconds) {
         else if(auto* button=dynamic_cast<Button*>(&widget)) {
             box(background);
             const float width=font_ ? font_->measure(button->text())*scale_ : 0;
-            text(button->text(),{widget.bounds_.x+(widget.bounds_.width-width)/2,widget.bounds_.y+(widget.bounds_.height-line)/2},intersect(inset(widget.bounds_,4*scale_),widget.clip_),foreground);
+            const auto* row=dynamic_cast<const GuiList::Row*>(button);
+            const float x=widget.bounds_.x+(row ? 8*scale_ : (widget.bounds_.width-width)/2);
+            if(row&&row->list_.selected_==row->itemId_)
+                draw_.quad({widget.bounds_.x+scale_,widget.bounds_.y+scale_,3*scale_,std::max(0.f,widget.bounds_.height-2*scale_)},widget.clip_,style.accent);
+            text(button->text(),{x,widget.bounds_.y+(widget.bounds_.height-line)/2},intersect(inset(widget.bounds_,4*scale_),widget.clip_),foreground);
         } else if(auto* input=dynamic_cast<TextInput*>(&widget)) {
             box(background);const auto content=intersect(inset(widget.bounds_,8*scale_),widget.clip_);
             const float width=std::max(0.f,widget.bounds_.width/scale_-18);

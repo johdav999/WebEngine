@@ -182,12 +182,15 @@ void drawPost(Frame& frame,UINT backBuffer,double intervalMs) {
         p.PS=shader;p.RTVFormats[0]=format;
         checked(device_->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&cached)),"Create HDR post pipeline");
     };
-    if(quality_.post.bloomStrength>0)prepare(bloomPipeline_,{d3d12_shaders::bloomPS,sizeof(d3d12_shaders::bloomPS)},DXGI_FORMAT_R16G16B16A16_FLOAT);
+    const bool viewSettings=!scene_->postProcessVolumes().empty()||quality_.post.localExposure.strength>0;
+    const bool bloom=anyPostBloom(*scene_,views_,resolved_,quality_.post);
+    if(bloom)prepare(bloomPipeline_,{d3d12_shaders::bloomPS,sizeof(d3d12_shaders::bloomPS)},DXGI_FORMAT_R16G16B16A16_FLOAT);
     if(quality_.post.autoExposure)prepare(meterPipeline_,{d3d12_shaders::meterPS,sizeof(d3d12_shaders::meterPS)},DXGI_FORMAT_R16G16B16A16_FLOAT);
     prepare(compositePipeline_,{d3d12_shaders::compositePS,sizeof(d3d12_shaders::compositePS)},DXGI_FORMAT_R8G8B8A8_UNORM);
-    const auto& post=quality_.post;const std::array<float,8> settings{std::exp2(post.exposure),post.bloomStrength,post.bloomThreshold,float(post.autoExposure),post.saturation,post.contrast,float(post.toneMapper),post.exposureBlend(intervalMs,meterValid_)};
-    struct PostUniform {std::array<float,8> settings;LensUniform lens;};
-    PostUniform postUniform{settings,{}};
+    const auto& post=quality_.post;
+    const auto settings=[&](const PostProcessing& p){return std::array<float,8>{std::exp2(p.exposure),p.bloomStrength,p.bloomThreshold,float(p.autoExposure),p.saturation,p.contrast,float(p.toneMapper),p.exposureBlend(intervalMs,meterValid_)};};
+    struct PostUniform {std::array<float,8> settings;LensUniform lens;LocalExposureUniform local;};
+    PostUniform postUniform{settings(post),{},{}};
     list_->SetGraphicsRootConstantBufferView(8,upload(frame,&postUniform,sizeof(postUniform)));
     list_->SetGraphicsRootDescriptorTable(12,waterBinding(frame));
     auto draw=[&](D3D12_CPU_DESCRIPTOR_HANDLE target,UINT w,UINT h,ID3D12PipelineState* pipeline,D3D12_GPU_DESCRIPTOR_HANDLE bindings,const D3D12_RECT* scissor=nullptr){
@@ -209,7 +212,7 @@ void drawPost(Frame& frame,UINT backBuffer,double intervalMs) {
         transition(*list_.Get(),metered,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
     meterValid_=post.autoExposure;
-    if(post.bloomStrength>0){
+    if(bloom){
         GpuSpan timing(*this,"Bloom");
         draw(rtv(frameCount+2),std::max(1u,(width_+3)/4),std::max(1u,(height_+3)/4),bloomPipeline_.Get(),postBinding(frame,metered));++bloomPasses_;
         transition(*list_.Get(),bloom_.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -217,14 +220,20 @@ void drawPost(Frame& frame,UINT backBuffer,double intervalMs) {
     GpuSpan timing(*this,"Composition");
     if(!aaInput_)transition(*list_.Get(),targets_[backBuffer].Get(),D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_RENDER_TARGET);
     const auto destination=rtv(aaInput_?frameCount+9:backBuffer);
-    const auto inputs=postBinding(frame,post.bloomStrength>0?bloom_.Get():metered);
+    const auto inputs=postBinding(frame,bloom?bloom_.Get():metered);
     draw(destination,width_,height_,compositePipeline_.Get(),inputs);
     forLensViews(views_,resolved_,waterTime_,[&](const auto& view,const LensUniform& lens) {
-        postUniform.lens=lens;list_->SetGraphicsRootConstantBufferView(8,upload(frame,&postUniform,sizeof(postUniform)));
+        postUniform.lens=lens;
+        if(viewSettings){
+            const auto viewPost=cameraPostProcessing(*scene_,views_,view,post);
+            postUniform.settings=settings(viewPost);
+            postUniform.local=prepareLocalExposure(viewPost,&view);
+        }
+        list_->SetGraphicsRootConstantBufferView(8,upload(frame,&postUniform,sizeof(postUniform)));
         const D3D12_RECT scissor{LONG(view.x),LONG(view.y),LONG(view.x+view.width),LONG(view.y+view.height)};
         draw(destination,width_,height_,compositePipeline_.Get(),inputs,&scissor);
-    });
+    },viewSettings);
     if(post.autoExposure)transition(*list_.Get(),metered,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
-    if(post.bloomStrength>0)transition(*list_.Get(),bloom_.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+    if(bloom)transition(*list_.Get(),bloom_.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
     transition(*list_.Get(),hdrColor_.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
 }

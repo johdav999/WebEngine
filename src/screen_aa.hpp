@@ -95,6 +95,13 @@ public:
             !draw.wind && !draw.bend && !draw.morphPose && !draw.mesh->clusterLod &&
             draw.material.advanced.windAmplitude==0 && !draw.material.advanced.usesSceneInputs();
     }
+    static bool reactiveDrawEligible(const MeshDraw& draw) {
+        return draw.cameraVisible&&draw.layer==RenderLayer::World&&draw.component&&draw.blend==BlendMode::Opaque&&
+            draw.material.alphaMode==AlphaMode::Opaque&&!draw.skinPose&&!draw.wind&&!draw.bend&&!draw.mesh->clusterLod&&
+            draw.material.advanced.windAmplitude==0&&
+            (draw.material.shader==MaterialShader::Water?draw.material.water.spectralSurface:bool(draw.morphPose))&&
+            !draw.material.advanced.usesSceneInputs();
+    }
     std::pair<MotionDraw,std::shared_ptr<const SkinMotion>> motionDraw(
         const MeshDraw& draw,const Mat4& current,PixelViewport viewport,RenderExtent extent,bool glOrigin=false) {
         const ObjectKey key{draw.component.scene,draw.component.index,draw.component.generation,draw.part,draw.instanceKey};

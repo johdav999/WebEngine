@@ -3,9 +3,77 @@
 #include "hdr_shader.hpp"
 #include "underwater_render.hpp"
 #include "camera_lens_render.hpp"
+#include "screen_space_ao.hpp"
 #include <cstring>
+#include <string_view>
 
 namespace engine {
+void WebGpuRenderer::drawScreenSpaceAo(wgpu::CommandEncoder& encoder,wgpu::TextureView target,
+                                        const ResolvedRenderView& resolved,const Mat4& projection) {
+    if(!screenSpaceAoPipeline_||screenSpaceAoSamples_!=sampleCount_||screenSpaceAoHdr_!=hdr_) {
+        std::string source=screen_space_ao_shader;
+        if(sampleCount_==4) {
+            constexpr std::string_view original="texture_depth_2d";
+            source.replace(source.find(original),original.size(),"texture_depth_multisampled_2d");
+            constexpr std::string_view samples="const samples=1";
+            source.replace(source.find(samples),samples.size(),"const samples=4");
+        }
+        wgpu::ShaderSourceWGSL wgsl{};wgsl.code=source.c_str();
+        wgpu::ShaderModuleDescriptor shader{};shader.nextInChain=&wgsl;
+        auto module=device_.CreateShaderModule(&shader);
+        wgpu::BlendState blend{};
+        blend.color.operation=blend.alpha.operation=wgpu::BlendOperation::Add;
+        blend.color.srcFactor=wgpu::BlendFactor::Zero;
+        blend.color.dstFactor=wgpu::BlendFactor::Src;
+        blend.alpha.srcFactor=wgpu::BlendFactor::Zero;
+        blend.alpha.dstFactor=wgpu::BlendFactor::One;
+        wgpu::ColorTargetState color{};color.format=colorFormat();color.blend=&blend;
+        wgpu::FragmentState fragment{};fragment.module=module;fragment.entryPoint="fragmentMain";
+        fragment.targetCount=1;fragment.targets=&color;
+        wgpu::RenderPipelineDescriptor pipeline{};
+        pipeline.label="Opaque screen-space ambient occlusion";
+        pipeline.vertex.module=module;pipeline.vertex.entryPoint="vertexMain";
+        pipeline.fragment=&fragment;pipeline.multisample.count=sampleCount_;
+        screenSpaceAoPipeline_=device_.CreateRenderPipeline(&pipeline);
+        screenSpaceAoSamples_=sampleCount_;screenSpaceAoHdr_=hdr_;
+        ++screenSpaceAoRevision_;
+    }
+
+    auto& buffer=activeView_->screenSpaceAoBuffer;
+    if(!buffer) {
+        wgpu::BufferDescriptor descriptor{};descriptor.label="Ambient occlusion view parameters";
+        descriptor.size=sizeof(ScreenSpaceAoUniform);
+        descriptor.usage=wgpu::BufferUsage::Uniform|wgpu::BufferUsage::CopyDst;
+        buffer=device_.CreateBuffer(&descriptor);
+    }
+    const auto parameters=prepareScreenSpaceAo(quality_.screenSpaceAmbientOcclusion,projection,
+                                                activeCamera_->projectionMode(),resolved);
+    device_.GetQueue().WriteBuffer(buffer,0,&parameters,sizeof(parameters));
+    ++counters_.uploadCalls;counters_.uploadBytes+=sizeof(parameters);
+    ++counters_.frameUploadCalls;counters_.frameUploadBytes+=sizeof(parameters);
+
+    auto& view=*activeView_;
+    if(!view.screenSpaceAoBinding||view.screenSpaceAoBindingRevision_!=screenSpaceAoRevision_) {
+        std::array<wgpu::BindGroupEntry,2> bindings{};
+        bindings[0].binding=0;bindings[0].textureView=depthView_;
+        bindings[1].binding=1;bindings[1].buffer=buffer;bindings[1].size=sizeof(parameters);
+        wgpu::BindGroupDescriptor resources{};resources.layout=screenSpaceAoPipeline_.GetBindGroupLayout(0);
+        resources.entryCount=bindings.size();resources.entries=bindings.data();
+        view.screenSpaceAoBinding=device_.CreateBindGroup(&resources);
+        view.screenSpaceAoBindingRevision_=screenSpaceAoRevision_;
+    }
+
+    wgpu::RenderPassColorAttachment color{};
+    color.view=target;color.loadOp=wgpu::LoadOp::Load;color.storeOp=wgpu::StoreOp::Store;
+    wgpu::RenderPassDescriptor render{};render.label="Opaque screen-space ambient occlusion";
+    render.colorAttachmentCount=1;render.colorAttachments=&color;
+    auto pass=encoder.BeginRenderPass(&render);
+    pass.SetPipeline(screenSpaceAoPipeline_);pass.SetBindGroup(0,view.screenSpaceAoBinding);
+    pass.SetScissorRect(resolved.x,resolved.y,resolved.width,resolved.height);pass.Draw(3);pass.End();
+    ++counters_.screenSpaceAmbientOcclusionPasses;
+    ++counters_.passes;++counters_.drawCalls;++counters_.triangles;
+}
+
 void WebGpuRenderer::createWaterPipelines() {
     wgpu::SamplerDescriptor sampler{};sampler.minFilter=sampler.magFilter=wgpu::FilterMode::Linear;
     waterSampler_=device_.CreateSampler(&sampler);
@@ -137,11 +205,11 @@ void WebGpuRenderer::drawPost(wgpu::CommandEncoder& encoder,wgpu::TextureView ta
         std::array<wgpu::BindGroupLayoutEntry,6> e{};
         for(unsigned i=0;i<2;++i){e[i].binding=i;e[i].visibility=wgpu::ShaderStage::Fragment;e[i].texture.sampleType=wgpu::TextureSampleType::Float;e[i].texture.viewDimension=wgpu::TextureViewDimension::e2D;}
         e[2].binding=2;e[2].visibility=wgpu::ShaderStage::Fragment;e[2].sampler.type=wgpu::SamplerBindingType::Filtering;
-        e[3].binding=3;e[3].visibility=wgpu::ShaderStage::Fragment;e[3].buffer.type=wgpu::BufferBindingType::Uniform;e[3].buffer.minBindingSize=32;
+        e[3].binding=3;e[3].visibility=wgpu::ShaderStage::Fragment;e[3].buffer.type=wgpu::BufferBindingType::Uniform;e[3].buffer.minBindingSize=sizeof(PostValues);
         e[4]=e[3];e[4].binding=4;e[4].buffer.minBindingSize=sizeof(LensUniform);
         e[5]=e[0];e[5].binding=5;e[5].texture.sampleType=wgpu::TextureSampleType::UnfilterableFloat;
         wgpu::BindGroupLayoutDescriptor d{};d.entryCount=e.size();d.entries=e.data();postLayout_=device_.CreateBindGroupLayout(&d);
-        wgpu::BufferDescriptor b{};b.size=32;b.usage=wgpu::BufferUsage::Uniform|wgpu::BufferUsage::CopyDst;postBuffer_=device_.CreateBuffer(&b);
+        wgpu::BufferDescriptor b{};b.size=sizeof(PostValues);b.usage=wgpu::BufferUsage::Uniform|wgpu::BufferUsage::CopyDst;postBuffer_=device_.CreateBuffer(&b);
         b.size=sizeof(LensUniform);neutralLensBuffer_=device_.CreateBuffer(&b);
         wgpu::ShaderSourceWGSL code{};code.code=post_shader;wgpu::ShaderModuleDescriptor m{};m.nextInChain=&code;postShader_=device_.CreateShaderModule(&m);
         wgpu::PipelineLayoutDescriptor l{};l.bindGroupLayoutCount=1;l.bindGroupLayouts=&postLayout_;postPipelineLayout_=device_.CreatePipelineLayout(&l);
@@ -162,10 +230,20 @@ void WebGpuRenderer::drawPost(wgpu::CommandEncoder& encoder,wgpu::TextureView ta
         wgpu::TextureDescriptor d{};d.size={w,h,1};d.format=wgpu::TextureFormat::RGBA16Float;d.usage=wgpu::TextureUsage::TextureBinding|wgpu::TextureUsage::RenderAttachment;
         bloomTexture_=device_.CreateTexture(&d);bloomView_=bloomTexture_.CreateView();postWidth_=w;postHeight_=h;
     }
-    const auto& p=quality_.post;const std::array<float,8> values={std::exp2(p.exposure),p.bloomStrength,p.bloomThreshold,float(p.autoExposure),p.saturation,p.contrast,float(p.toneMapper),p.exposureBlend(intervalMs,meterValid_)};
-    if(values!=postValues_){device_.GetQueue().WriteBuffer(postBuffer_,0,values.data(),32);postValues_=values;++counters_.uploadCalls;counters_.uploadBytes+=32;}
-    auto binding=[&](wgpu::TextureView bloom,wgpu::Buffer lens=nullptr){std::array<wgpu::BindGroupEntry,6> e{};
-        e[0].binding=0;e[0].textureView=sceneColorView_;e[1].binding=1;e[1].textureView=bloom;e[2].binding=2;e[2].sampler=waterSampler_;e[3].binding=3;e[3].buffer=postBuffer_;e[3].size=32;
+    const auto& p=quality_.post;
+    const auto postValues=[&](const PostProcessing& post,const ResolvedRenderView* view=nullptr) {
+        const auto local=prepareLocalExposure(post,view);
+        return PostValues{std::exp2(post.exposure),post.bloomStrength,post.bloomThreshold,float(post.autoExposure),
+            post.saturation,post.contrast,float(post.toneMapper),post.exposureBlend(intervalMs,meterValid_),
+            local.parameters[0],local.parameters[1],local.parameters[2],local.parameters[3],
+            local.rect[0],local.rect[1],local.rect[2],local.rect[3]};
+    };
+    const auto values=postValues(p);
+    const bool viewSettings=!scene_->postProcessVolumes().empty()||p.localExposure.strength>0;
+    const bool bloom=anyPostBloom(*scene_,views_,resolvedViews_,p);
+    if(values!=postValues_){device_.GetQueue().WriteBuffer(postBuffer_,0,values.data(),sizeof(values));postValues_=values;++counters_.uploadCalls;counters_.uploadBytes+=sizeof(values);}
+    auto binding=[&](wgpu::TextureView bloomImage,wgpu::Buffer lens=nullptr,wgpu::Buffer settings=nullptr){std::array<wgpu::BindGroupEntry,6> e{};
+        e[0].binding=0;e[0].textureView=sceneColorView_;e[1].binding=1;e[1].textureView=bloomImage;e[2].binding=2;e[2].sampler=waterSampler_;e[3].binding=3;e[3].buffer=settings?settings:postBuffer_;e[3].size=sizeof(PostValues);
         e[4].binding=4;e[4].buffer=lens?lens:neutralLensBuffer_;e[4].size=sizeof(LensUniform);e[5].binding=5;e[5].textureView=waterDepthView_;
         wgpu::BindGroupDescriptor d{};d.layout=postLayout_;d.entryCount=e.size();d.entries=e.data();return device_.CreateBindGroup(&d);};
     auto pass=[&](wgpu::TextureView view,wgpu::RenderPipeline pipeline,wgpu::BindGroup group,const ResolvedRenderView* scissor=nullptr){
@@ -186,8 +264,8 @@ void WebGpuRenderer::drawPost(wgpu::CommandEncoder& encoder,wgpu::TextureView ta
         meterIndex_=next;metered=meterViews_[next];
     }
     meterValid_=p.autoExposure;
-    if(p.bloomStrength>0)pass(bloomView_,pipeline(bloomPipeline_,"extractMain",hdrFormat),binding(metered));
-    pass(target,pipeline(postPipeline_,"compositeMain",format_),binding(p.bloomStrength>0?bloomView_:metered));
+    if(bloom)pass(bloomView_,pipeline(bloomPipeline_,"extractMain",hdrFormat),binding(metered));
+    pass(target,pipeline(postPipeline_,"compositeMain",format_),binding(bloom?bloomView_:metered));
     forLensViews(views_,resolvedViews_,waterTime_,[&](const auto& view,const LensUniform& lens) {
         auto& buffer=viewResources_[view.index]->lensBuffer;
         if(!buffer) {
@@ -197,8 +275,18 @@ void WebGpuRenderer::drawPost(wgpu::CommandEncoder& encoder,wgpu::TextureView ta
         device_.GetQueue().WriteBuffer(buffer,0,&lens,sizeof(lens));++counters_.uploadCalls;counters_.uploadBytes+=sizeof(lens);
         const unsigned mode=lens.options[2]>0?2:1;
         auto selected=lens.rect[2]>0?pipeline(lensPipelines_[mode-1],"compositeMain",format_,mode):postPipeline_;
-        pass(target,selected,binding(p.bloomStrength>0?bloomView_:metered,buffer),&view);
-    });
-    counters_.gpuTextureBytes+=std::uint64_t(w)*h*8;counters_.gpuBufferBytes+=32;
+        auto& settings=viewResources_[view.index]->postVolumeBuffer;
+        if(viewSettings) {
+            if(!settings) {
+                wgpu::BufferDescriptor d{};d.size=sizeof(PostValues);d.usage=wgpu::BufferUsage::Uniform|wgpu::BufferUsage::CopyDst;
+                settings=device_.CreateBuffer(&d);
+            }
+            const auto viewValues=postValues(cameraPostProcessing(*scene_,views_,view,p),&view);
+            device_.GetQueue().WriteBuffer(settings,0,viewValues.data(),sizeof(viewValues));
+            ++counters_.uploadCalls;counters_.uploadBytes+=sizeof(viewValues);
+        }
+        pass(target,selected,binding(bloom?bloomView_:metered,buffer,viewSettings?settings:nullptr),&view);
+    },viewSettings);
+    counters_.gpuTextureBytes+=std::uint64_t(w)*h*8;counters_.gpuBufferBytes+=sizeof(PostValues);
 }
 } // namespace engine

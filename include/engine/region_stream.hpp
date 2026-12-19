@@ -1,6 +1,7 @@
 #pragma once
 #include "engine/assets.hpp"
 #include "engine/scene_archive.hpp"
+#include <optional>
 
 namespace engine {
 struct RegionBounds {
@@ -9,7 +10,7 @@ struct RegionBounds {
     bool intersects(const RegionBounds&) const;
     bool contains(const RegionBounds&,float tolerance=0) const;
 };
-enum class RegionPart { Visual, Collision };
+enum class RegionPart { Visual, Collision, Proxy };
 struct RegionRecord {
     std::string key,visualAsset,collisionAsset;
     RegionBounds bounds;
@@ -53,10 +54,21 @@ struct RegionStreamSettings {
     void validate()const;
 };
 struct RegionInterest {std::string key;int priority=0;bool visual=true,collision=true;};
+// Runtime policy for an existing manifest entry. Distances are to the
+// nearest point of that entry's world bounds, not to its center.
+struct RegionHlodRecord {
+    std::string key,proxyAsset;
+    float enterDetailDistance=100,enterProxyDistance=120;
+    std::uint32_t proxyBytes=1024*1024;
+};
 enum class RegionStatus { Absent,WaitingBudget,Loading,Ready,Failed };
+enum class RegionVisualRepresentation { None, Detail, Proxy };
 struct RegionResidency {
     std::string key;RegionStatus visual=RegionStatus::Absent,collision=RegionStatus::Absent;
     bool pinned=false;std::string visualError,collisionError;
+    RegionStatus proxy=RegionStatus::Absent;
+    RegionVisualRepresentation representation=RegionVisualRepresentation::None;
+    std::string proxyError;
 };
 struct RegionStreamStats {
     std::size_t residentRegions=0,inFlight=0,reservedBytes=0,pinnedRegions=0,waitingBudget=0,failed=0;
@@ -67,10 +79,12 @@ struct RegionStreamStats {
 // Application drives assets.update() before update(), and gates simulation on collisionReady().
 class RegionStream final {
 public:
-    RegionStream(Scene&,AssetManager&,std::shared_ptr<const RegionManifest>,RegionStreamSettings={});
+    RegionStream(Scene&,AssetManager&,std::shared_ptr<const RegionManifest>,RegionStreamSettings={},
+                 std::span<const RegionHlodRecord> hlod={});
     ~RegionStream();
     RegionStream(const RegionStream&)=delete;RegionStream& operator=(const RegionStream&)=delete;
     void update(std::span<const RegionInterest>,std::span<const RegionBounds> extraPins={});
+    void updateHlod(Vec3 viewpoint,std::span<const RegionInterest>,std::span<const RegionBounds> extraPins={});
     void retryFailed();
     bool clear(); // Refuses while simulated bodies/extra pins need resident collision.
     bool collisionReady(const RegionBounds&) const; // Bounded union coverage; false on holes/exhaustion.
@@ -85,6 +99,8 @@ public:
     std::vector<std::byte> checkpoint(std::span<const std::string> required,
         std::span<const std::byte> applicationData={},std::span<const RenderView> views={},
         const AssetLibrary& assets={},const ComponentCodecs& codecs={})const;
-private:struct Impl;std::unique_ptr<Impl> impl_;
+private:
+    void updateInternal(std::span<const RegionInterest>,std::span<const RegionBounds>,std::optional<Vec3>);
+    struct Impl;std::unique_ptr<Impl> impl_;
 };
 } // namespace engine

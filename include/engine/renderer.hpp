@@ -5,6 +5,7 @@
 #include "engine/render_frame.hpp"
 #include "engine/fx_frame.hpp"
 #include "engine/render_view.hpp"
+#include "engine/render_preparation.hpp"
 #include "engine/render_quality.hpp"
 #include "engine/upload_budget.hpp"
 #include "engine/water.hpp"
@@ -37,6 +38,7 @@ public:
     void refreshQualityReport();
     void simulateDeviceLoss(); // Host may expose this through an opt-in acceptance fixture.
     void render(double updateMs=0,double intervalMs=0);
+    RenderPreparation prepareSceneRendering(const Scene& candidate,RenderPreparationOptions options={});
     void resetMeasurements();
     void setAssetUploadBudget(UploadBudget budget);
     const UploadBudget& assetUploadBudget() const;

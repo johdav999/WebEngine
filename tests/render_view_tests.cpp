@@ -4,13 +4,54 @@
 #include "engine/mesh_component.hpp"
 #include "engine/fx_frame.hpp"
 #include "engine/persistence.hpp"
+#include "../src/render_preparation_work.hpp"
+#include "../src/texture_mip_residency.hpp"
 #include <iostream>
 #include <limits>
 
 using namespace engine;
 void check(bool value,const char* message) { if(!value) throw std::runtime_error(message); }
+void preparationAndResidency() {
+    Scene loading,candidate;
+    candidate.addChild<MeshComponent>("One",Mesh::cube());
+    candidate.addChild<MeshComponent>("Two",Mesh::cube());
+    RenderPreparationWork request(candidate,{{1024,1,1}});
+    const auto now=[] {return 0.;};
+    const auto prepare=[](const MeshDraw&) {return 4096u;};
+    check(request.progress().stage==RenderPreparationStage::CpuReady,"CPU snapshot is ready before GPU work");
+    check(!request.advance(now,prepare)&&request.progress().preparedDraws==1,"An oversized first draw advances under a budget");
+    check(request.advance(now,prepare),"Last draw requests one fence");
+    const auto oldEpoch=request.epoch();
+    request.restart();
+    request.gpuComplete(oldEpoch);
+    check(request.progress().stage==RenderPreparationStage::CpuReady,"Late completion after recovery is ignored");
+    request.advance(now,prepare);
+    request.advance(now,prepare);
+    request.gpuComplete(request.epoch());
+    request.presented(loading);
+    check(request.progress().stage==RenderPreparationStage::GpuReady,"Active loading scene cannot satisfy candidate presentation");
+    request.presented(candidate);
+    check(request.progress().stage==RenderPreparationStage::FirstFrame,"First complete candidate submission is recorded");
+    RenderPreparationWork cancelled(candidate,{});
+    cancelled.cancel();
+    check(!cancelled.advance(now,prepare)&&cancelled.progress().stage==RenderPreparationStage::Cancelled,"Cancelled snapshot never enters submission");
+
+    Texture image;image.width=image.height=256;
+    TextureMipResidencySettings settings{true,128,4,1024*1024,4096};
+    MaterialTextureBudget memory;
+    TextureMipRange range;
+    range.initialize(image,true,false,settings);
+    memory.admit(range,image,false,settings.maxResidentBytes);
+    check(range.first==4&&range.allocationFirst==4&&range.allocationBytes==1364&&memory.pressure,
+          "Budget chooses a physically rebased texture tail");
+    memory.replace(0,range.allocationBytes);
+    check(memory.bytes==1364&&!memory.fits(5460,settings.maxResidentBytes),"Promotion cannot exceed the managed budget");
+    memory.replace(range.allocationBytes,0);
+    check(memory.bytes==0,"Eviction releases the cache's accounted payload");
+}
 int main() {
     try {
+        preparationAndResidency();
         Scene scene;
         auto& a=scene.addChild<CameraComponent>("Left");
         auto& parent=scene.addChild<Actor>("Camera parent");

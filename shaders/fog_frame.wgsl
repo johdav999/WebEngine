@@ -7,4 +7,5 @@ struct Frame {
     shadows: array<Shadow,4>, waterClock: vec4f, inverseViewProjection: mat4x4f, viewport: vec4f, extent: vec4f, viewForward: vec4f, reflectionViewProjection: mat4x4f, reflectionPlane: vec4f, reflectionOptions: vec4f, interactionOptions: vec4f, interactionData: array<vec4f,64>, fog:Fog,
     lightingZones: array<vec4f,4>, lightingZoneRotations: vec4f,
     reflectionProbe: array<vec4f,3>, cloud:Cloud,
+    extraLightOptions: vec4f, extraLights: array<Light,24>,
 };

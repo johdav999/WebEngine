@@ -2,6 +2,7 @@
 #include "waterfall_gallery.hpp"
 #include "volumetric_water_fixture.hpp"
 #include "ocean_windows.hpp"
+#include "water_body_gallery.hpp"
 #include "engine/desktop.hpp"
 #include <iostream>
 using namespace engine;
@@ -103,13 +104,14 @@ static int captureVolumetricWater(DesktopHost& host,const std::filesystem::path&
 }
 
 int main(int argc,char** argv){try{
-    DesktopSettings settings;settings.title="WebEngine | Water";settings.quality.post.enabled=true;std::filesystem::path capture,volumetricSmoke,oceanSmoke;bool ocean=false,waterfall=false;
+    DesktopSettings settings;settings.title="WebEngine | Water";settings.quality.post.enabled=true;std::filesystem::path capture,volumetricSmoke,oceanSmoke;bool ocean=false,waterfall=false,joinedWater=false;
     float dropHeight=waterfall_example::standardDrop;
     bool side=false;
     for(int i=1;i<argc;i++){const std::string key=argv[i];if(key=="--backend"&&i+1<argc){const std::string value=argv[++i];if(value=="d3d12")settings.backend=DesktopBackend::Direct3D12;else if(value=="dawn")settings.backend=DesktopBackend::Dawn;else throw std::invalid_argument("Backend must be dawn or d3d12");}
         else if(key=="--capture"&&i+1<argc){capture=argv[++i];settings.hidden=true;}
         else if(key=="--volumetric-smoke"&&i+1<argc){volumetricSmoke=argv[++i];settings.hidden=true;}
         else if(key=="--ocean"){ocean=true;settings.title="WebEngine | Spectral ocean";}
+        else if(key=="--joined-water"){joinedWater=true;settings.title="WebEngine | Joined water bodies";}
         else if(key=="--waterfall"){waterfall=true;settings.title="WebEngine | Waterfall | Arrow keys orbit, Space pauses";}
         else if(key=="--drop"&&i+1<argc){
             const std::string value=argv[++i];
@@ -124,7 +126,7 @@ int main(int argc,char** argv){try{
             side=value=="side";
         }
         else if(key=="--ocean-smoke"&&i+1<argc){ocean=true;oceanSmoke=argv[++i];settings.hidden=true;}
-        else{std::cout<<"webengine_water_windows [--backend dawn|d3d12] [--capture image.ppm] [--waterfall [--drop short|standard|tall] [--view front|side]] [--volumetric-smoke output-directory] [--ocean] [--ocean-smoke output-directory]\n";return key=="--help"?0:1;}}
+        else{std::cout<<"webengine_water_windows [--backend dawn|d3d12] [--capture image.ppm] [--joined-water] [--waterfall [--drop short|standard|tall] [--view front|side]] [--volumetric-smoke output-directory] [--ocean] [--ocean-smoke output-directory]\n";return key=="--help"?0:1;}}
     if(waterfall){DesktopHost host(settings);return runWaterfall(host,capture,dropHeight,side);}
     if(ocean){if(!oceanSmoke.empty()){settings.quality.post.enabled=false;settings.width=640;settings.height=480;}DesktopHost host(settings);return ocean_example::runWindows(host,oceanSmoke);}
     if(!volumetricSmoke.empty()){
@@ -134,6 +136,8 @@ int main(int argc,char** argv){try{
         return captureVolumetricWater(host,volumetricSmoke);
     }
     DesktopFiles files;DesktopHost host(settings);auto g=water_example::makeGallery();auto m=g.defaults;m.water.speed=1;g.apply(m);
+    std::optional<water_body_example::Runtime> joined;
+    if(joinedWater)joined.emplace();
     auto& boat=lighting_example::object(*g.world,"Moving wake",Mesh::cube(),{},{.5f,.2f,.8f},lighting_example::material({1,.65f,.06f}));boat.castsShadow=false;
     const auto id=host.application().loadScene(std::move(g.scene));const DesktopView view{g.camera->id()};host.setViews(id,{&view,1});host.application().start(id);
     host.gui().setFont(GuiFont::loadTrustedTrueType(files.readAsset("fonts/NotoSans-Regular.ttf",16*1024*1024),17));
@@ -157,6 +161,11 @@ int main(int argc,char** argv){try{
     host.setEventHandler([&](const DesktopEvent& e){if(e.type==DesktopEventType::Control&&e.down&&!e.repeat&&!e.guiConsumed){if(e.control==DesktopControl::F11){host.setFullscreen(!host.fullscreen());return true;}if(e.control==DesktopControl::Escape){host.requestClose();return true;}}return false;});
     ApplicationFrameCallbacks callbacks;callbacks.present=[&](Scene&,const ApplicationFrame& frame){
         const auto time=frame.simulation.seconds;boat.transform.position={float(std::sin(time*.5)*4),.25f,1};boat.transform.rotation.y=std::cos(time*.5)>=0?pi/2:-pi/2;
+        if(joined) {
+            joined->update(*g.water,g.camera->worldPosition(),time);
+            auto& p=boat.transform.position;
+            if(const auto water=joined->field.sample({p.x,p.z},time))p.y=water->height+.25f;
+        }
         if(interactions){WaterInteraction wake;wake.position=boat.transform.position;wake.position.y=0;wake.direction={std::cos(time*.5)>=0?1.f:-1.f,0,0};wake.startTime=time-.15;wake.wakeLength=5;wake.radius=.5f;wake.strength=.9f;
             WaterInteraction ring;ring.position={-1,0,3};ring.startTime=std::floor(time);ring.radius=.6f;const std::array values{wake,ring};host.setWaterInteractions(values);
         }else host.setWaterInteractions({});hdr.setEnabled(host.capabilities().hdrPostProcessing);msaa.setEnabled(host.capabilities().msaa4x);

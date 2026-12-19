@@ -4,13 +4,23 @@
 using namespace engine;
 int main(int argc,char** argv){try{
     DesktopSettings settings;settings.title="WebEngine | Layered terrain";settings.quality.post.enabled=true;
-    std::filesystem::path capture;
+    std::filesystem::path capture;bool runtimeTerrain=false;
     for(int i=1;i<argc;++i){const std::string key=argv[i];
         if(key=="--backend"&&i+1<argc){const std::string value=argv[++i];if(value=="d3d12")settings.backend=DesktopBackend::Direct3D12;else if(value!="dawn")throw std::invalid_argument("Backend must be dawn or d3d12");}
         else if(key=="--capture"&&i+1<argc){capture=argv[++i];settings.hidden=true;}
-        else{std::cout<<"webengine_terrain_windows [--backend dawn|d3d12] [--capture image.ppm]\n";return key=="--help"?0:1;}
+        else if(key=="--runtime-terrain")runtimeTerrain=true;
+        else{std::cout<<"webengine_terrain_windows [--backend dawn|d3d12] [--runtime-terrain] [--capture image.ppm]\n";return key=="--help"?0:1;}
     }
     DesktopFiles files;DesktopHost host(settings);auto g=terrain_example::makeGallery();g.world->setSky(SkyBackground{});
+    if(runtimeTerrain) {
+        const std::array strips{TerrainSurfaceStamp{.center={8,8},.halfExtent={.85f,7},
+            .yaw=.55f,.feather=.35f,.layer=3}};
+        for(auto* chunk:g.terrain->getComponents<TerrainComponent>()) {
+            chunk->setLodMorphBand(.4f);
+            chunk->refreshSurfacePage(strips);
+        }
+        g.detail(-1,-1,.6f);
+    }
     const auto id=host.application().loadScene(std::move(g.scene));const DesktopView view{g.camera->id()};host.setViews(id,{&view,1});host.application().start(id);
     host.gui().setFont(GuiFont::loadTrustedTrueType(files.readAsset("fonts/NotoSans-Regular.ttf",16*1024*1024),17));
     auto& panel=host.gui().root().add<Panel>();panel.setPosition({16,16});panel.setSize({310,664});panel.setPadding(12);panel.setLayout(VerticalLayout{5});
@@ -25,8 +35,9 @@ int main(int argc,char** argv){try{
     slider("Height blending",0,1,.3f,[&](float v){auto m=g.current;m.layers.heightBlend=v;g.apply(m);});
     unsigned isolated=4;auto& isolate=panel.add<Button>("Blend / isolate next layer");isolate.setSize({286,32});
     isolate.onClick([&]{isolated=(isolated+1)%5;auto m=g.current;if(isolated==4)m.layers.weights=g.defaults.layers.weights;else{std::array<unsigned char,4> w{};w[isolated]=255;m.layers.weights=terrain_example::solid(w);}g.apply(m);});
-    int cameraLod=0,shadowLod=0;auto& lodLabel=panel.add<TextLabel>("Camera full / shadow full");lodLabel.setSize({286,24});
-    auto updateLod=[&]{g.detail(cameraLod,shadowLod);const char* names[]{"full","LOD 1","LOD 2","LOD 3","mixed"};lodLabel.setText(std::string("Camera ")+names[cameraLod]+" / shadow "+names[shadowLod]);};
+    int cameraLod=runtimeTerrain?-1:0,shadowLod=runtimeTerrain?-1:0;
+    auto& lodLabel=panel.add<TextLabel>(runtimeTerrain?"Camera auto / shadow auto":"Camera full / shadow full");lodLabel.setSize({286,24});
+    auto updateLod=[&]{g.detail(cameraLod,shadowLod);const char* names[]{"auto","full","LOD 1","LOD 2","LOD 3","mixed"};lodLabel.setText(std::string("Camera ")+names[cameraLod+1]+" / shadow "+names[shadowLod+1]);};
     auto& camera=panel.add<Button>("Cycle camera detail");camera.setSize({286,32});camera.onClick([&]{cameraLod=(cameraLod+1)%5;updateLod();});
     auto& shadow=panel.add<Button>("Cycle shadow detail");shadow.setSize({286,32});shadow.onClick([&]{shadowLod=(shadowLod+1)%4;updateLod();});
     checkbox("Overhead view",false,[&](bool v){g.overhead(v);});

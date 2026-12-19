@@ -152,6 +152,10 @@ void SelectionSystem::publish() {
     publishing_=false;
 }
 std::optional<SelectionHit> SelectionSystem::resolveRay(Ray ray,const SelectionQuery& query,SelectionKind kind) {
+    return resolveRayImpl(ray,query,kind,{});
+}
+std::optional<SelectionHit> SelectionSystem::resolveRayImpl(Ray ray,const SelectionQuery& query,SelectionKind kind,
+    std::span<const ComponentId> surfaces) {
     validateQuery(query);
     const double length=std::hypot(double(ray.direction.x),double(ray.direction.y),double(ray.direction.z));
     if(!finite(ray.origin)||!finite(ray.direction)||length<=0)
@@ -159,8 +163,8 @@ std::optional<SelectionHit> SelectionSystem::resolveRay(Ray ray,const SelectionQ
     ray.direction={float(ray.direction.x/length),float(ray.direction.y/length),float(ray.direction.z/length)};
     std::optional<SelectionHit> hit;
     std::optional<float> blockerDistance;ActorId blockerActor;
-    const auto consider=[&](const InteractionComponent& provider,ComponentId surface,const SurfaceHit& value) {
-        if(!hit||value.distance<hit->distance) hit=SelectionHit{provider.owner()->id(),provider.id(),surface,
+    const auto consider=[&](ActorId actor,ComponentId provider,ComponentId surface,const SurfaceHit& value) {
+        if(!hit||value.distance<hit->distance) hit=SelectionHit{actor,provider,surface,
             ray.origin+ray.direction*value.distance,value.distance,value.triangle,value.normal,value.barycentric,value.uv,value.instanceKey};
     };
     // Reuse the render transform (including physics interpolation), original
@@ -171,39 +175,54 @@ std::optional<SelectionHit> SelectionSystem::resolveRay(Ray ray,const SelectionQ
         if(const auto* mesh=dynamic_cast<const MeshComponent*>(&node);mesh&&mesh->mesh
             &&mesh->opacity>0&&(mesh->visibilityMask&query.visibilityMask)) {
             std::vector<const InteractionComponent*> providers;
-            if(mesh->owner()) for(const auto* provider:mesh->owner()->getComponents<InteractionComponent>()) {
+            const auto actor=mesh->owner() ? mesh->owner()->id() : ActorId{};
+            if(surfaces.empty()&&mesh->owner()) for(const auto* provider:mesh->owner()->getComponents<InteractionComponent>()) {
                 if(!accepts(*provider,kind)||provider->proxyBounds||!(provider->selectionMask&query.selectionMask)) continue;
                 providers.push_back(provider);
             }
+            const bool explicitTarget=std::find(surfaces.begin(),surfaces.end(),mesh->id())!=surfaces.end();
             const bool blocks=query.occlusion&&(mesh->visibilityMask&query.occluderMask);
-            if(!providers.empty()||blocks) {
+            if(!providers.empty()||explicitTarget||blocks) {
                 const auto* bulk=dynamic_cast<const MeshInstancesComponent*>(mesh);
                 auto test=[&](const Mat4& instanceModel,std::uint64_t key,float phase) {
                 auto value=meshHit(ray,*mesh,instanceModel,query,blocks ? SelectionGeometry::Triangles : query.geometry,bulk?bulk->bend().get():nullptr,bulk?bulk->wind().get():nullptr,phase);
                 if(value)value->instanceKey=key;
                 if(blocks&&value&&(!blockerDistance||value->distance<*blockerDistance)) {
-                    blockerDistance=value->distance;blockerActor=mesh->owner() ? mesh->owner()->id() : ActorId{};
+                    blockerDistance=value->distance;blockerActor=actor;
                 }
                 auto target=blocks&&query.geometry==SelectionGeometry::Bounds&&!providers.empty()
                     ? meshHit(ray,*mesh,instanceModel,query,SelectionGeometry::Bounds,bulk?bulk->bend().get():nullptr,bulk?bulk->wind().get():nullptr,phase) : value;
                 if(target)target->instanceKey=key;
-                if(target) for(const auto* provider:providers) consider(*provider,mesh->id(),*target);
+                if(target&&explicitTarget) consider(actor,{},mesh->id(),*target);
+                if(target) for(const auto* provider:providers) consider(actor,provider->id(),mesh->id(),*target);
                 };
                 if(bulk) {
                     if(auto data=bulk->instances())for(std::size_t i=0;i<data->values().size();++i)if(data->values()[i].visible)test(model*data->model(i),data->values()[i].key,data->values()[i].phase);
                 } else test(model,0,0);
             }
         }
+        if(!surfaces.empty()) return;
         const auto* provider=dynamic_cast<const InteractionComponent*>(&node);
         if(!provider||!provider->owner()||!accepts(*provider,kind)||!provider->proxyBounds||!(provider->selectionMask&query.selectionMask)) return;
         provider->validate();
         if(const auto distance=intersect(ray,*provider->proxyBounds,model,query.minDistance,query.maxDistance))
-            consider(*provider,provider->id(),SurfaceHit{*distance,{}, {}, {}, {}});
+            consider(provider->owner()->id(),provider->id(),provider->id(),SurfaceHit{*distance,{}, {}, {}, {}});
     });
-    if(hit&&blockerDistance&&blockerActor!=hit->actor&&*blockerDistance<hit->distance) return {};
+    if(hit&&blockerDistance&&(!surfaces.empty()||blockerActor!=hit->actor)&&*blockerDistance<hit->distance) return {};
     return hit;
 }
 std::optional<SelectionHit> SelectionSystem::resolvePointer(Vec2 pixel,const CameraComponent& camera,PixelViewport viewport,const SelectionQuery& query,SelectionKind kind) {
+    return resolvePointerImpl(pixel,camera,viewport,query,kind,{});
+}
+std::optional<SelectionHit> SelectionSystem::resolveMeshPointer(Vec2 pixel,const CameraComponent& camera,PixelViewport viewport,
+    std::span<const ComponentId> surfaces,const SelectionQuery& query) {
+    if(surfaces.empty()) return {};
+    auto exact=query;
+    exact.geometry=SelectionGeometry::Triangles;
+    return resolvePointerImpl(pixel,camera,viewport,exact,SelectionKind::Selection,surfaces);
+}
+std::optional<SelectionHit> SelectionSystem::resolvePointerImpl(Vec2 pixel,const CameraComponent& camera,PixelViewport viewport,
+    const SelectionQuery& query,SelectionKind kind,std::span<const ComponentId> surfaces) {
     validateQuery(query);
     if(!std::isfinite(pixel.x)||!std::isfinite(pixel.y)||!std::isfinite(viewport.x)||!std::isfinite(viewport.y)
         ||!std::isfinite(viewport.width)||!std::isfinite(viewport.height)||viewport.width<=0||viewport.height<=0)
@@ -216,7 +235,7 @@ std::optional<SelectionHit> SelectionSystem::resolvePointer(Vec2 pixel,const Cam
     masked.minDistance=std::max(query.minDistance,std::max(0.0f,dot(near-ray.origin,ray.direction)));
     masked.maxDistance=std::min(query.maxDistance,dot(far-ray.origin,ray.direction));
     if(masked.minDistance>masked.maxDistance) return {};
-    return resolveRay(ray,masked,kind);
+    return resolveRayImpl(ray,masked,kind,surfaces);
 }
 void SelectionSystem::processInput(const InputSystem& input,const CameraComponent& camera,PixelViewport viewport,const SelectionQuery& query) {
     refresh();

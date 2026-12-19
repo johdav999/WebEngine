@@ -12,7 +12,9 @@ cbuffer Frame : register(b0) {
     float4 lightingZones[4],lightingZoneRotations;
     float4 reflectionProbe[3];
     CloudData frameCloud;
+    float4 clusteredViewport,clusteredViewDepth,clusteredDepthOptions;
 };
+#include "desktop_clustered_lights.hlsli"
 cbuffer Object : register(b1) {
     column_major float4x4 model, normalMatrix;
     float4 tint, surface, emissionCutoff, uvTransform;
@@ -55,6 +57,34 @@ SamplerState materialClampRepeat : register(s7);
 SamplerState materialRepeatClamp : register(s8);
 SamplerState materialClampClamp : register(s9);
 float3 safeNormal(float3 v,float3 fallback) {return dot(v,v)>1e-12?v*rsqrt(max(dot(v,v),1e-12)):fallback;}
+uint2 lightSampleGrid(Light light) {
+    if(light.positionType.w<2.5) return uint2(1,1);
+    const float width=length(light.cone.xyz), height=light.cone.w;
+    if(width>2.5*height) return uint2(8,2);
+    if(height>2.5*width) return uint2(2,8);
+    return uint2(4,4);
+}
+float4 directLightSample(Light light,float3 world,float3 normal,uint sampleIndex,uint2 grid) {
+    if(light.positionType.w>2.5) {
+        // Midpoints represent equal-area cells, with more along a long fixture.
+        const float3 right=light.cone.xyz;
+        const float3 up=cross(light.directionRange.xyz,normalize(right))*light.cone.w;
+        const uint2 cell=uint2(sampleIndex%grid.x,sampleIndex/grid.x);
+        const float2 node=(float2(cell)+.5)*2/float2(grid)-1;
+        const float3 delta=light.positionType.xyz-world+right*node.x+up*node.y;
+        const float distanceSquared=dot(delta,delta),distance=sqrt(max(distanceSquared,1e-12));
+        const float3 l=delta/distance;
+        const float cellArea=length(right)*light.cone.w*.25;
+        const float rangeFade=saturate(1-distance/light.directionRange.w);
+        return float4(l,saturate(dot(light.directionRange.xyz,-l))*rangeFade*rangeFade*cellArea/(distanceSquared+cellArea));
+    }
+    if(light.positionType.w<.5)return float4(safeNormal(-light.directionRange.xyz,normal),1);
+    const float3 delta=light.positionType.xyz-world;
+    const float distance=max(length(delta),.001),rangeFade=saturate(1-distance/max(light.directionRange.w,.001));
+    const float3 l=delta/distance;
+    const float coneFade=light.positionType.w>1.5?smoothstep(light.cone.y,light.cone.x,dot(light.directionRange.xyz,-l)):1;
+    return float4(l,rangeFade*rangeFade*coneFade);
+}
 float4 sampleMap(Texture2D image,uint slot,float2 uv) {
     const uint wrap=(uint(maps.y)>>(slot*2))&3;
     if(outputOptions.z>.5){
@@ -224,7 +254,8 @@ float3 coatNormal(float2 uv,float3 n,float3 t,float3 b) {
     return safeNormal(t*sampled.x*advanced[7].y*(uvTransform.x<0?-1:1)+b*sampled.y*advanced[7].y*(uvTransform.y<0?-1:1)+n*sampled.z,n);
 }
 float3 directBrdf(float3 n,float3 v,float3 l,float3 coatN,float3 tangent,float3 base,float rough,float metal,float3 f0) {
-    const float3 h=safeNormal(v+l,n);const float nv=max(dot(n,v),.001),nl=max(dot(n,l),0),nh=max(dot(n,h),0),vh=max(dot(v,h),0);
+    // Roundoff can push a normalized dot product above one, outside the domain of pow(1 - dot, exponent).
+    const float3 h=safeNormal(v+l,n);const float nv=clamp(dot(n,v),.001,1),nl=max(dot(n,l),0),nh=max(dot(n,h),0),vh=saturate(dot(v,h));
     const float a=rough*rough,a2=a*a,denom=nh*nh*(a2-1)+1;float d=a2/(3.14159265*denom*denom);
     if(abs(surfaceAdvanced[3].w)>.0001) {
         const float3 axis=safeNormal(tangent-n*dot(tangent,n),float3(1,0,0)),bitangent=cross(n,axis);
@@ -380,7 +411,8 @@ float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
     const float3 coatN=coatNormal(input.uv,geometric,t,b);
     const float rough=clamp(surface.x*packedSurface.g,.045,1),metal=saturate(surface.y*packedSurface.b),ao=lerp(1,aoSample,surface.w);
     const float dielectric=pow((surfaceAdvanced[0].w-1)/(surfaceAdvanced[0].w+1),2)*(surfaceAdvanced[5].x*2);
-    const float3 v=safeNormal(cameraEnvironment.xyz-input.world,n),f0=lerp(dielectric.xxx,base,metal);const float nv=max(dot(n,v),.001);
+    const float3 v=safeNormal(cameraEnvironment.xyz-input.world,n),f0=lerp(dielectric.xxx,base,metal);const float nv=clamp(dot(n,v),.001,1);
+    uint2 directLights=directLightMask(input.position.xy,input.world);
     if(options.x==3) {
         const float variance=dot(ddx(t),ddx(t))+dot(ddy(t),ddy(t));
         const float fiberRough=clamp(sqrt(surface.x*surface.x+min(.25,variance*.25)),.18,1);
@@ -388,10 +420,16 @@ float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
         const float3 diffuseEnv=diffuseEnvironment.SampleLevel(environmentSampler,float4(environmentDirection(fiberNormal,environmentOptions.x),0),0).rgb*cameraEnvironment.w;
         const float3 reflectEnv=specularEnvironment.SampleLevel(environmentSampler,float4(environmentDirection(reflect(-v,fiberNormal),environmentOptions.x),0),fiberRough*environmentOptions.y).rgb*cameraEnvironment.w;
         float3 fiberLight=ao*(base*(diffuseEnv+ambientCount.rgb)*.6+reflectEnv*(.0465*surfaceAdvanced[5].x));
-        for(uint i=0;i<uint(ambientCount.w);i++) {
-            const Light light=lights[i];float3 l=safeNormal(-light.directionRange.xyz,n);float attenuation=1;
-            if(light.positionType.w>.5){const float3 delta=light.positionType.xyz-input.world;const float distance=max(length(delta),.001);l=delta/distance;attenuation=pow(saturate(1-distance/max(light.directionRange.w,.001)),2);if(light.positionType.w>1.5)attenuation*=smoothstep(light.cone.y,light.cone.x,dot(light.directionRange.xyz,-l));}
-            fiberLight+=hairDirect(t,v,l,base,fiberRough,surfaceAdvanced[5].x)*light.colorIntensity.rgb*light.colorIntensity.w*attenuation*surfaceLightVisibility(i,input,n,l,light,attenuation);
+        for(uint i=nextDirectLight(directLights);i<64;i=nextDirectLight(directLights)) {
+            const Light light=directLight(i);
+            const bool rectangle=light.positionType.w>2.5;
+            const uint2 grid=lightSampleGrid(light);
+            for(uint s=0;s<grid.x*grid.y;++s) {
+                const float4 incident=directLightSample(light,input.world,n,s,grid);
+                if(incident.w<=0)continue;
+                const float visibility=rectangle?1:surfaceLightVisibility(i,input,n,incident.xyz,light,incident.w);
+                fiberLight+=hairDirect(t,v,incident.xyz,base,fiberRough,surfaceAdvanced[5].x)*light.colorIntensity.rgb*light.colorIntensity.w*incident.w*visibility;
+            }
         }
         const float3 combined=maps.z>.5?cloudApply(fiberLight+emission,input.world,maps.z>1.5):fiberLight+emission;
         const float3 display=surfaceFog(outputOptions.x>.5?combined:combined/(1+combined),input);
@@ -399,14 +437,16 @@ float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
     }
     float3 radiance=0;
     if(!water) {
-        for(uint i=0;i<uint(ambientCount.w);i++) {
-            const Light light=lights[i];float3 l=safeNormal(-light.directionRange.xyz,n);float attenuation=1;
-            if(light.positionType.w>.5) {
-                const float3 delta=light.positionType.xyz-input.world;const float distance=max(length(delta),.001);l=delta/distance;
-                attenuation=pow(saturate(1-distance/max(light.directionRange.w,.001)),2);
-                if(light.positionType.w>1.5)attenuation*=smoothstep(light.cone.y,light.cone.x,dot(light.directionRange.xyz,-l));
+        for(uint i=nextDirectLight(directLights);i<64;i=nextDirectLight(directLights)) {
+            const Light light=directLight(i);
+            const bool rectangle=light.positionType.w>2.5;
+            const uint2 grid=lightSampleGrid(light);
+            for(uint s=0;s<grid.x*grid.y;++s) {
+                const float4 incident=directLightSample(light,input.world,n,s,grid);
+                if(incident.w<=0)continue;
+                const float visibility=rectangle?1:surfaceLightVisibility(i,input,n,incident.xyz,light,incident.w);
+                radiance+=directBrdf(n,v,incident.xyz,coatN,t,base,rough,metal,f0)*light.colorIntensity.rgb*light.colorIntensity.w*incident.w*visibility;
             }
-            radiance+=directBrdf(n,v,l,coatN,t,base,rough,metal,f0)*light.colorIntensity.rgb*light.colorIntensity.w*attenuation*surfaceLightVisibility(i,input,n,l,light,attenuation);
         }
     }
     const float3 reflectionDirection=reflect(-v,n);
@@ -464,11 +504,18 @@ float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
         const float3 reflected=reflect(-v,n),sky=lerp(waterHorizon.rgb,waterZenith.rgb,saturate(reflected.y));
         const float3 reflectedColor=cameraEnvironment.w>0?reflection*cameraEnvironment.w:sky;
         const float fresnel=.02+.98*pow(1-nv,5);float3 waterLight=base*(ambientCount.rgb+.12);
-        for(uint j=0;j<uint(ambientCount.w);j++){
-            const Light light=lights[j];float3 l=safeNormal(-light.directionRange.xyz,n);float attenuation=1;
-            if(light.positionType.w>.5){const float3 delta=light.positionType.xyz-input.world;const float distance=max(length(delta),.001);l=delta/distance;attenuation=pow(saturate(1-distance/max(light.directionRange.w,.001)),2);if(light.positionType.w>1.5)attenuation*=smoothstep(light.cone.y,light.cone.x,dot(light.directionRange.xyz,-l));}
-            const float3 h=safeNormal(v+l,n);const float highlight=pow(max(dot(n,h),0),lerp(256.,8.,rough))*fresnel*waterHorizon.w;
-            waterLight+=(base*max(dot(n,l),0)*.25+highlight)*light.colorIntensity.rgb*light.colorIntensity.w*attenuation*surfaceLightVisibility(j,input,n,l,light,attenuation);
+        for(uint j=nextDirectLight(directLights);j<64;j=nextDirectLight(directLights)){
+            const Light light=directLight(j);
+            const bool rectangle=light.positionType.w>2.5;
+            const uint2 grid=lightSampleGrid(light);
+            for(uint s=0;s<grid.x*grid.y;++s) {
+                const float4 incident=directLightSample(light,input.world,n,s,grid);
+                if(incident.w<=0)continue;
+                const float3 l=incident.xyz,h=safeNormal(v+l,n);
+                const float highlight=pow(max(dot(n,h),0),lerp(256.,8.,rough))*fresnel*waterHorizon.w;
+                const float visibility=rectangle?1:surfaceLightVisibility(j,input,n,l,light,incident.w);
+                waterLight+=(base*max(dot(n,l),0)*.25+highlight)*light.colorIntensity.rgb*light.colorIntensity.w*incident.w*visibility;
+            }
         }
         radiance=waterLight*(1-fresnel*waterHorizon.w)+reflectedColor*fresnel*waterHorizon.w;
     }

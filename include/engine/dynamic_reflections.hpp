@@ -1,8 +1,10 @@
 #pragma once
 #include "engine/dynamic_gi.hpp"
 #include "engine/environment.hpp"
+#include <optional>
 
 namespace engine {
+class Scene;
 struct ReflectionProbeSnapshot {
     std::shared_ptr<const Environment> environment;
     Vec3 position{}, minimum{-4,0,-4}, maximum{4,3,4};
@@ -54,5 +56,34 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+};
+
+struct RuntimeProbeRoom {
+    std::uint32_t id=0;
+    DiffuseGiVolume diffuse;
+    std::vector<DiffuseGiTriangle> geometry;
+    std::optional<ReflectionCaptureSettings> reflection;
+    float prewarmDistance=2;
+    std::int32_t priority=0;
+};
+
+// Application-owned room scheduler. Uses the scene's existing one-volume
+// diffuse and reflection bindings, so the same runtime works on each backend.
+class RuntimeProbeLighting {
+public:
+    static constexpr std::size_t maxRooms=16;
+    RuntimeProbeLighting();
+    ~RuntimeProbeLighting();
+    RuntimeProbeLighting(const RuntimeProbeLighting&)=delete;
+    RuntimeProbeLighting& operator=(const RuntimeProbeLighting&)=delete;
+    void setRooms(std::vector<RuntimeProbeRoom> rooms,std::shared_ptr<const Environment> brdf={});
+    bool replaceDynamic(std::uint32_t room,std::span<const DiffuseGiTriangle>,Vec3 position);
+    // At most one room advances per call. Call while the scene is idle.
+    void update(Scene& scene,Vec3 focus,std::span<const SceneLight> lights,Vec3 sky);
+    std::uint32_t activeRoom() const { return activeRoom_; }
+private:
+    struct Room;
+    std::vector<std::unique_ptr<Room>> rooms_;
+    std::uint32_t activeRoom_=0;
 };
 } // namespace engine

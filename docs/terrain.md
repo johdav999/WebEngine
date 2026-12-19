@@ -221,8 +221,8 @@ Every level preserves **every full-resolution perimeter vertex and edge segment*
 Coarse interior cells connect to those edges through triangle fans. Neighboring
 chunks can choose arbitrary different levels without skirts, T-junctions, holes or
 neighbor-state negotiation. The fixed perimeter has a cost at very low detail;
-this approach prioritizes reliable seams and existing render integration. Interior
-transitions are discrete with hysteresis; there is no geomorphing.
+this approach preserves the same edge geometry across camera and shadow views.
+The default interior transition is discrete with hysteresis.
 
 The existing `RenderFrame` selector uses source bounds and per-camera projected
 pixels, with separate per-light projected shadow texels and 10% hysteresis. It
@@ -252,6 +252,51 @@ Ground, selection and collision always use source-resolution geometry regardless
 of camera/shadow LOD, visibility or interpolation. Terrain caches own the immutable
 chains; GPU levels upload on demand. Extra levels increase retained asset memory;
 fewer submitted triangles alone do not establish an FPS improvement.
+
+## Runtime geomorph and surface pages
+
+Enable `TerrainComponent::setLodMorphBand(.25f)` on an eager chunk or set
+`TerrainStreamSettings::lodMorphBand` for newly admitted derived and paged
+chunks. As a chunk approaches a coarser threshold, the renderer gradually
+fits its fine interior heights and normals to the next coarser triangular
+surface. Perimeter samples stay fixed. During the transition the shadow draw
+uses the same deformed topology, then resumes independent detail selection.
+The transition is view-local and admits up to 65,536 vertices per view.
+Fixed camera detail, cut terrain, and views without LOD use their ordinary
+geometry. Coarse and fine triangulations can intersect between vertices, so
+the final topology swap can retain a small difference inside such triangles.
+
+Feed ordered `TerrainSurfaceStamp` rectangles to
+`TerrainComponent::refreshSurfacePage(stamps, texelsPerCell)` at idle
+boundaries. Each rectangle blends a configured terrain material layer with
+editable location, yaw, intensity and edge feather. Games can compose road
+sections, tracks, snow or wet areas without editing terrain heights.
+Provide the applicable stamps when a chunk is admitted or its base paint
+changes. A page keeps its texture when its intersecting stamp list and
+base weight inputs match. Moving or removing a stamp updates its former
+chunks as well as the new ones when each calls refresh with the new list.
+
+A page holds linear RGBA weights on a source-aligned lattice with one to
+four texels per heightfield cell. Adjacent paged chunks therefore agree at
+shared samples given matching base weights, stamps and lattice density. It
+uses existing layered terrain rendering and texture residency on browser and
+Windows. Callers own stamp order and persistence. Geometry, collision, ground
+queries and scene archives continue to use their existing source data.
+
+The following code adds a surface strip to one chunk.
+
+```cpp
+auto* part = actor.getComponent<engine::TerrainComponent>();
+part->setLodMorphBand(.25f);
+const std::array stamps{engine::TerrainSurfaceStamp{
+    .center = {6, 12}, .halfExtent = {1, 4}, .yaw = .3f, .layer = 2
+}};
+part->refreshSurfacePage(stamps);
+```
+
+Open the browser terrain scene with `?scene=terrain&terrainRuntime=1` or run
+`webengine_terrain_windows --runtime-terrain` for the runtime surface strip and
+terrain LOD transition example.
 
 ## Sculpting and painting
 
@@ -715,8 +760,8 @@ pinning/budgets, generation-aware acknowledgements, atomic compare-and-replace,
 failure/retry/discard, persistent reload, real gestures, archives and recovery.
 See [stage-five validation](terrain-page-edit-validation.md).
 
-Geomorphing, remote page storage adapters
-and dedicated heightfield physics shapes remain extensions.
+Remote page storage adapters and dedicated heightfield physics shapes remain
+extensions.
 Physical Android/iOS and sustained device performance need separate evidence.
 
 

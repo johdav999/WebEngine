@@ -22,11 +22,11 @@ class FallbackGraphics final:public DesktopGraphics {
     std::string terminal_,captureError_;
     std::uint64_t frames_=0;
     static std::vector<DesktopView> handles(Scene* scene,std::span<const RenderView> views){
-        std::vector<DesktopView> result;result.reserve(views.size());
-        for(const auto& v:views){if(!scene||!v.camera||v.camera->scene()!=scene)throw std::invalid_argument("Fallback camera must belong to its scene");result.push_back({v.camera->id(),v.clearColor,v.skyEnabled,v.fogEnabled,v.target,v.refreshSurface});}return result;
+        RenderViews checked;checked.set(views);
+        return storeDesktopViews(scene,views);
     }
     std::vector<RenderView> resolve()const{
-        std::vector<RenderView> result;if(scene_)for(const auto& v:views_)if(auto* c=dynamic_cast<CameraComponent*>(scene_->findComponent(v.camera)))result.push_back({c,v.clearColor,v.skyEnabled,v.fogEnabled,v.target,v.refreshSurface});return result;
+        return resolveDesktopViews(*scene_,views_,false);
     }
     void retire(){if(!active_)return;frames_+=active_->diagnostics().presentedFrames;if(active_->capturePending())captureError_="Framebuffer capture cancelled by graphics fallback";active_->bind(nullptr,{});active_.reset();}
     void fail(std::string reason){if(!attempts_.empty())attempts_.back().error=reason.substr(0,16384);}
@@ -59,6 +59,7 @@ public:
         next();
     }
     void render(double seconds,double interval)override{if(active_)active_->render(seconds,interval);}
+    void setRenderPreparation(std::shared_ptr<RenderPreparationWork> work) override {if(active_)active_->setRenderPreparation(std::move(work));}
     void setWaterTime(double seconds)override{if(active_)active_->setWaterTime(seconds);}
     void setQuality(const RenderQuality& q)override{q.validate();if(active_)active_->setQuality(q);quality_=q;}
     const RenderCapabilities& capabilities()const override{return active_?active_->capabilities():empty_;}

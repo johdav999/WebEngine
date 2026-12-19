@@ -36,7 +36,8 @@ struct CinematicPreview::Impl {
     std::uint32_t steps=0;
     std::string error;
     Impl(const Scene& source,std::span<const RenderView> sourceViews,std::shared_ptr<const CinematicSequence> asset,std::unique_ptr<AudioBackend> backend,const AssetLibrary& assets,const ComponentCodecs& codecs):clock(std::move(asset)){
-        if(sourceViews.empty()||!sourceViews.front().camera)throw std::invalid_argument("Cinematic preview needs a source camera view");
+        if(std::none_of(sourceViews.begin(),sourceViews.end(),[](const auto& view){return view.camera&&!view.target;}))
+            throw std::invalid_argument("Cinematic preview needs a source camera view");
         ArchiveLimits limits;limits.maxNodes=10000;limits.maxAllocatedBytes=256*1024*1024;
         document=SceneArchive::clone(source,sourceViews,assets,limits,codecs);auto& s=*document.scene;
         if(document.views.empty()||!document.views.front().camera)throw std::invalid_argument("Cinematic camera clone failed");fallback=document.views.front().camera->id();

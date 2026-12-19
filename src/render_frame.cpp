@@ -9,6 +9,73 @@
 #include <tuple>
 
 namespace engine {
+class TerrainLodMorph {
+public:
+    TerrainLodMorph(const Mesh& fine,const Mesh& coarse):fine_(&fine),coarse_(&coarse) {
+        fitted_=fine.vertices;
+        const auto bounds=fine.localBounds();
+        const auto extent=bounds.maximum-bounds.minimum;
+        if(!bounds.valid||extent.x<=0||extent.z<=0)return;
+        constexpr int bins=32;
+        std::array<std::vector<std::uint32_t>,bins*bins> grid;
+        const auto bin=[&](Vec3 p) {
+            return std::pair{std::clamp(int((p.x-bounds.minimum.x)/extent.x*bins),0,bins-1),
+                std::clamp(int((p.z-bounds.minimum.z)/extent.z*bins),0,bins-1)};
+        };
+        for(std::uint32_t i=0;i<coarse.indices.size();i+=3) {
+            const auto [a,b]=bin(coarse.vertices[coarse.indices[i]].position);
+            const auto [c,d]=bin(coarse.vertices[coarse.indices[i+1]].position);
+            const auto [e,f]=bin(coarse.vertices[coarse.indices[i+2]].position);
+            for(int z=std::min({b,d,f});z<=std::max({b,d,f});++z)
+                for(int x=std::min({a,c,e});x<=std::max({a,c,e});++x)grid[z*bins+x].push_back(i);
+        }
+        for(auto& out:fitted_) {
+            const auto p=out.position;
+            // Both ordinary and paged terrain retain this exact perimeter in
+            // every LOD. Leave all its attributes untouched.
+            if(p.x==bounds.minimum.x||p.x==bounds.maximum.x||p.z==bounds.minimum.z||p.z==bounds.maximum.z)continue;
+            const auto [x,z]=bin(p);
+            for(auto i:grid[z*bins+x]) {
+                const auto& a=coarse.vertices[coarse.indices[i]];
+                const auto& b=coarse.vertices[coarse.indices[i+1]];
+                const auto& c=coarse.vertices[coarse.indices[i+2]];
+                const auto ab=b.position-a.position,ac=c.position-a.position,ap=p-a.position;
+                const double determinant=double(ab.x)*ac.z-double(ab.z)*ac.x;
+                if(determinant==0)continue;
+                const auto u=(double(ap.x)*ac.z-double(ap.z)*ac.x)/determinant;
+                const auto v=(double(ab.x)*ap.z-double(ab.z)*ap.x)/determinant;
+                if(u< -1e-6||v< -1e-6||u+v>1+1e-6)continue;
+                const auto q=float(std::clamp(u,0.,1.)),r=float(std::clamp(v,0.,1.-q)),w=1-q-r;
+                out.position.y=a.position.y*w+b.position.y*q+c.position.y*r;
+                out.normal=a.normal*w+b.normal*q+c.normal*r;
+                for(std::size_t k=0;k<3;++k)out.tangent[k]=a.tangent[k]*w+b.tangent[k]*q+c.tangent[k]*r;
+                break;
+            }
+        }
+    }
+    bool matches(const Mesh& fine,const Mesh& coarse) const {return fine_==&fine&&coarse_==&coarse;}
+    std::shared_ptr<const MorphPose> interpolate(float weight) {
+        if(!pose_)pose_=std::make_shared<MorphPose>();
+        if(weight_==weight)return pose_;
+        pose_->vertices=fine_->vertices;
+        for(std::size_t i=0;i<fitted_.size();++i) {
+            auto& out=pose_->vertices[i];const auto& to=fitted_[i];
+            out.position.y+=(to.position.y-out.position.y)*weight;
+            if(out.normal.x!=to.normal.x||out.normal.y!=to.normal.y||out.normal.z!=to.normal.z)
+                out.normal=normalized(out.normal+(to.normal-out.normal)*weight);
+            for(std::size_t k=0;k<3;++k)out.tangent[k]+=(to.tangent[k]-out.tangent[k])*weight;
+        }
+        weight_=weight;++pose_->revision;
+        return pose_;
+    }
+    std::size_t bytes() const {return sizeof(*this)+(fitted_.capacity()+(pose_?pose_->vertices.capacity():0))*sizeof(Vertex);}
+private:
+    const Mesh* fine_;
+    const Mesh* coarse_;
+    std::vector<Vertex> fitted_;
+    std::shared_ptr<MorphPose> pose_;
+    float weight_=-1;
+};
 namespace {
 constexpr std::size_t extraClusterDraws=128; // Per camera or shadow map.
 std::size_t sourceIndexCount(const MeshDraw& draw) {
@@ -90,10 +157,37 @@ void RenderFrame::collect(const Scene& scene,bool instancing,std::uint32_t visib
     cameraLodParts_=shadowLodParts_=shadowCulledParts_=0;
     const auto levelsCapacity=cameraLevels_.capacity();cameraLevels_.resize(scene_.meshes.size());
     storageGrowths_+=levelsCapacity!=cameraLevels_.capacity();
+    std::size_t morphVerticesLeft=65536;
     for(std::size_t i=0;i<scene_.meshes.size();++i) {
         auto& draw=scene_.meshes[i];
         if(!draw.sourceMesh) draw.sourceMesh=draw.mesh;
-        const auto level=chooseLod(draw,cameraLevels_[i],detail);
+        auto& state=cameraLevels_[i];
+        auto level=chooseLod(draw,state,detail);
+        const auto& levels=draw.sourceMesh->lods;
+        if(detail&&draw.cameraVisible&&draw.sourceBounds.valid&&draw.lodPolicy.cameraLevel<0&&
+           draw.blend==BlendMode::Opaque&&draw.terrainLodMorphBand>0&&!draw.morphPose&&!levels.empty()) {
+            const auto pixels=projectedMeshPixels(draw.sourceBounds,draw.model,detail->viewProjection,
+                                                 detail->width,detail->height)*draw.lodPolicy.cameraScale;
+            level=0;
+            while(level<levels.size()&&pixels<=levels[level].maxPixels)++level;
+            state.level=level;
+            if(level<levels.size()) {
+                const auto threshold=levels[level].maxPixels;
+                const auto fraction=1-(pixels-threshold)/(threshold*draw.terrainLodMorphBand);
+                if(fraction>0) {
+                    const auto& fine=level?*levels[level-1].mesh:*draw.sourceMesh;
+                    const auto& coarse=*levels[level].mesh;
+                    if(fine.vertices.size()<=morphVerticesLeft) {
+                        morphVerticesLeft-=fine.vertices.size();
+                        if(!state.terrainMorph||!state.terrainMorph->matches(fine,coarse))
+                            state.terrainMorph=std::make_shared<TerrainLodMorph>(fine,coarse);
+                        draw.morphPose=state.terrainMorph->interpolate(fraction*fraction*(3-2*fraction));
+                        draw.terrainMorphing=true;
+                    }
+                }
+            }
+        }
+        if(!draw.terrainMorphing)state.terrainMorph.reset();
         cameraLodParts_+=bool(level)&&draw.cameraVisible;
         useLod(draw,level);
     }
@@ -241,6 +335,13 @@ void RenderFrame::prepareShadow(std::size_t light,const DetailView& detail,bool 
             if(culling && bounds.valid && !frustum.intersectsTransformedAabb(bounds.minimum,bounds.maximum,original.model)) {
                 ++shadowCulledParts_;inRun=false;continue;
             }
+            // Keep the vertex stream and its exact topology together during a
+            // transition. Ordinary terrain retains independent shadow LOD.
+            if(original.terrainMorphing) {
+                append({{slot,1},original.mesh,original.firstIndex,original.indexCount});
+                inRun=false;
+                continue;
+            }
             std::size_t count=0;
             if(useClusters(original,lod?&detail:nullptr,true)&&selectClusters(original,detail,original.lodPolicy.shadowScale,
                 culling?&frustum:nullptr,std::span(ranges).first(std::min(extra,ranges.size())),count,upload)) {
@@ -274,6 +375,7 @@ std::size_t RenderFrame::storageBytes() const {
     for(const auto& batches:cameraBatches_) bytes+=batches.capacity()*sizeof(InstanceBatch);
     bytes+=shadowBatches_.capacity()*sizeof(InstanceBatch);
     bytes+=cameraLevels_.capacity()*sizeof(LodState);
+    for(const auto& state:cameraLevels_)if(state.terrainMorph)bytes+=state.terrainMorph->bytes();
     for(const auto& state:shadows_) bytes+=state.levels.capacity()*sizeof(LodState)+state.batches.capacity()*sizeof(ShadowBatch);
     return bytes;
 }

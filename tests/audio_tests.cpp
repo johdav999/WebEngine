@@ -25,6 +25,9 @@ public:
     struct Queue {AudioPcmQueueOptions format;std::uint64_t accepted=0;std::vector<float> samples;bool finished=false;};
     std::map<std::uint32_t,Queue> queues;
     std::map<std::uint32_t,AudioPlaybackSnapshot> snapshots;
+    std::map<std::uint32_t,std::uint64_t> scheduled;
+    std::uint64_t frame=2500;
+    bool clockSupported=true;
     bool startPcmQueue(std::uint32_t id,const AudioPcmQueueOptions& q,const AudioPlayOptions& o,float g) override {
         if(fail)return false;queues.emplace(id,Queue{q});records.emplace(id,Record{nullptr,o,g,o.position});snapshots[id]={AudioPlaybackState::Pending,0,0};return true;
     }
@@ -45,7 +48,19 @@ public:
         if(fail) return false;
         records.emplace(id,Record{&sound,o,g,o.position});return true;
     }
-    void stop(std::uint32_t id) noexcept override { records.erase(id);queues.erase(id);snapshots.erase(id);streams.erase(id);environments.erase(id);cursors.erase(id);++stops; }
+    std::optional<AudioDeviceClock> deviceClock() const noexcept override {
+        if(!clockSupported||!running)return {};
+        return AudioDeviceClock{frame,48000,64};
+    }
+    bool startAtFrame(std::uint32_t id,const SoundAsset& sound,const AudioPlayOptions& options,float gain,
+                      std::uint64_t target) override {
+        const auto clock=deviceClock();
+        if(!clock||target<clock->frame+clock->minimumLeadFrames||!start(id,sound,options,gain))return false;
+        scheduled[id]=target;
+        snapshots[id]={AudioPlaybackState::Pending,options.offsetSeconds,0};
+        return true;
+    }
+    void stop(std::uint32_t id) noexcept override { records.erase(id);queues.erase(id);snapshots.erase(id);scheduled.erase(id);streams.erase(id);environments.erase(id);cursors.erase(id);++stops; }
     bool playing(std::uint32_t id) const noexcept override { return records.contains(id); }
     void gain(std::uint32_t id,float g) noexcept override { if(records.contains(id)) records.at(id).gain=g; }
     bool playbackRate(std::uint32_t id,float value) noexcept override {
@@ -68,6 +83,33 @@ public:
     double streamPosition(std::uint32_t id) const noexcept override { auto found=cursors.find(id);return found==cursors.end()?-1:found->second; }
 };
 std::shared_ptr<const SoundAsset> sound() { return SoundAsset::create(8000,1,std::vector<float>(8000,0.2f)); }
+void scheduledPcm() {
+    auto backend=std::make_unique<Device>();auto& d=*backend;AudioSystem audio(std::move(backend),1);
+    const auto sample=sound();
+    const auto clock=audio.deviceClock();
+    check(clock&&clock->sampleRate==48000&&clock->frame==d.frame,"Device clock did not reach AudioSystem");
+    const auto target=clock->frame+clock->minimumLeadFrames+7;
+    AudioPlayOptions options;
+    options.bus=audio.createBus("Beats");audio.setBusVolume(options.bus,.5f);
+    options.volume=.5f;options.offsetSeconds=.125;
+    options.concurrency=audio.createConcurrencyGroup({1,AudioConcurrencyPolicy::ReplaceLowestPriority});
+    const auto immediate=audio.play(sample,options);
+    check(immediate&&!audio.playAtFrame(sample,clock->frame,options)&&audio.isPlaying(immediate),"Late schedule displaced a live voice");
+    d.suspend(true);
+    check(!audio.deviceClock()&&!audio.playAtFrame(sample,target,options)&&audio.isPlaying(immediate),"Suspended schedule displaced a live voice");
+    d.suspend(false);d.clockSupported=false;
+    check(!audio.deviceClock()&&!audio.playAtFrame(sample,target,options)&&audio.isPlaying(immediate),"Unsupported schedule displaced a live voice");
+    d.clockSupported=true;
+    const auto scheduled=audio.playAtFrame(sample,target,options);
+    check(scheduled&&audio.isPlaying(scheduled)&&!audio.isPlaying(immediate)&&d.scheduled.at(scheduled.value)==target,"Scheduled frame or concurrency replacement was lost");
+    near(d.records.at(scheduled.value).gain,.25f);
+    const auto snapshot=audio.playbackSnapshot(scheduled);
+    check(snapshot.state==AudioPlaybackState::Pending&&snapshot.sourceSeconds==.125,"Scheduled voice advanced its source time");
+    audio.setBusVolume(options.bus,.25f);near(d.records.at(scheduled.value).gain,.125f);
+    check(audio.stop(scheduled)&&d.scheduled.empty()&&audio.playbackSnapshot(scheduled).state==AudioPlaybackState::Invalid,"Cancellation left a queued start");
+    options.offsetSeconds=1;
+    invalid([&]{audio.playAtFrame(sample,target,options);});
+}
 void incomingPcm() {
     auto backend=std::make_unique<Device>();auto& d=*backend;AudioSystem audio(std::move(backend),2);
     invalid([&]{audio.playPcmQueue({7999,1,40});});invalid([&]{audio.playPcmQueue({8000,3,40});});
@@ -191,7 +233,10 @@ void environmentAndStreams() {
     auto& emitterActor=scene.spawn<Actor>();emitterActor.transform.position={0,0,-4};auto& emitter=emitterActor.addComponent<AudioEmitterComponent>();emitter.sound=sound();
     RigidBodySettings solid;solid.motion=BodyMotion::Static;
     for(auto* actor:{&listenerActor,&emitterActor}){actor->addComponent<RigidBodyComponent>("Self body",solid);actor->addComponent<ColliderComponent>("Self shape",CollisionShape::box({.2f,.2f,.2f}));}
-    auto& wall=scene.spawn<Actor>();wall.transform.position={0,0,-2};solid.collisionLayer=3;wall.addComponent<RigidBodyComponent>("Wall",solid);wall.addComponent<ColliderComponent>("Wall shape",CollisionShape::box({2,2,.2f}));
+    auto& wall=scene.spawn<Actor>();wall.transform.position={0,0,-2};solid.collisionLayer=3;wall.addComponent<RigidBodyComponent>("Wall",solid);
+    auto& panel=wall.addComponent<ColliderComponent>("Wall shape",CollisionShape::box({2,2,.2f}));
+    auto wood=std::make_shared<PhysicalSurface>();wood->id="timber";
+    panel.setSurface(wood);
     solid.isSensor=true;solid.collisionLayer=0;auto& sensor=scene.spawn<Actor>();sensor.transform.position={0,0,-1};sensor.addComponent<RigidBodyComponent>("Sensor",solid);sensor.addComponent<ColliderComponent>("Sensor shape",CollisionShape::box({1,1,.1f}));
     scene.synchronize();a.bindListener(listener.id());AudioOcclusionSettings settings;settings.enabled=true;a.setOcclusion(settings);
     AudioPlayOptions o;o.loop=true;o.occlusion=true;o.reverbSend=.7f;auto voice=a.playEmitter(emitter,o);
@@ -199,6 +244,12 @@ void environmentAndStreams() {
     check(d.records.at(voice.value).gain<1,"Wall did not reduce gain");d.running=false;const auto frozen=a.voiceOcclusion(voice);a.update(10,&scene);near(a.voiceOcclusion(voice),frozen);check(a.lastOcclusionQueries()==0,"Suspended audio spent physics queries");d.running=true;
     settings.transitionSeconds=0;settings.layers=1;a.setOcclusion(settings);a.update(0,&scene);near(a.voiceOcclusion(voice),0); // Sensor and self bodies must not occlude.
     settings.layers=8;a.setOcclusion(settings);a.update(0,&scene);near(a.voiceOcclusion(voice),1);near(d.records.at(voice.value).gain,.35f*.5f);
+    const std::array transmission{AudioSurfaceTransmission{"timber",.7f,2500}};
+    a.setSurfaceTransmission(transmission);a.update(0,&scene);
+    near(d.records.at(voice.value).gain,.7f*.5f);
+    check(std::abs(d.environments.at(voice.value).first-2500)<.01f,"Timber did not use its acoustic cutoff");
+    invalid([&]{a.setSurfaceTransmission(std::array{transmission.front(),transmission.front()});});
+    a.update(0,&scene);near(d.records.at(voice.value).gain,.7f*.5f);
     settings.maxQueriesPerUpdate=0;invalid([&]{a.setOcclusion(settings);});check(a.occlusion().maxQueriesPerUpdate==8,"Invalid occlusion replaced settings");settings.maxQueriesPerUpdate=1;a.setOcclusion(settings);
     auto v2=a.playEmitter(emitter,o),v3=a.playEmitter(emitter,o);for(int i=0;i<3;++i){a.update(0,&scene);check(a.lastOcclusionQueries()==1,"Per-update query budget exceeded");}
     near(a.voiceOcclusion(v2),1);near(a.voiceOcclusion(v3),1); // A one-query budget must visit all voices fairly.
@@ -208,8 +259,60 @@ void environmentAndStreams() {
     o.spatial=false;auto dry=a.play(sound(),o);a.update(0,&scene);check(a.lastOcclusionQueries()==0&&a.voiceOcclusion(dry)==0,"Non-spatial voice spent wall rays");
     settings.enabled=false;a.setOcclusion(settings);a.update(0,&scene);near(d.environments.at(dry.value).first,20000);
 }
+void roomsAndConcurrency() {
+    auto device=std::make_unique<Device>();auto& d=*device;AudioSystem audio(std::move(device),2);
+    Scene scene,foreign;
+    check(audio.setReverb({.15f,1,.02f}),"Set manual room");
+    const std::array rooms{
+        AudioRoomZone{21,{-.5f,-1,-1},{.5f,1,1},2,.5f,{.6f,3,.02f}},
+        AudioRoomZone{20,{-.5f,-1,-1},{.5f,1,1},2,.5f,{.8f,2,.02f}},
+        AudioRoomZone{1,{-2,-2,-2},{2,2,2},1,1,{.5f,1.5f,.02f}}
+    };
+    audio.setRoomZones(scene,rooms);
+    audio.setListenerPose({{-1.75f,0,0}});
+    audio.update(0,&scene);
+    check(audio.activeRoomZone()==1,"Broad room should cover its boundary interior");
+    near(d.room.wet,.125f);
+    audio.setListenerPose({});
+    audio.update(0,&scene);
+    check(audio.activeRoomZone()==20,"Priority and stable ID should resolve overlapping rooms");
+    near(d.room.wet,.8f);
+    invalid([&]{audio.setRoomZones(scene,std::array{rooms[0],rooms[0]});});
+    d.failReverb=true;
+    audio.update(0,&foreign);
+    check(audio.activeRoomZone()==20,"Backend rejection replaced a valid room");near(d.room.wet,.8f);
+    d.failReverb=false;
+    audio.update(0,&foreign);
+    check(audio.activeRoomZone()==0,"Foreign scene resolved a previous scene's room");near(d.room.wet,.15f);
+    audio.update(0,&scene);
+    check(audio.activeRoomZone()==20,"Valid zone list was lost after rejection");
+    audio.clearRoomZones();
+    audio.update(0,&scene);
+    check(audio.activeRoomZone()==0,"Clearing room zones left the previous room bound");near(d.room.wet,.15f);
+
+    invalid([&]{audio.createConcurrencyGroup({0});});
+    const auto voiceSample=sound();
+    AudioPlayOptions protectedOptions;
+    protectedOptions.concurrency=audio.createConcurrencyGroup({1,AudioConcurrencyPolicy::Reject});
+    const auto protectedVoice=audio.play(voiceSample,protectedOptions);
+    check(protectedVoice&&!audio.play(voiceSample,protectedOptions),"Reject policy failed");
+    AudioPlayOptions effects;
+    effects.concurrency=audio.createConcurrencyGroup({1,AudioConcurrencyPolicy::ReplaceLowestPriority});
+    effects.priority=5;
+    const auto quiet=audio.play(voiceSample,effects);
+    effects.priority=4;
+    check(quiet&&!audio.play(voiceSample,effects)&&audio.isPlaying(quiet),"Lower-priority incoming voice displaced a live voice");
+    effects.priority=6;d.fail=true;
+    check(!audio.play(voiceSample,effects)&&audio.isPlaying(quiet),"Failed backend replacement displaced a live voice");
+    d.fail=false;
+    const auto loud=audio.play(voiceSample,effects);
+    check(loud&&!audio.isPlaying(quiet)&&audio.isPlaying(protectedVoice)&&audio.voiceCount()==2,
+          "Successful replacement did not preserve the total budget and other groups");
+    AudioSystem another(std::make_unique<Device>());
+    invalid([&]{another.play(voiceSample,effects);});
+}
 }
 int main() {
-    try { incomingPcm();assetsAndVoices();busesAndFades();spatialAndLifetimes();environmentAndStreams();std::cout<<"Audio contracts passed, including environment and streams\n"; }
+    try { scheduledPcm();incomingPcm();assetsAndVoices();busesAndFades();spatialAndLifetimes();environmentAndStreams();roomsAndConcurrency();std::cout<<"Audio contracts passed, including scheduled PCM, rooms, concurrency and streams\n"; }
     catch(const std::exception& error) { std::cerr<<error.what()<<'\n';return 1; }
 }

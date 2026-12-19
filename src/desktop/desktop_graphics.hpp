@@ -9,6 +9,37 @@ inline DesktopSize desktopLogicalSize(SDL_Window& window) {
     const auto scale=desktopCoordinateScale(window);
     return {float(w)/scale,float(h)/scale,w>0?float(pw)/w*scale:1};
 }
+// Store camera IDs across scene and graphics recovery. GUI sources and targets
+// have shared ownership and can be copied directly into the stored plan.
+inline std::vector<DesktopView> storeDesktopViews(Scene* scene,std::span<const RenderView> views) {
+    std::vector<DesktopView> result;
+    result.reserve(views.size());
+    for(const auto& view:views) {
+        if(!scene || (view.camera && view.camera->scene()!=scene))
+            throw std::invalid_argument("Desktop view must belong to its scene");
+        const auto camera=view.camera ? view.camera->id() : ComponentId{};
+        result.push_back({camera,view.clearColor,view.skyEnabled,view.fogEnabled,
+                          view.target,view.refreshSurface,view.surfaceGui});
+    }
+    return result;
+}
+inline std::vector<RenderView> resolveDesktopViews(Scene& scene,std::span<const DesktopView> views,bool strict) {
+    std::vector<RenderView> result;
+    result.reserve(views.size());
+    for(const auto& view:views) {
+        auto* camera=view.camera ? dynamic_cast<CameraComponent*>(scene.findComponent(view.camera)) : nullptr;
+        if(view.surfaceGui && view.camera)
+            throw std::invalid_argument("Desktop GUI surface cannot have a camera handle");
+        if(!view.surfaceGui && !camera) {
+            if(strict)throw std::invalid_argument("Desktop view has a stale or foreign camera");
+            continue;
+        }
+        result.push_back({camera,view.clearColor,view.skyEnabled,view.fogEnabled,
+                          view.target,view.refreshSurface,view.surfaceGui});
+    }
+    return result;
+}
+
 // Private owner-thread graphics boundary. Window/GUI outlive the implementation.
 // bind(nullptr) releases every scene/view borrow before scene shutdown.
 class DesktopGraphics {
@@ -18,6 +49,7 @@ public:
     virtual void setViews(std::span<const RenderView>)=0;
     virtual void service()=0;
     virtual void render(double seconds,double intervalMs)=0;
+    virtual void setRenderPreparation(std::shared_ptr<RenderPreparationWork>) {}
     virtual void setWaterTime(double) {} // Host simulation clock, independent of GUI presentation.
     virtual void setQuality(const RenderQuality&)=0;
     virtual const RenderCapabilities& capabilities() const=0;

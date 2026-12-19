@@ -33,6 +33,8 @@ struct PrefabLightSettings {
     float innerAngle=pi/9,outerAngle=pi/6;
     std::uint32_t visibilityMask=1;
     ShadowSettings shadow;
+    Vec2 areaSize{1,.25f};
+    Vec3 areaRight{1,0,0};
 };
 // Explicit opt-in. Version 1 factories use component type names as keys:
 // Component (std::monostate), Mesh/SkeletalMesh (PrefabMeshSettings),

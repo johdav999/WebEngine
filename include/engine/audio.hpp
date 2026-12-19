@@ -7,6 +7,7 @@
 
 namespace engine {
 class Scene;
+struct PhysicalSurface;
 // Immutable interleaved PCM; instances share samples, never playback state.
 class SoundAsset final {
 public:
@@ -34,10 +35,25 @@ struct AudioVoiceId {
     explicit operator bool() const { return system!=0 && value!=0; }
     bool operator==(const AudioVoiceId&) const = default;
 };
+struct AudioConcurrencyGroupId {
+    std::uint64_t system=0;
+    std::uint32_t value=0;
+    bool operator==(const AudioConcurrencyGroupId&) const = default;
+};
+enum class AudioConcurrencyPolicy { Reject, ReplaceLowestPriority };
+struct AudioConcurrencySettings {
+    std::uint32_t maxVoices=1;
+    AudioConcurrencyPolicy policy=AudioConcurrencyPolicy::Reject;
+};
 enum class AudioPlaybackState { Invalid, Pending, Playing, Suspended, Buffering, Finished };
 struct AudioPlaybackSnapshot {
     AudioPlaybackState state=AudioPlaybackState::Invalid;
     double sourceSeconds=0,bufferedSeconds=0;
+};
+// Device-local output frames. This is a render clock, independent of audible latency.
+struct AudioDeviceClock {
+    std::uint64_t frame=0;
+    std::uint32_t sampleRate=0,minimumLeadFrames=0;
 };
 // Bounded incoming PCM. Append offsets count source frames, never interleaved samples.
 struct AudioPcmQueueOptions {
@@ -57,7 +73,15 @@ private:
 struct AudioCapabilities { bool occlusionFilter=false,reverb=false,streaming=false; };
 struct AudioReverbSettings {
     float wet=0,decaySeconds=1.5f,preDelaySeconds=.02f;
+    bool operator==(const AudioReverbSettings&) const = default;
     void validate() const;
+};
+struct AudioRoomZone {
+    std::uint32_t id=0; // Stable per zone set, nonzero.
+    Vec3 minimum{},maximum{}; // Authoritative world bounds in metres.
+    int priority=0;
+    float fadeDistance=.5f; // Ramps wet gain inward from the zone boundary.
+    AudioReverbSettings reverb;
 };
 struct AudioOcclusionSettings {
     bool enabled=false;
@@ -65,6 +89,10 @@ struct AudioOcclusionSettings {
     std::uint32_t maxQueriesPerUpdate=8; // Fair round robin, bounded 1..64.
     float blockedGain=.35f,lowPassHz=800,transitionSeconds=.1f;
     void validate() const;
+};
+struct AudioSurfaceTransmission {
+    std::string surface; // PhysicalSurface::id, independent of renderer materials.
+    float blockedGain=.35f,lowPassHz=800;
 };
 struct AudioPlayOptions {
     AudioBusId bus{}; // Empty selects master.
@@ -76,6 +104,8 @@ struct AudioPlayOptions {
     float playbackRate=1; // Finite [0.125,8]; source seconds per device second.
     bool occlusion=false; // Opt-in ray between listener and spatial voice.
     float reverbSend=0; // [0,1], post-volume and post-occlusion room send.
+    AudioConcurrencyGroupId concurrency{};
+    std::uint8_t priority=0;
 };
 class AudioEmitterComponent : public Component {
 public:
@@ -115,6 +145,8 @@ public:
     virtual bool seekStream(std::uint32_t,double) noexcept { return false; }
     virtual double streamPosition(std::uint32_t) const noexcept { return -1; }
     virtual AudioPlaybackSnapshot playbackSnapshot(std::uint32_t) const noexcept { return {}; }
+    virtual std::optional<AudioDeviceClock> deviceClock() const noexcept { return {}; }
+    virtual bool startAtFrame(std::uint32_t,const SoundAsset&,const AudioPlayOptions&,float,std::uint64_t) { return false; }
     virtual bool startPcmQueue(std::uint32_t,const AudioPcmQueueOptions&,const AudioPlayOptions&,float) { return false; }
     virtual bool appendPcm(std::uint32_t,std::uint64_t,std::span<const float>) { return false; }
     virtual bool finishPcm(std::uint32_t) noexcept { return false; }
@@ -129,12 +161,17 @@ public:
     AudioBackend& backend() { return *backend_; }
     AudioBusId masterBus() const { return {identity_,1}; }
     AudioBusId createBus(std::string name,AudioBusId parent={});
+    AudioConcurrencyGroupId createConcurrencyGroup(AudioConcurrencySettings);
     bool setBusVolume(AudioBusId,float);
     bool setBusMuted(AudioBusId,bool);
     bool fadeBus(AudioBusId,float target,double seconds);
     float busVolume(AudioBusId) const;
     bool busMuted(AudioBusId) const;
     AudioVoiceId play(std::shared_ptr<const SoundAsset>,AudioPlayOptions={});
+    // Available while the device is active. Use its sample rate to compute future frame targets.
+    std::optional<AudioDeviceClock> deviceClock() const noexcept;
+    // Missing/stale targets fail without starting a voice. Use stop() to cancel a pending start.
+    AudioVoiceId playAtFrame(std::shared_ptr<const SoundAsset>,std::uint64_t targetFrame,AudioPlayOptions={});
     AudioVoiceId playStream(std::shared_ptr<const AudioStreamAsset>,AudioPlayOptions={});
     AudioVoiceId playPcmQueue(AudioPcmQueueOptions,AudioPlayOptions={});
     bool appendPcm(AudioVoiceId,std::uint64_t firstFrame,std::span<const float>);
@@ -155,7 +192,12 @@ public:
     double streamPosition(AudioVoiceId) const; // -1 if unavailable/not a stream.
     bool setReverb(const AudioReverbSettings&);
     const AudioReverbSettings& reverb() const { return reverb_; }
+    // Copies scene-scoped regions. The manual reverb is used outside the regions.
+    void setRoomZones(const Scene&,std::span<const AudioRoomZone>);
+    void clearRoomZones() noexcept;
+    std::uint32_t activeRoomZone() const {return activeRoomZone_;}
     void setOcclusion(const AudioOcclusionSettings&);
+    void setSurfaceTransmission(std::span<const AudioSurfaceTransmission>);
     const AudioOcclusionSettings& occlusion() const { return occlusion_; }
     float voiceOcclusion(AudioVoiceId) const; // Smoothed 0..1; zero for unknown.
     std::uint32_t lastOcclusionQueries() const { return lastOcclusionQueries_; }
@@ -181,7 +223,9 @@ private:
         bool muted=false,stopAfterFade=false;
         Fade fade;
         float occlusion=0;
+        float obstructionGain=1,obstructionLogFrequency=0;
         bool blocked=false;
+        std::shared_ptr<const PhysicalSurface> blockedSurface;
     };
     std::unique_ptr<AudioBackend> backend_;
     std::uint64_t identity_;
@@ -189,18 +233,26 @@ private:
     std::size_t maxVoices_;
     std::map<std::uint32_t,Bus> buses_;
     std::map<std::uint32_t,Voice> voices_;
+    std::vector<AudioConcurrencySettings> concurrencyGroups_;
     std::map<std::uint32_t,AudioPlaybackSnapshot> finished_;
     std::deque<std::uint32_t> finishedOrder_;
     ComponentId listenerBinding_{};
     AudioListenerPose listener_;
     AudioReverbSettings reverb_;
+    AudioReverbSettings manualReverb_;
+    std::vector<AudioRoomZone> roomZones_;
+    std::uint64_t roomScene_=0;
+    std::uint32_t activeRoomZone_=0;
     AudioOcclusionSettings occlusion_;
+    std::vector<AudioSurfaceTransmission> transmission_;
     std::uint32_t occlusionCursor_=0,lastOcclusionQueries_=0;
     Bus* bus(AudioBusId);
     Voice* voice(AudioVoiceId);
     float effectiveGain(const Voice&) const;
     void refreshGains() noexcept;
-    AudioVoiceId startVoice(std::shared_ptr<const SoundAsset>,std::shared_ptr<const AudioStreamAsset>,AudioPlayOptions,std::optional<AudioPcmQueueOptions> queue={});
+    AudioVoiceId startVoice(std::shared_ptr<const SoundAsset>,std::shared_ptr<const AudioStreamAsset>,AudioPlayOptions,
+                            std::optional<AudioPcmQueueOptions> queue={},std::optional<std::uint64_t> targetFrame={});
     void updateEnvironment(const Scene*,double);
+    void updateRoom(const Scene*,bool listenerValid);
 };
 } // namespace engine
