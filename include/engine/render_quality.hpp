@@ -7,17 +7,32 @@
 namespace engine {
 enum class ToneMapper { Reinhard, PbrNeutral };
 enum class ScreenAntiAliasing { Off, Fxaa, Taa, Taau };
+struct LocalExposure {
+    float strength=0;
+    float radiusPixels=24;
+    float maxStops=2;
+    float edgeSensitivity=1;
+    void validate() const {
+        if(!std::isfinite(strength)||strength<0||strength>1||
+           !std::isfinite(radiusPixels)||radiusPixels<1||radiusPixels>128||
+           !std::isfinite(maxStops)||maxStops<0||maxStops>4||
+           !std::isfinite(edgeSensitivity)||edgeSensitivity<0||edgeSensitivity>4)
+            throw std::invalid_argument("Invalid local exposure settings");
+    }
+};
 struct PostProcessing {
     bool enabled=false;
     float exposure=0, bloomStrength=.15f, bloomThreshold=1, saturation=1, contrast=1;
     ToneMapper toneMapper=ToneMapper::Reinhard;
     bool autoExposure=false;
     float exposureHalfLife=.5f; // Seconds to move halfway to the metered EV.
+    LocalExposure localExposure;
     float exposureBlend(double frameMs,bool previous) const {
         if(!previous || exposureHalfLife==0) return 1;
         return std::isfinite(frameMs)?float(-std::expm1(-.6931471805599453*std::max(0.0,frameMs)/1000/exposureHalfLife)):1.f;
     }
     void validate() const {
+        localExposure.validate();
         if(!std::isfinite(exposureHalfLife)||exposureHalfLife<0||exposureHalfLife>60||
            !std::isfinite(exposure)||exposure< -8||exposure>8||!std::isfinite(bloomStrength)||bloomStrength<0||bloomStrength>2||
            !std::isfinite(bloomThreshold)||bloomThreshold<0||bloomThreshold>32||!std::isfinite(saturation)||saturation<0||saturation>2||
@@ -40,6 +55,7 @@ struct RenderCapabilities {
     bool msaa4x=false; // Actual color/depth attachment support; false before acquisition.
     bool compactPbr=false; // Optional reduced WebGL2 metallic/roughness and baked environment tier.
     bool rectangleLights=true;
+    std::uint32_t maxExtendedLocalLights=0; // Total primary and extra direct lights on WebGPU, WebGL2 and Dawn.
     std::uint32_t maxClusteredLights=0; // Additional direct-lighting tier when supported by the backend.
 };
 struct ResolutionBudget {
@@ -57,6 +73,9 @@ struct TextureMipResidencySettings {
     std::uint32_t initialMaxDimension=128;
     std::uint32_t promotionsPerFrame=4;
     std::uint64_t promotionBytesPerFrame=8*1024*1024;
+    // Optional resident material image payload target across the renderer.
+    // Visible coarse tails remain drawable if their minimum exceeds it.
+    std::uint64_t maxResidentBytes=0;
     void validate() const {
         if(!initialMaxDimension||initialMaxDimension>4096||!promotionsPerFrame||promotionsPerFrame>256||
            !promotionBytesPerFrame||promotionBytesPerFrame>256*1024*1024)
@@ -81,12 +100,13 @@ struct RenderQuality {
     ResolutionBudget resolution;
     std::uint32_t shadowResolution=1024, shadowFilterTaps=9, maxShadowMaps=4;
     bool lod=true, shadowLod=true, compressedTextures=true;
-    bool gpuClusterCulling=false; // WebGPU/Dawn World color with a single-sample depth attachment.
-    bool gpuClusterHierarchy=false; // GPU camera LOD cut and streaming feedback when GPU submission is enabled.
+    bool gpuClusterCulling=false; // WebGPU, Dawn and D3D12 World color with single-sample depth.
+    bool gpuClusterHierarchy=false; // WebGPU, Dawn and D3D12 GPU camera LOD cut and streaming feedback.
     float detailScale=1; // Projected LOD pixels/texels multiplier; .25..1, presentation only.
     std::uint32_t msaaSamples=1; // Presentation only: 1 (off) or 4.
     ScreenAntiAliasing screenAntiAliasing=ScreenAntiAliasing::Off;
     float temporalRenderScale=.67f; // TAAU scene extent relative to budgeted output.
+    bool temporalReactiveMeshes=false; // Reject history on depth-matched dynamic morph and spectral water draws.
     std::uint32_t volumetricFogSteps=16; // Zero selects analytic fog.
     std::uint32_t volumetricCloudSteps=0; // Zero keeps legacy 2D sky clouds; maximum 64.
     bool volumetricCloudDepth=true,volumetricCloudShadows=false;
@@ -101,6 +121,7 @@ struct RenderQuality {
     bool volumetricFogSoftShadows=false; // Filter geometric visibility for volume samples.
     std::uint32_t volumetricFogMaxLights=1;
     bool rankedLights=false; // Opt in to view-dependent selection with authored light priorities.
+    bool extendedLocalLights=false; // Opt in to the larger direct-light list on WebGPU, WebGL2 and Dawn.
     bool d3d12ClusteredLighting=false; // Opt in to the direct D3D12 local-light grid.
     std::uint32_t localShadowReserve=0; // Maximum maps to reserve for selected shadowed spotlights.
     bool anisotropicMaterialFiltering=false; // 8x on material maps; capped by the backend.

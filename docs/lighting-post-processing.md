@@ -68,7 +68,9 @@ Post-processing defaults off. Enabling it switches scene color, reflection and
 water color captures to RGBA16F. Meshes, sky, particles, trails and underwater
 composition retain scene-linear values through transparency and MSAA. After all
 ordered views/layers, the resolved scene feeds quarter-resolution bright-pass
-extraction (16 source taps) and a 25-tap tent bloom/composite. Zero bloom strength
+extraction (16 source taps) and a 25-tap tent bloom/composite. Post-processing
+replaces nonfinite color channels with zero before bloom extraction and exposure
+metering, so a bad sample cannot darken neighboring pixels. Zero bloom strength
 skips extraction and bloom sampling. Exposure precedes Reinhard tone mapping,
 then saturation and contrast around linear .18, clipping and sRGB output.
 The browser canvas remains SDR; HDR refers to internal radiance, not HDR display
@@ -96,6 +98,21 @@ threshold1, saturation1, contrast1, cascades1, distance80. Settings are renderer
 policy, not scene/archive preferences. Existing spotlight shadow booleans persist
 through normal scene saves, duplication and Play without a new archive version.
 
+## Post-process volumes
+
+`Scene::setPostProcessVolumes` installs up to 32 validated, world-space box
+volumes at idle boundaries. Each can override exposure compensation, bloom
+strength, saturation, contrast and local-exposure strength. The camera's world position resolves a
+smooth exterior blend using the volume weight and distance. Higher priorities
+apply later, and equal priorities retain insertion order. An invalid volume
+list preserves the previous one.
+
+With HDR post enabled, each window view gets its own blended composition
+values. The global luminance meter and bloom extraction remain shared,
+while the resolved exposure compensation and bloom strength apply per view.
+Camera lens effects share the same ordered viewport composition. Volumes are
+transient scene presentation policy and can be rebuilt with the game scene.
+
 ## Automatic exposure
 
 Enable `quality.post.autoExposure` with HDR post enabled. A GPU pass measures the geometric mean luminance of a fixed 16×16 sample grid across the resolved scene, excluding GUI. Its target maps that mean to linear 0.18 with a correction limited to ±8 EV. The first metered frame uses the measured correction immediately. Two one-pixel floating-point targets carry adapted exposure across frames. `exposureHalfLife` is the time in seconds to move halfway to the target in EV space (default 0.5, range 0–60). Zero gives instantaneous metering. The existing manual exposure value provides additional EV compensation. Bloom extraction still uses scene-linear radiance.
@@ -103,6 +120,28 @@ Enable `quality.post.autoExposure` with HDR post enabled. A GPU pass measures th
 The meter is shared across window views. The browser lighting panel exposes **Automatic exposure**, and the Windows lighting gallery accepts `--auto-exposure`. Camera-local lens settings and custom pixel programs are described in [Camera lens effects](camera-lens.md).
 
 Window cameras can apply vignette, film grain, color separation, focus blur and portable custom pixel programs within their viewport during HDR composition. [Camera settings and examples](camera-lens.md)
+
+## Local exposure
+
+Enable `RenderQuality::post.enabled` and set `post.localExposure.strength` to
+activate spatial exposure during HDR composition. It estimates log
+luminance from the current pixel and eight neighbors, with lower weights
+across luminance edges. It lifts shadow regions and compresses highlights in
+scene-linear color before bloom is added and the result is tone-mapped.
+Global exposure adaptation and manual exposure compensation continue to
+apply. Each post-process volume can blend `localExposureStrength` per camera.
+
+Strength ranges from 0 to 1 and defaults to 0. `radiusPixels` ranges from
+1 to 128 backing pixels and defaults to 24. `maxStops` ranges from 0 to 4
+and defaults to 2. `edgeSensitivity` ranges from 0 to 4 and defaults to 1.
+The filter reads the shared HDR color and clamps taps to each resolved
+camera rectangle. Adjacent split-screen views have independent sampling.
+Overlapping window views share the already composited HDR pixels in their
+intersection. The feature runs on WebGPU, WebGL2 with HDR support, Dawn
+and direct D3D12.
+
+`scripts/runtime-mesh-smoke.py` compares fixed dark and bright viewports
+with local exposure off and on, including pixels beside the viewport seam.
 
 ## Authoring and validation
 

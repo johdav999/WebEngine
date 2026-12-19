@@ -4,6 +4,7 @@
 #include "engine/gui.hpp"
 #include "engine/render_quality.hpp"
 #include "engine/render_view.hpp"
+#include "engine/render_preparation.hpp"
 #include "engine/water.hpp"
 #include "engine/desktop_services.hpp"
 #include <filesystem>
@@ -84,6 +85,7 @@ public:
     // The host reserves Application's scene-binding slot; do not replace it.
     // Register before start/transition. Validates the complete candidate before publication.
     void setViews(SceneId scene,std::span<const DesktopView> views);
+    RenderPreparation prepareSceneRendering(SceneId scene,RenderPreparationOptions options={});
     // Polls platform events, services graphics, advances Application once, then renders
     // after callbacks.present. Optional monotonic seconds support deterministic tools/tests.
     // Returns false when close is requested or Application has shut down.

@@ -34,9 +34,22 @@ def capture(executable, directory, backend, name, mode, *flags):
     return read(image), performance.get('current', performance.get('counters', {}))
 
 
-def compare(executable, directory, backend):
+def compare_extended(shot):
+    baseline, before = shot('many-lights-legacy', 'many-lights')
+    lit, after = shot('many-lights-extended', 'many-lights', '--extended-local-lights')
+    coverage = changes(baseline, lit)
+    assert before['lights'] == 8 and after['lights'] == 32, (before, after)
+    assert coverage['brighter'] > 5000 and coverage['darker'] < 30, coverage
+    return {'baselineLights': before['lights'], 'extendedLights': after['lights'], 'coverage': coverage}
+
+
+def compare(executable, directory, backend, extended_only=False):
     def shot(name, mode, *flags):
         return capture(executable, directory, backend, name, mode, *flags)
+
+    if extended_only:
+        assert backend == 'dawn'
+        return {'extendedLighting': compare_extended(shot)}
 
     contact = {}
     for projection, flags in [('perspective', ()), ('orthographic', ('--lighting-detail-ortho',))]:
@@ -73,8 +86,11 @@ def compare(executable, directory, backend):
         assert green > max(red, blue) + 10, (red, green, blue)
     else:
         assert legacy == clustered, coverage
-    return {'contact': contact, 'spread': spread, 'sidedness': sidedness, 'profile': profile,
-            'clusteredCoverage': coverage}
+    result = {'contact': contact, 'spread': spread, 'sidedness': sidedness, 'profile': profile,
+              'clusteredCoverage': coverage}
+    if backend == 'dawn':
+        result['extendedLighting'] = compare_extended(shot)
+    return result
 
 
 if __name__ == '__main__':
@@ -82,10 +98,14 @@ if __name__ == '__main__':
     parser.add_argument('executable', type=Path)
     parser.add_argument('--evidence', type=Path, default=Path('build/evidence/lighting-detail-windows'))
     parser.add_argument('--backend', choices=('dawn', 'd3d12'))
+    parser.add_argument('--extended-only', action='store_true', help='Compare the optional Dawn light budget only')
     args = parser.parse_args()
+    if args.extended_only and args.backend == 'd3d12':
+        parser.error('--extended-only uses the Dawn backend')
     args.evidence.mkdir(parents=True, exist_ok=True)
-    results = {backend: compare(args.executable.resolve(), args.evidence.resolve(), backend)
-               for backend in ((args.backend,) if args.backend else ('dawn', 'd3d12'))}
+    backends = (args.backend,) if args.backend else ('dawn',) if args.extended_only else ('dawn', 'd3d12')
+    results = {backend: compare(args.executable.resolve(), args.evidence.resolve(), backend, args.extended_only)
+               for backend in backends}
     text = json.dumps(results, indent=2)
-    (args.evidence / f'results-{args.backend or "windows"}.json').write_text(text + '\n', encoding='utf-8')
+    (args.evidence / f'results-{args.backend or ("dawn" if args.extended_only else "windows")}.json').write_text(text + '\n', encoding='utf-8')
     print(text)

@@ -5,10 +5,16 @@ namespace engine {
 EM_JS(unsigned, audio_device_create, (), { return window.EngineAudioDevices.create(); });
 EM_JS(void, audio_device_destroy, (unsigned device), { window.EngineAudioDevices.dispose(device); });
 EM_JS(int, audio_device_start, (unsigned device,unsigned voice,unsigned sound,unsigned rate,unsigned channels,
-    const float* samples,unsigned count,int loop,double offset,int spatial,float x,float y,float z,float ref,float max,float rolloff,float gain,float playbackRate,int occlusion,float send), {
+    const float* samples,unsigned count,int loop,double offset,int spatial,float x,float y,float z,float ref,float max,float rolloff,float gain,float playbackRate,int occlusion,float send,double targetFrame), {
     const pcm=new Float32Array(HEAPU8.buffer,samples,count);
     return window.EngineAudioDevices.get(device).start(voice,sound,rate,channels,pcm,
-        {loop:!!loop,offset,spatial:!!spatial,position:[x,y,z],referenceDistance:ref,maxDistance:max,rolloff,playbackRate,occlusion:!!occlusion,reverbSend:send},gain);
+        {loop:!!loop,offset,spatial:!!spatial,position:[x,y,z],referenceDistance:ref,maxDistance:max,rolloff,playbackRate,occlusion:!!occlusion,reverbSend:send},gain,targetFrame<0?undefined:targetFrame);
+});
+EM_JS(int, audio_device_clock, (unsigned device,double* out), {
+    const clock=window.EngineAudioDevices.get(device).deviceClock();
+    if(!clock)return 0;
+    HEAPF64[out>>3]=clock.frame;HEAPF64[(out>>3)+1]=clock.sampleRate;HEAPF64[(out>>3)+2]=clock.minimumLeadFrames;
+    return 1;
 });
 EM_JS(int, audio_device_stream, (unsigned device,unsigned voice,const char* uri,int loop,double offset,int spatial,float x,float y,float z,float ref,float max,float rolloff,float gain,float rate,int occlusion,float send), {
     return window.EngineAudioDevices.get(device).startStream(voice,UTF8ToString(uri),{loop:!!loop,offset,spatial:!!spatial,position:[x,y,z],referenceDistance:ref,maxDistance:max,rolloff,playbackRate:rate,occlusion:!!occlusion,reverbSend:send},gain);
@@ -46,9 +52,23 @@ EM_JS(void, audio_device_activate, (unsigned device), { window.EngineAudioDevice
 EM_JS(void, audio_device_suspend, (unsigned device,int value), { window.EngineAudioDevices.get(device).suspend(!!value); });
 BrowserAudioBackend::BrowserAudioBackend():device_(audio_device_create()) {}
 BrowserAudioBackend::~BrowserAudioBackend() { audio_device_destroy(device_); }
+namespace {
+bool startBrowserPcm(std::uint32_t device,std::uint32_t id,const SoundAsset& s,const AudioPlayOptions& o,float g,double frame) {
+    return audio_device_start(device,id,s.identity(),s.sampleRate(),s.channels(),s.samples().data(),unsigned(s.samples().size()),
+        o.loop,o.offsetSeconds,o.spatial,o.position.x,o.position.y,o.position.z,o.referenceDistance,o.maxDistance,o.rolloff,g,o.playbackRate,o.occlusion,o.reverbSend,frame)!=0;
+}
+}
 bool BrowserAudioBackend::start(std::uint32_t id,const SoundAsset& s,const AudioPlayOptions& o,float g) {
-    return audio_device_start(device_,id,s.identity(),s.sampleRate(),s.channels(),s.samples().data(),unsigned(s.samples().size()),
-        o.loop,o.offsetSeconds,o.spatial,o.position.x,o.position.y,o.position.z,o.referenceDistance,o.maxDistance,o.rolloff,g,o.playbackRate,o.occlusion,o.reverbSend)!=0;
+    return startBrowserPcm(device_,id,s,o,g,-1);
+}
+std::optional<AudioDeviceClock> BrowserAudioBackend::deviceClock() const noexcept {
+    double data[3]{};
+    if(!audio_device_clock(device_,data))return {};
+    return AudioDeviceClock{std::uint64_t(data[0]),std::uint32_t(data[1]),std::uint32_t(data[2])};
+}
+bool BrowserAudioBackend::startAtFrame(std::uint32_t id,const SoundAsset& s,const AudioPlayOptions& o,float g,std::uint64_t frame) {
+    if(frame>9007199254740991ULL)return false;
+    return startBrowserPcm(device_,id,s,o,g,double(frame));
 }
 bool BrowserAudioBackend::startStream(std::uint32_t id,const AudioStreamAsset& s,const AudioPlayOptions& o,float g) {
     return audio_device_stream(device_,id,s.uri().c_str(),o.loop,o.offsetSeconds,o.spatial,o.position.x,o.position.y,o.position.z,o.referenceDistance,o.maxDistance,o.rolloff,g,o.playbackRate,o.occlusion,o.reverbSend)!=0;

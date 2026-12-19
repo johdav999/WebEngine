@@ -515,3 +515,34 @@ and 0.138 for both legs.
 
 The Windows device inventory showed no reachable Android or iOS device for
 sustained mobile measurements. Physical mobile qualification remains open.
+## Joined runtime water bodies
+
+`WaterBodyField` in `engine/water_body.hpp` joins overlapping convex river,
+lake and ocean profiles on one mean water level. Each profile supplies an
+outline, bed-depth limit, current, and wave/foam parameters. The field blends
+profiles across overlaps and reduces wave amplitude near shallow banks.
+`sample(point, seconds)` reports wet membership, depth, flow, height and
+normal in the same local X/Z space on every platform. Games can apply the
+queried current to boat forces using their own simulation policy.
+
+`buildSurface(cameraFocus, seconds)` creates an adaptive grid concentrated
+near the camera and clips its triangles to the union of wet footprints.
+Overlapping profiles share one render surface. Focus snaps to the fine grid
+interval. The clipped pieces interpolate from their grid triangle, preserving
+shared edge heights when adjacent triangles use different clip shapes.
+The output uses ordinary immutable mesh and foam textures and the existing
+spectral water material path on WebGPU, WebGL2, Dawn and direct D3D12. Set
+`WaterSettings::spectralSurface` and sample the returned foam texture as
+`baseColorTexture`. An optional `OceanFrame` contributes spectral height,
+normal and foam. The mean elevation remains independent of the wave clock.
+
+The field owns no scene, clock or boat state. Choose CPU mesh update cadence
+in the application. Visual waves interpolate at mesh resolution. The field
+does not assign underwater membership to its concave union. Keep that effect
+off for the combined surface or use explicit finite water regions for
+underwater presentation. The joined demo uses the sampled height to place the
+wake boat and the existing shader for reflections and refraction.
+
+Open the browser demo with `?scene=water&joinedWater=1` or run
+`webengine_water_windows --joined-water`.
+The shared terrain and water capture script accepts `--joined-water`.

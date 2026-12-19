@@ -254,7 +254,8 @@ float3 coatNormal(float2 uv,float3 n,float3 t,float3 b) {
     return safeNormal(t*sampled.x*advanced[7].y*(uvTransform.x<0?-1:1)+b*sampled.y*advanced[7].y*(uvTransform.y<0?-1:1)+n*sampled.z,n);
 }
 float3 directBrdf(float3 n,float3 v,float3 l,float3 coatN,float3 tangent,float3 base,float rough,float metal,float3 f0) {
-    const float3 h=safeNormal(v+l,n);const float nv=max(dot(n,v),.001),nl=max(dot(n,l),0),nh=max(dot(n,h),0),vh=max(dot(v,h),0);
+    // Roundoff can push a normalized dot product above one, outside the domain of pow(1 - dot, exponent).
+    const float3 h=safeNormal(v+l,n);const float nv=clamp(dot(n,v),.001,1),nl=max(dot(n,l),0),nh=max(dot(n,h),0),vh=saturate(dot(v,h));
     const float a=rough*rough,a2=a*a,denom=nh*nh*(a2-1)+1;float d=a2/(3.14159265*denom*denom);
     if(abs(surfaceAdvanced[3].w)>.0001) {
         const float3 axis=safeNormal(tangent-n*dot(tangent,n),float3(1,0,0)),bitangent=cross(n,axis);
@@ -410,7 +411,7 @@ float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
     const float3 coatN=coatNormal(input.uv,geometric,t,b);
     const float rough=clamp(surface.x*packedSurface.g,.045,1),metal=saturate(surface.y*packedSurface.b),ao=lerp(1,aoSample,surface.w);
     const float dielectric=pow((surfaceAdvanced[0].w-1)/(surfaceAdvanced[0].w+1),2)*(surfaceAdvanced[5].x*2);
-    const float3 v=safeNormal(cameraEnvironment.xyz-input.world,n),f0=lerp(dielectric.xxx,base,metal);const float nv=max(dot(n,v),.001);
+    const float3 v=safeNormal(cameraEnvironment.xyz-input.world,n),f0=lerp(dielectric.xxx,base,metal);const float nv=clamp(dot(n,v),.001,1);
     uint2 directLights=directLightMask(input.position.xy,input.world);
     if(options.x==3) {
         const float variance=dot(ddx(t),ddx(t))+dot(ddy(t),ddy(t));

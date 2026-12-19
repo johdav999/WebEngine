@@ -67,7 +67,8 @@ def run(executable, output, backend):
     gui_live, gui_updated, gui_fallback = (red, (0, 1, 1)), (green, (1, 0, 1)), (fallback, fallback)
     gui_expected = {"gui-live": (gui_live, 2), "gui-held": (gui_live, 0), "gui-refreshed": (gui_updated, 2),
                     "gui-removed": (gui_fallback, 0), "gui-restored": (gui_live, 2),
-                    "gui-recovery-fallback": (gui_fallback, 0), "gui-recovered": (gui_updated, 2)}
+                    "gui-recovery-fallback": (gui_fallback, 0), "gui-recovered": (gui_updated, 2),
+                    "gui-input-start": (gui_live, 2), "gui-input-activated": ((green, gui_live[1]), 2)}
     counters = {}
     for line in result.stdout.splitlines():
         name, _, stats = line.partition(" ")

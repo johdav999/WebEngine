@@ -59,6 +59,7 @@ public:
         if(pending_&&scene_&&now_()>=nextAttempt_)acquire();
     }
     void render(double seconds,double interval)override{if(active_)try{active_->render(seconds,interval);}catch(const DesktopDeviceLost& e){lost(e);}}
+    void setRenderPreparation(std::shared_ptr<RenderPreparationWork> work) override {if(active_)active_->setRenderPreparation(std::move(work));}
     void setWaterTime(double seconds)override{validateWaterTime(seconds);if(active_)active_->setWaterTime(seconds);waterTime_=seconds;}
     void setQuality(const RenderQuality& q)override{q.validate();if(active_)try{active_->setQuality(q);}catch(const DesktopDeviceLost& e){lost(e);}quality_=q;}
     // Stable host-owned value: replacing the GPU must not dangle capability borrows.

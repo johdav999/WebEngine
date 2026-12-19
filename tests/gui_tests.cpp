@@ -377,7 +377,65 @@ void sizingAlignmentAndGrid() {
     offsets.layout({300,200});require(row.bounds().width==115&&shifted.bounds().x+shifted.bounds().width<=row.bounds().x+row.bounds().width-10,"Content width encloses offset flow children instead of clipping their placed extent");
 }
 }
+void dataBackedLists() {
+    GuiSystem gui;gui.setFont(font());
+    auto& before=gui.root().add<Button>("Before");
+    auto& list=gui.root().add<GuiList>(20);
+    list.setAccessibleName("Routes");list.setPosition({10,40});list.setSize({200,100});
+    auto& after=gui.root().add<Button>("After");after.setPosition({0,160});
+    std::vector<GuiListItem> items;
+    for(GuiListItemId id=1;id<=10000;++id) items.push_back({id,"Route "+std::to_string(id),{},id!=3});
+    list.setItems(items);
+    std::vector<GuiListItemId> activations;
+    list.onItemActivated([&](auto id){ activations.push_back(id); });
+    gui.layout({400,300});
+    require(list.children().size()==5&&list.maxScrollOffset()==199900,"Only viewport rows are realized for a large list");
+    require(!gui.draw(0).indices.empty(),"A list generates ordinary clipped GUI draw data");
+    const auto firstId=list.children().front()->id();
+    const auto semantics=gui.accessibilityNodes();
+    const auto disabled=std::find_if(semantics.begin(),semantics.end(),[](const auto& n){ return n.name=="Route 3"; });
+    require(disabled!=semantics.end()&&disabled->disabled&&!disabled->keyboardFocusable,"Visible disabled rows retain their descriptive semantics");
+    require(gui.key(GuiKey::Tab)&&gui.focused()==&before,"List participates in regular tab order");
+    require(gui.key(GuiKey::Tab)&&list.currentItem()==1&&gui.focused()->id()==firstId,"Tab enters at the first available visible row");
+    gui.key(GuiKey::Down);gui.key(GuiKey::Down);
+    require(list.currentItem()==4&&!list.selectedItem(),"Navigation skips disabled rows and does not activate");
+    gui.key(GuiKey::Enter);gui.key(GuiKey::Enter,false,true);
+    require(list.selectedItem()==4&&activations==std::vector<GuiListItemId>{4},"Keyboard activation selects and reports a stable item exactly once");
+    gui.key(GuiKey::Tab);require(gui.focused()==&after,"List occupies one tab stop");
+    gui.key(GuiKey::Tab,true);require(list.currentItem()==4&&gui.focused()==list.children()[3].get(),"Reverse Tab restores the current row");
+    gui.key(GuiKey::End);
+    require(list.currentItem()==10000&&list.scrollOffset()==list.maxScrollOffset()&&list.children().size()==5,"End reveals and focuses the final realized row");
+    require(!gui.activateWidget(firstId)&&list.selectedItem()==4,"Offscreen widget IDs cannot activate another row");
+    gui.key(GuiKey::PageUp);
+    require(list.currentItem()==9995,"Page Up uses the displayed page size");
+    gui.key(GuiKey::Home);
+    require(list.currentItem()==1&&list.scrollOffset()==0&&list.children().front()->id()!=firstId,"Evicted semantic IDs are never reused");
+    gui.wheel({20,60},{0,1000});
+    const auto topId=list.children().front()->id();
+    require(gui.focused()==&list&&list.currentItem()==1&&list.scrollOffset()==1000,"Scroll keeps logical focus without retaining an offscreen widget");
+    items.insert(items.begin(),{10001,"New route",{},true});
+    items[51].label="Updated route 51";
+    list.setItems(items);gui.layout({400,300});
+    require(list.scrollOffset()==1020&&list.children().front()->id()==topId&&list.selectedItem()==4&&list.currentItem()==1,
+        "Insertions preserve the visible anchor, realized identity, selection, and logical focus");
+    require(gui.activateWidget(topId)&&activations.back()==51&&list.selectedItem()==51,"Accessible activation targets the updated stable item");
+    gui.pointer(GuiPointer::Down,{20,48});gui.pointer(GuiPointer::Move,{20,83});gui.pointer(GuiPointer::Up,{20,83});
+    require(activations.size()==2,"Touch scroll takeover cancels a held row click");
+    require(gui.wheel({20,60},{0,35}),"Wheel remains assigned to the list");
+    gui.pointer(GuiPointer::Down,{20,48});gui.pointer(GuiPointer::Up,{20,48});
+    require(activations.back()==51&&activations.size()==3,"A row click routes through the same item activation");
+    auto bad=items;bad[1].id=bad[0].id;
+    rejects([&]{list.setItems(bad);});
+    require(list.itemCount()==items.size()&&list.selectedItem()==51,"Invalid updates retain item and selection state");
+    items.erase(items.begin()+51);
+    gui.pointer(GuiPointer::Down,{20,48});list.setItems(std::move(items));gui.layout({400,300});
+    gui.pointer(GuiPointer::Up,{20,48});
+    require(!gui.capturesPointer()&&!list.selectedItem()&&!list.currentItem()&&activations.size()==3,
+        "Removal of a pressed row cancels activation and clears its selection and focus");
+    gui.setScale(2);gui.layout({800,600});
+    require(list.children().size()==5&&list.children().front()->bounds().height==40,"GUI scale changes row geometry without increasing realization work");
+}
 int main() {
-    try { surfaceProducers();layoutAndInput();anchorsClipsAndOrdering();textAndRendering();extensions();customWidgets();checkboxAndSlider();themesAndStates();sizingAlignmentAndGrid();std::cout<<checks<<" GUI checks passed\n";return 0; }
+    try { surfaceProducers();layoutAndInput();anchorsClipsAndOrdering();textAndRendering();extensions();customWidgets();checkboxAndSlider();themesAndStates();sizingAlignmentAndGrid();dataBackedLists();std::cout<<checks<<" GUI checks passed\n";return 0; }
     catch(const std::exception& error) { std::cerr<<"GUI test failed: "<<error.what()<<'\n';return 1; }
 }

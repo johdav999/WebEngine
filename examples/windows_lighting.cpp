@@ -630,6 +630,7 @@ static int captureStreamedArch(DesktopHost& host,ClusterPageStream& stream,const
     DesktopDiagnostics cold;
     do { cold=step({}); } while(cold.presentedFrames<3);
     take(coarse,{});
+    cold=host.diagnostics();
     ApplicationFrameCallbacks callbacks;
     callbacks.present=[&](Scene&,const ApplicationFrame&){stream.update();};
     unsigned stable=0;
@@ -747,6 +748,7 @@ int main(int argc,char** argv){try{
         }
         else if(key=="--ambient-occlusion")settings.quality.screenSpaceAmbientOcclusion.enabled=true;
         else if(key=="--clustered-lighting")settings.quality.d3d12ClusteredLighting=true;
+        else if(key=="--extended-local-lights")settings.quality.extendedLocalLights=true;
         else if(key=="--lighting-detail-ortho")lightingDetailOrthographic=true;
         else if (key == "--lighting-zone" && i + 1 < argc) {
             using lighting_zone_example::Stop;

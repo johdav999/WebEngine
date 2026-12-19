@@ -13,8 +13,8 @@ setInterval(()=>{const can=window.EngineEditor?.active()&&EngineEditor.ready()&&
 const sceneName=new URLSearchParams(location.search).get('scene');
 if(sceneName==='lighting-detail') {
  const params=new URLSearchParams(location.search);
- const views=['Contact shadows','Rectangular emitter','Point emitter','Emitter back face'];
- const keys=['contact','rectangle','point','backface'];
+ const views=['Contact shadows','Rectangular emitter','Point emitter','Emitter back face','Many lights'];
+ const keys=['contact','rectangle','point','backface','many-lights'];
  const mode=Math.max(0,keys.indexOf(params.get('view')));
  const controls=document.createElement('div');
  const selector=document.createElement('label');selector.textContent='Scene ';
@@ -24,17 +24,20 @@ if(sceneName==='lighting-detail') {
  const setting=document.createElement('label');
  const occlusion=Object.assign(document.createElement('input'),{type:'checkbox',id:'lighting-detail-ao',checked:params.get('ao')==='1'});
  setting.append(occlusion,' Screen-space ambient occlusion');controls.append(setting);
+ const budget=document.createElement('label');
+ const extraLights=Object.assign(document.createElement('input'),{type:'checkbox',id:'lighting-detail-extra-lights',checked:params.get('extendedLights')==='1'});
+ budget.append(extraLights,' Extended local-light budget');budget.hidden=keys[mode]!=='many-lights';controls.append(budget);
  panel.querySelector('summary').textContent='Lighting detail';panel.prepend(controls);panel.open=true;
- choices.onchange=()=>{params.set('view',choices.value);params.set('ao',occlusion.checked?'1':'0');location.search=params.toString();};
+ choices.onchange=()=>{params.set('view',choices.value);params.set('ao',occlusion.checked?'1':'0');params.set('extendedLights',extraLights.checked?'1':'0');location.search=params.toString();};
  const apply=()=>{
-   if(Module._engine_lighting_detail(mode,+occlusion.checked,+(params.get('ortho')==='1'),+(params.get('pbr')!=='0'))){
+   if(Module._engine_lighting_detail(mode,+occlusion.checked,+(params.get('ortho')==='1'),+(params.get('pbr')!=='0'),+extraLights.checked)){
      document.body.dataset.lightingDetail=keys[mode];
      document.getElementById('scene-description').textContent=views[mode];
    }
  };
  const start=setInterval(()=>{
    if(document.body.dataset.defaultModel!=='ready'||!window.Module?._engine_lighting_detail)return;
-   clearInterval(start);occlusion.onchange=apply;apply();
+   clearInterval(start);occlusion.onchange=extraLights.onchange=apply;apply();
  },100);
 }
 if(sceneName==='dynamic-gi') {

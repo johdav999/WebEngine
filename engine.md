@@ -113,11 +113,52 @@ Read only the rows relevant to the feature being built. These are routing hints,
 
 ### Assets and rendering
 
+Use [runtime cell HLOD](docs/region-streaming.md#runtime-cell-hlod) for
+near and far representations of streamed districts. For live geometry
+changes, [RuntimeMeshComponent](docs/runtime-mesh.md) publishes bounded
+edits through the ordinary mesh and optional static collision bindings.
+For ground and shoreline changes, use [terrain geomorph and surface pages](docs/terrain.md#runtime-geomorph-and-surface-pages)
+and [joined water bodies](docs/water.md#joined-runtime-water-bodies).
+Use [runtime procedural cells](docs/procedural-runtime.md) for seeded
+surface scatter, spline stations and localized regeneration.
+
+For scene transitions between lighting conditions, combine
+[runtime probe rooms](docs/dynamic-lighting.md), [post-process volumes](docs/lighting-post-processing.md)
+and [audio room volumes](docs/environmental-audio.md). Opt into
+`temporalReactiveMeshes` with TAA or TAAU for supported morph and water
+surfaces. [Render quality](docs/rendering-quality.md)
+
+Enable `RenderQuality::post.localExposure` within HDR post processing to
+control local contrast in shadow and highlight regions. Scene volumes can
+blend its strength for each camera. [Local exposure](docs/lighting-post-processing.md#local-exposure)
+
+Use `gpuClusterCulling` and `gpuClusterHierarchy` together for eligible
+streamed opaque mesh views on WebGPU, Dawn and direct D3D12. Inspect the
+backend path and streaming counters. [Cluster hierarchy](docs/clustered-lod.md)
+
+To stage a transition, wait for the candidate CPU assets and construct the
+candidate scene. Call browser `Renderer::prepareSceneRendering` or
+`DesktopHost::prepareSceneRendering`, continue presenting the loading view and
+poll the returned ticket. `GpuReady` is the signal to commit your transition.
+`FirstFrame` can release game input once the target frame is submitted.
+Use `RenderQuality::textureMipResidency.maxResidentBytes` with mip residency
+enabled to target the resident material texture working set.
+See [scene rendering preparation](docs/asset-cooking.md#finished-data-and-gpu-readiness)
+and [material mip residency](docs/mobile-assets.md#material-texture-mip-residency).
+
 Asset IO/decode may be asynchronous, but worker completions must not mutate the scene or GPU directly. Use AssetManager's owner-thread publication and generation/lifetime checks. Retain the previous visible asset while a replacement is loading or invalid. Dispose request interests/callbacks when the consumer disappears.
 
 Preparation readiness does not automatically imply GPU prewarming. Geometry/material caches are renderer-owned. Preserve asset licenses and the game's reviewed asset pipeline; content generation services are authoring tools, not runtime dependencies.
 
 For contact darkening enable `RenderQuality::screenSpaceAmbientOcclusion`. Use `LightType::Rectangle` for oriented fluorescent fixtures. On direct Windows D3D12, opt in to `d3d12ClusteredLighting` and inspect `maxClusteredLights` before authoring to the larger budget. See [lighting detail](docs/lighting-detail.md) for backend scope, archive settings and pixel checks.
+
+On WebGPU, WebGL2 and Dawn, enable `extendedLocalLights` and check
+`maxExtendedLocalLights` to admit up to 24 extra unshadowed local lights
+alongside the eight primary slots. [Lighting detail](docs/lighting-detail.md)
+
+Schedule decoded PCM starts with `AudioSystem::deviceClock` and
+`playAtFrame`. Use the reported sample rate and lead time for the active
+device. [Audio contracts](docs/audio.md)
 
 WebGL2 is a capability-limited fallback, not feature-identical WebGPU. Windows Dawn and direct D3D12 also have distinct supported scopes. Read `docs/windows-d3d12.md` and `docs/windows-graphics-fallback.md` for the consumer's backend; do not infer support from another renderer's success. Do not rely on existing static-mesh LOD to simplify every skinned or morphed character automatically.
 
@@ -128,6 +169,14 @@ Consume extracted root motion once and let game movement/collision policy decide
 Clothing milestone one adds optional `WebEngine::Clothing` (`engine/clothing.hpp`): interchangeable shared-rig garments, one driver palette, rigid single-bone accessories, authored body-region hiding, per-instance color and bounded `WECL 1` saved selections. Read engine-root `docs/clothing.md` and `docs/clothing-validation.md`. Require the exact shared skeleton/binding table and mesh bind space; matching bone names alone is insufficient. Apply outfits at idle boundaries and synchronize in `present`, including paused frames. Generated nodes are archive-transient and owned beneath the driver. Inventory policy, automatic fitting, physical cloth and automatic body-morph propagation are outside this milestone. Consumer pins predating this change do not have these APIs.
 
 ### NPCs and GUI
+
+Use `GuiList` for large fixed-height lists driven by stable item IDs, and
+`GuiSurfaceInput` to route window pointer input to a mesh-mounted GUI after
+the screen HUD. Register the live mesh, material slot, render surface and
+GUI together. For localized obstacle and support edits on a collision navmesh,
+configure `DynamicNavigationSettings::tiles` and `tilesPerPrepare`.
+See [GUI widgets](docs/gui-widgets.md), [render surfaces](docs/render-surfaces.md)
+and [incremental navigation](docs/crowd-navigation.md).
 
 Navigation supplies paths and movement mechanisms, not a customer's ordering policy or an RPG faction system. Dynamic obstacles/source revisions may invalidate paths; handle unreachable goals, cancellation and bounded retries. Keep decision clocks tied to simulation, and do not embed cafe recipes or quest-specific dialogue into engine state-machine code.
 

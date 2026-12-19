@@ -35,6 +35,7 @@ struct FrameCounters {
     std::uint64_t assetUploadBytes=0,assetUploadResources=0,deferredAssetUploads=0,deferredAssetDraws=0;
     std::uint64_t uploadCalls=0,uploadBytes=0,newMeshes=0,newTextures=0;
     std::uint64_t partialMipTextures=0,textureMipResidentBytes=0,textureMipFullBytes=0;
+    std::uint64_t materialTextureBudgetBytes=0,managedMaterialTextureBytes=0;
     std::uint64_t textureMipPromotions=0,textureMipPromotionBytes=0;
     std::uint64_t cachedMaterials=0,cachedMaterialPipelines=0,materialUploadCalls=0,materialUploadBytes=0;
     std::uint64_t frameStorageBytes=0,frameStorageGrowths=0,objectBufferGrowths=0;

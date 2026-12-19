@@ -3,6 +3,7 @@
 #include "engine/light_component.hpp"
 #include "engine/prefab_components.hpp"
 #include "engine/render_quality.hpp"
+#include "../src/extended_lights.hpp"
 #include "archive_fixture_helpers.hpp"
 #include <iostream>
 using namespace engine;
@@ -52,6 +53,43 @@ void rectangleContracts() {
     const auto prefab=prefabScene.collect();
     check(prefab.lights[0].type==LightType::Rectangle&&near(prefab.lights[0].areaSize.x,5),"Prefab publishes its rectangular fixture");
 }
+
+void extendedLightContracts() {
+    Scene scene;
+    auto& camera=scene.addChild<CameraComponent>();
+    camera.setOrthographic(4,.05f,40);
+    auto add=[&](LightType type,Vec3 position,float intensity) -> LightComponent& {
+        auto& light=scene.addChild<LightComponent>("Test light",type);
+        light.transform.position=position;
+        light.range=.5f;
+        light.intensity=intensity;
+        return light;
+    };
+    auto& primaryFixture=add(LightType::Spot,{0,0,-2},1);
+    primaryFixture.shadow.enabled=true;
+    for(unsigned i=1;i<8;++i) add(LightType::Point,{0,0,-2},0);
+    add(LightType::Directional,{0,0,-2},2);
+    add(LightType::Point,{0,0,-2},3).visibilityMask=2;
+    add(LightType::Point,{9,0,-2},4);
+    add(LightType::Point,{0,0,-2},0);
+    add(LightType::Rectangle,{3,0,-2},5).areaSize={2,.25f};
+    add(LightType::Spot,{2.25f,0,-2},6);
+    for(unsigned i=0;i<30;++i) add(LightType::Point,{0,0,-2},float(7+i));
+
+    RenderQuality quality;
+    check(!quality.extendedLocalLights,"Extended local lights are opt in");
+    quality.extendedLocalLights=true;
+    const auto frame=scene.collect(1);
+    const auto lighting=ViewLightSelection{}.prepare(frame.lights,camera,1,quality,1024,true);
+    const auto extra=selectExtendedLights(frame.lights,lighting,camera.frustum(1));
+    check(lighting.lightCount==8&&lighting.shadows.count==1&&lighting.shadows.maps[0].light==0,
+          "Primary lighting and shadow slots survive extended selection");
+    check(extra.options[0]==24&&extra.lights.back().colorIntensity[3]==28,"Extended list keeps scene order and caps at 24");
+    check(extra.lights[0].positionType[3]==float(LightType::Rectangle)&&extra.lights[0].colorIntensity[3]==5,
+          "Extend rectangle bounds and omit primary, directional, masked, distant and inactive lights");
+    check(extra.lights[1].positionType[3]==float(LightType::Spot)&&extra.lights[1].colorIntensity[3]==6,
+          "An offscreen light survives when its range intersects the view");
+}
 }
 int main(){try{
  LightComponent light("Spot",LightType::Spot);light.validate();const float inner=pi/9,outer=pi/6;
@@ -84,5 +122,6 @@ int main(){try{
  PrefabNode root;root.key="root";PrefabNode child;child.key="headlight";child.kind=PrefabNodeKind::Component;PrefabLightSettings settings;settings.type=LightType::Spot;settings.innerAngle=.1f;child.component=PrefabComponent{"LightComponent",1,settings};root.children.push_back(child);ComponentFactoryRegistry registry;registerBuiltinPrefabComponents(registry);Scene prefabScene;auto instance=Prefab(root).instantiate(prefabScene,registry);check(prefabScene.collect().lights[0].type==LightType::Spot,"Prefab supports spot configuration");
  check(RenderCapabilities{}.spotLights&&RenderCapabilities{}.spotLightShadows&&RenderCapabilities{}.rectangleLights&&RenderCapabilities{}.maxLights==8,"Portable capability contract");
  rectangleContracts();
+ extendedLightContracts();
  std::cout<<checks<<" spotlight and rectangle checks passed\n";return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

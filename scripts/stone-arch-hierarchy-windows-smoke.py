@@ -38,8 +38,12 @@ def capture(exe, evidence, backend, gpu):
     assert 0 < result["pages"] <= result["total"] and result["reads"] >= result["pages"]
     assert 0 < result["bytes"] <= 16 * 1024 * 1024
     assert before["shadowTriangles"] == after["shadowTriangles"] == 0
-    if gpu and backend == "dawn":
+    if gpu:
         assert after["gpuHierarchyPlans"] > 0 and after["gpuHierarchySampleSerial"] > 0
+        if backend == "d3d12":
+            assert before["gpuHierarchyPlans"] > 0 and before["gpuHierarchyRequests"] > 0
+            assert after["gpuHierarchySampleSerial"] > before["gpuHierarchySampleSerial"] > 0
+            assert before["gpuHierarchyFallback"] > 0 and after["gpuHierarchyFallback"] == 0
         assert after["gpuHierarchyVisited"] > after["gpuHierarchySelected"] > 0
         assert after["gpuClusterVisibleTriangles"] > before["gpuClusterVisibleTriangles"]
     else:
@@ -52,12 +56,13 @@ def capture(exe, evidence, backend, gpu):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--exe", type=Path, default=Path("build/windows/Release/webengine_lighting_hierarchy.exe"))
+    parser.add_argument("--exe", type=Path, default=Path("build/windows/Release/webengine_lighting_windows.exe"))
     parser.add_argument("--evidence", type=Path, default=Path("build/evidence/stone-arch-hierarchy-windows"))
+    parser.add_argument("--backend", action="append", choices=("dawn", "d3d12"))
     args = parser.parse_args()
     args.evidence.mkdir(parents=True, exist_ok=True)
     results = {}
-    for backend in ("dawn", "d3d12"):
+    for backend in args.backend or ("dawn", "d3d12"):
         cpu, cpu_pixels = capture(args.exe.resolve(), args.evidence.resolve(), backend, False)
         gpu, gpu_pixels = capture(args.exe.resolve(), args.evidence.resolve(), backend, True)
         difference = changed(cpu_pixels, gpu_pixels)

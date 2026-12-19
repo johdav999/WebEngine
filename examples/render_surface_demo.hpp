@@ -1,5 +1,6 @@
 #pragma once
 #include "engine/gui.hpp"
+#include "engine/gui_surface_input.hpp"
 #include "engine/mesh_component.hpp"
 #include "engine/render_view.hpp"
 #include "engine/scene.hpp"
@@ -15,9 +16,21 @@ inline bool isGuiMode(Mode mode) { return mode>=Mode::GuiLive; }
 
 class Gauge final : public Widget {
 public:
-    explicit Gauge(bool altitude) : altitude_(altitude) { setStretch(true,true); }
+    explicit Gauge(bool altitude) : altitude_(altitude) {
+        setStretch(true,true);
+        setAccessibleName(altitude ? "Toggle altitude display" : "Toggle speed display");
+    }
     void setHigh(bool high) { high_=high; }
+    bool high() const { return high_; }
 protected:
+    bool interactive() const override { return true; }
+    bool focusable() const override { return true; }
+    bool onActivate() override { high_=!high_;return true; }
+    GuiPointerResult onPointer(const GuiPointerEvent& event) override {
+        if(event.action==GuiPointer::Down) return GuiPointerResult::Capture;
+        if(event.action==GuiPointer::Up&&event.inside) onActivate();
+        return GuiPointerResult::Handled;
+    }
     void onPaint(GuiPainter& painter) override {
         const auto size=painter.size();
         const auto top=altitude_ ? (high_ ? GuiColor{1,0,1,1} : GuiColor{0,1,1,1})
@@ -75,7 +88,7 @@ public:
           altitudeTarget_(std::make_shared<RenderSurface>(192,128)),
           speedGui_(std::make_shared<GuiSystem>()),altitudeGui_(std::make_shared<GuiSystem>()),
           speedGauge_(speedGui_->root().add<Gauge>(false)),altitudeGauge_(altitudeGui_->root().add<Gauge>(true)),
-          speedText_(label(*speedGui_)),altitudeText_(label(*altitudeGui_)) {
+          speedText_(label(*speedGui_)),altitudeText_(label(*altitudeGui_)),input_(*root.scene()) {
         auto& lower=panel(root,"Lower rear marker",{12,-1,0},{10,1,2},2);
         lower.color={0,0,1};
         auto& bezel=panel(root,"Monitor bezel",{0,0,-.1f},{3.65f,1,2.45f},1);
@@ -108,14 +121,18 @@ public:
         const bool guiMode=isGuiMode(mode);
         screen_.enabled=bezel_->enabled=!guiMode;
         speedScreen_.enabled=altitudeScreen_.enabled=occluder_.enabled=guiMode;
+        if(mode==Mode::GuiLive||mode==Mode::GuiRefreshed) {
+            const std::array bindings{GuiSurfaceBinding{speedScreen_.id(),speedTarget_,speedGui_},
+                GuiSurfaceBinding{altitudeScreen_.id(),altitudeTarget_,altitudeGui_}};
+            input_.setBindings(bindings);
+        } else input_.setBindings({});
         RenderView main{&main_};
         main.skyEnabled=main.fogEnabled=false;
         if(guiMode) {
             const bool high=mode!=Mode::GuiLive;
             speedGauge_.setHigh(high);
             altitudeGauge_.setHigh(high);
-            speedText_.setText(high ? "SPEED  84 m/s" : "SPEED  26 m/s");
-            altitudeText_.setText(high ? "ALT   480 m" : "ALT   120 m");
+            syncLabels();
             if(mode==Mode::GuiRemoved) return {main};
             return {main,guiView(speedTarget_,speedGui_,mode),guiView(altitudeTarget_,altitudeGui_,mode)};
         }
@@ -131,7 +148,20 @@ public:
         return {main,rear};
     }
 
+    bool pointer(GuiPointer action,std::int32_t id,Vec2 pixel,PixelViewport viewport) {
+        const bool consumed=input_.pointer(action,id,pixel,main_,viewport);
+        if(consumed&&action==GuiPointer::Up) syncLabels();
+        return consumed;
+    }
+
+    void cancelInput() { input_.cancel(); }
+    bool speedHigh() const { return speedGauge_.high(); }
+
 private:
+    void syncLabels() {
+        speedText_.setText(speedGauge_.high() ? "SPEED  84 m/s" : "SPEED  26 m/s");
+        altitudeText_.setText(altitudeGauge_.high() ? "ALT   480 m" : "ALT   120 m");
+    }
     static TextLabel& label(GuiSystem& gui) {
         auto& text=gui.root().add<TextLabel>();
         text.setSize({156,28});
@@ -197,5 +227,6 @@ private:
     Gauge& altitudeGauge_;
     TextLabel& speedText_;
     TextLabel& altitudeText_;
+    GuiSurfaceInput input_;
 };
 } // namespace render_surface_demo

@@ -1,9 +1,13 @@
 #include "terrain_demo.hpp"
 #include "engine/physics.hpp"
 #include "engine/terrain_browser.hpp"
+#include <emscripten.h>
 
 using namespace engine;
 namespace {
+bool runtimeTerrainDemo() {
+    return EM_ASM_INT({return new URLSearchParams(location.search).has("terrainRuntime");});
+}
 std::shared_ptr<const TerrainAsset> hills() {
     TerrainData d;d.samplesX=d.samplesZ=97;d.spacing={.5f,.5f};d.chunkCells=24;d.textureMeters=3;
     for(unsigned z=0;z<97;++z) for(unsigned x=0;x<97;++x) {
@@ -72,6 +76,14 @@ void TerrainDemo::replace(Scene& scene,OrbitController& orbit,std::shared_ptr<co
     auto candidate=makeTerrainActor("Terrain ground",asset,true);
     paged_.reset();stream_.reset();asset_=asset;undo_.clear();redo_.clear();affected_=rebuilt_=0;
     const auto& d=asset->data();const float sx=(d.samplesX-1)*d.spacing.x,sz=(d.samplesZ-1)*d.spacing.y;
+    if(runtimeTerrainDemo()) {
+        const std::array strips{TerrainSurfaceStamp{.center={sx*.5f,sz*.5f},
+            .halfExtent={1.4f,sz*.46f},.yaw=.4f,.feather=.35f,.layer=3}};
+        for(auto* chunk:candidate->getComponents<TerrainComponent>()) {
+            chunk->setLodMorphBand(.4f);
+            if(d.material->layers.enabled)chunk->refreshSurfacePage(strips);
+        }
+    }
     candidate->transform.position={-sx*.5f,0,-sz*.5f};auto* next=candidate.get();scene.adoptChild(std::move(candidate));
     if(auto* old=scene.findActor(ground_)) old->destroy();ground_=next->id();
     for(auto id:balls_) if(auto* ball=scene.findActor(id)) ball->destroy();balls_.clear();

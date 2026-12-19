@@ -52,8 +52,15 @@ int main(int argc,char** argv) {
         host.setPaused(true);
         if(evidence.empty()) {
             std::cout<<"Camera: L live, F freeze, R refresh, S resize, X remove\n"
-                        "GUI: G live, H hold, J refresh, K remove\nEscape quit\n";
+                        "GUI: G live, H hold, J refresh, K remove. Click a live display to toggle it.\nEscape quit\n";
             host.setEventHandler([&](const DesktopEvent& event) {
+                if(event.type==DesktopEventType::InputCancelled) monitor.cancelInput();
+                if(event.type==DesktopEventType::Pointer&&event.primary) {
+                    if(event.guiConsumed) { monitor.cancelInput();return false; }
+                    const auto size=host.size();
+                    if(size.width<=0||size.height<=0) return false;
+                    return monitor.pointer(event.pointer,1,event.position,camera.pixelViewport(size.width,size.height));
+                }
                 if(event.type!=DesktopEventType::Control||!event.down||event.repeat||event.guiConsumed) return false;
                 switch(event.control) {
                 case DesktopControl::L: select(Mode::Live);return true;
@@ -115,6 +122,21 @@ int main(int argc,char** argv) {
         if(!host.simulateGraphicsLoss()) throw std::runtime_error("Could not inject GUI surface graphics loss");
         take("gui-recovery-fallback",true);
         select(Mode::GuiRefreshed);take("gui-recovered");
+        select(Mode::GuiLive);take("gui-input-start");
+        const auto info=host.diagnostics();
+        const auto viewport=camera.pixelViewport(float(info.width),float(info.height));
+        const Vec2 speed{viewport.width*.33f,viewport.height*.40f};
+        const Vec2 covered{viewport.width*.33f,viewport.height*.63f};
+        monitor.pointer(GuiPointer::Down,1,covered,viewport);
+        monitor.pointer(GuiPointer::Up,1,covered,viewport);
+        if(monitor.speedHigh()) throw std::runtime_error("Occluder allowed GUI surface activation");
+        monitor.pointer(GuiPointer::Down,1,speed,viewport);
+        monitor.pointer(GuiPointer::Up,1,covered,viewport);
+        if(monitor.speedHigh()) throw std::runtime_error("GUI surface activated outside capture");
+        monitor.pointer(GuiPointer::Down,1,speed,viewport);
+        monitor.pointer(GuiPointer::Up,1,speed,viewport);
+        if(!monitor.speedHigh()) throw std::runtime_error("Live GUI surface did not activate");
+        take("gui-input-activated");
         return 0;
     } catch(const std::exception& e) {
         std::cerr<<e.what()<<'\n';

@@ -20,9 +20,10 @@ std::vector<std::uint8_t> solidMip(std::uint32_t edge,std::array<std::uint8_t,4>
     return pixels;
 }
 
-RenderQuality fixtureQuality() {
+RenderQuality fixtureQuality(bool budgeted=false) {
     RenderQuality quality;
     quality.textureMipResidency={true,64,1,1024*1024};
+    if(budgeted)quality.textureMipResidency.maxResidentBytes=90000;
     quality.resolution.maxPixelRatio=1;
     return quality;
 }
@@ -63,17 +64,30 @@ struct Fixture {
 
 #ifdef __EMSCRIPTEN__
 std::unique_ptr<Fixture> fixture;
+std::unique_ptr<Scene> loading;
 std::unique_ptr<Renderer> renderer;
+RenderPreparation preparation;
+bool activated=false;
 EM_JS(void,reportError,(const char* reason),{window.mipError=UTF8ToString(reason);});
 EM_JS(int,nearRequested,(),{return Boolean(window.mipNear);});
 EM_JS(int,lossRequested,(),{const requested = window.mipLoss; window.mipLoss = false; return Boolean(requested);});
+EM_JS(void,reportPreparation,(int stage),{window.preparationStage=stage;});
 void tick() try {
     fixture->setNear(nearRequested());
     if(lossRequested()) renderer->simulateDeviceLoss();
     renderer->serviceRecovery();
     if(renderer->ready()) {
+        const auto progress=preparation.progress();
+        if(progress.stage==RenderPreparationStage::Failed)throw std::runtime_error(progress.error);
+        if(!activated&&progress.stage==RenderPreparationStage::GpuReady) {
+            RenderView view{fixture->camera};
+            view.skyEnabled=view.fogEnabled=false;
+            renderer->setScene(*fixture->scene,{&view,1});
+            activated=true;
+        }
         renderer->resetMeasurements();
         renderer->render(0,16);
+        reportPreparation(int(preparation.progress().stage));
     }
 } catch(const std::exception& error) {
     reportError(error.what());
@@ -85,19 +99,22 @@ void tick() try {
 #ifdef __EMSCRIPTEN__
 int main() {
     fixture=std::make_unique<Fixture>();
-    renderer=std::make_unique<Renderer>(*fixture->scene,*fixture->camera);
-    RenderView view{fixture->camera};
+    loading=std::make_unique<Scene>("Loading");
+    auto& camera=loading->addChild<CameraComponent>("Loading camera");
+    renderer=std::make_unique<Renderer>(*loading,camera);
+    RenderView view{&camera};
     view.skyEnabled=view.fogEnabled=false;
     renderer->setViews({&view,1});
     renderer->setShadowsEnabled(false);
-    renderer->setQuality(fixtureQuality());
+    renderer->setQuality(fixtureQuality(EM_ASM_INT({return new URLSearchParams(location.search).has("budget");})));
+    preparation=renderer->prepareSceneRendering(*fixture->scene);
     const bool gl=EM_ASM_INT({return new URLSearchParams(location.search).get("renderer")==="webgl2";});
     renderer->initialize(gl?RenderBackendPreference::WebGl2:RenderBackendPreference::WebGpu);
     emscripten_set_main_loop(tick,0,false);
 }
 #else
 int main(int argc,char** argv) try {
-    if(argc!=3) throw std::invalid_argument("Expected backend and evidence directory");
+    if(argc!=3&&argc!=4) throw std::invalid_argument("Expected backend, evidence directory, and optional --budget");
     const std::string backend=argv[1];
     const auto output=std::filesystem::absolute(argv[2]);
     DesktopSettings settings;
@@ -107,16 +124,22 @@ int main(int argc,char** argv) try {
     if(backend=="d3d12") settings.backend=DesktopBackend::Direct3D12;
     else if(backend=="dawn") settings.backend=DesktopBackend::Dawn;
     else throw std::invalid_argument("Unknown backend");
-    settings.quality=fixtureQuality();
+    settings.quality=fixtureQuality(argc==4&&std::string_view(argv[3])=="--budget");
 
     Fixture fixture;
     DesktopHost host(settings);
+    auto loading=std::make_unique<Scene>("Loading");
+    auto& loadingCamera=loading->addChild<CameraComponent>("Loading camera");
+    const auto loadingId=host.application().loadScene(std::move(loading));
+    const DesktopView loadingView{loadingCamera.id()};
+    host.setViews(loadingId,{&loadingView,1});
     const auto scene=host.application().loadScene(std::move(fixture.scene));
     DesktopView view{fixture.camera->id()};
     view.skyEnabled=view.fogEnabled=false;
     host.setViews(scene,{&view,1});
     host.setShadowsEnabled(false);
-    host.application().start(scene);
+    host.application().start(loadingId);
+    auto preparation=host.prepareSceneRendering(scene);
     const auto deadline=host.nowSeconds()+45;
     std::uint64_t sampledFrame=0;
     const auto step=[&] {
@@ -136,7 +159,14 @@ int main(int argc,char** argv) try {
         while(host.capturePending()) step();
         if(!host.captureError().empty()) throw std::runtime_error(host.captureError());
     };
-    while(sampledFrame<6) step();
+    while(preparation.progress().stage!=RenderPreparationStage::GpuReady) {
+        step();
+        const auto progress=preparation.progress();
+        if(progress.stage==RenderPreparationStage::Failed)throw std::runtime_error(progress.error);
+    }
+    host.application().requestTransition(scene,true);
+    while(preparation.progress().stage!=RenderPreparationStage::FirstFrame)step();
+    std::cout<<"prepared candidate and presented its first frame\n";
     const auto coarseTime=host.nowSeconds()+.35;
     while(host.nowSeconds()<coarseTime) step();
     capture("-coarse");

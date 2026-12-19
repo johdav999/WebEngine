@@ -9,6 +9,8 @@ public:
     std::uint32_t deviceId() const { return device_; } // Browser decode/status bridge.
     ~BrowserAudioBackend() override;
     bool start(std::uint32_t,const SoundAsset&,const AudioPlayOptions&,float) override;
+    std::optional<AudioDeviceClock> deviceClock() const noexcept override;
+    bool startAtFrame(std::uint32_t,const SoundAsset&,const AudioPlayOptions&,float,std::uint64_t) override;
     void stop(std::uint32_t) noexcept override;
     bool playing(std::uint32_t) const noexcept override;
     void gain(std::uint32_t,float) noexcept override;

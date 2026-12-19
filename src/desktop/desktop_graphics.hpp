@@ -49,6 +49,7 @@ public:
     virtual void setViews(std::span<const RenderView>)=0;
     virtual void service()=0;
     virtual void render(double seconds,double intervalMs)=0;
+    virtual void setRenderPreparation(std::shared_ptr<RenderPreparationWork>) {}
     virtual void setWaterTime(double) {} // Host simulation clock, independent of GUI presentation.
     virtual void setQuality(const RenderQuality&)=0;
     virtual const RenderCapabilities& capabilities() const=0;

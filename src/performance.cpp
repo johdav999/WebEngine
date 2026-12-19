@@ -103,6 +103,8 @@ std::string PerformanceMonitor::json(double nowMs,const char* gpuState) const {
        <<",\"shadowMapResolution\":"<<latest_.shadowMapResolution<<",\"shadowFilterTaps\":"<<latest_.shadowFilterTaps;
     out<<",\"partialMipTextures\":"<<latest_.partialMipTextures
        <<",\"textureMipResidentBytes\":"<<latest_.textureMipResidentBytes
+       <<",\"materialTextureBudgetBytes\":"<<latest_.materialTextureBudgetBytes
+       <<",\"managedMaterialTextureBytes\":"<<latest_.managedMaterialTextureBytes
        <<",\"textureMipFullBytes\":"<<latest_.textureMipFullBytes
        <<",\"textureMipPromotions\":"<<latest_.textureMipPromotions
        <<",\"textureMipPromotionBytes\":"<<latest_.textureMipPromotionBytes;

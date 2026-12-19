@@ -327,6 +327,7 @@ EM_BOOL frame(double time,void*) {
     if(application.state()==ApplicationState::Stopped) return EM_FALSE;
     renderer->serviceRecovery();
     const bool suspended=hostSuspended||!renderer->ready();
+    if(suspended&&renderSurfaceMonitor) renderSurfaceMonitor->cancelInput();
     if(crowdDemo.active()&&!openedScene){const auto dt=paused()||suspended||crowdLastTime<0?0:std::clamp((time-crowdLastTime)/1000,0.,.25);if(!suspended){crowdDemo.prepare(scene,dt);crowdDemo.debug(scene);}crowdLastTime=time;}
     if(suspended)adaptiveQuality.resetEvidence();
     if(adaptiveQuality.enabled()&&adaptive_viewport_changed(browser::canvasPixelRatio()))adaptiveQuality.resetEvidence();
@@ -338,6 +339,35 @@ EM_BOOL frame(double time,void*) {
         const auto updateStart=emscripten_get_now();
         ApplicationFrameCallbacks callbacks;
         callbacks.input=[&](Scene& active,const InputSystem& snapshot,const ApplicationFrame& clocks) {
+            if(renderSurfaceMonitor && &active==&scene) {
+                int width=0,height=0;
+                emscripten_get_canvas_element_size("#viewport",&width,&height);
+                if(width<=0||height<=0) return;
+                const auto viewport=camera->pixelViewport(float(width),float(height));
+                for(const auto& event:snapshot.events()) {
+                    const auto type=static_cast<InputEventType>(int(event.type));
+                    if(type==InputEventType::CancelAll) {
+                        renderSurfaceMonitor->cancelInput();
+                        continue;
+                    }
+                    GuiPointer action;
+                    switch(type) {
+                        case InputEventType::PointerDown:
+                            if(!(int(event.buttons)&1)) continue;
+                            action=GuiPointer::Down;break;
+                        case InputEventType::PointerMove: action=GuiPointer::Move;break;
+                        case InputEventType::PointerUp: action=GuiPointer::Up;break;
+                        case InputEventType::PointerCancel: action=GuiPointer::Cancel;break;
+                        default: continue;
+                    }
+                    const auto id=static_cast<std::int32_t>(event.id);
+                    const Vec2 pixel{float(event.pixelX),float(event.pixelY)};
+                    renderSurfaceMonitor->pointer(action,id,pixel,viewport);
+                    if(type==InputEventType::PointerUp&&int(event.device)==int(InputDevice::Touch))
+                        renderSurfaceMonitor->pointer(GuiPointer::Cancel,id,pixel,viewport);
+                }
+                return;
+            }
             if(cinematicActive()||replayReviewing())return;
             if(cutsceneDemoInput(active,snapshot,clocks.input.delta)) return;
             if(!browserEditorActive()){
@@ -1551,6 +1581,7 @@ EMSCRIPTEN_KEEPALIVE void engine_shutdown() {
     crowdDemo.stop(scene,*orbit);aiDemo.stop(scene,*orbit);
     attachBrowserGui(nullptr);
     if(renderSurfaceHud&&renderer) renderer->setGui(nullptr);
+    if(renderSurfaceMonitor) renderSurfaceMonitor->cancelInput();
     renderSurfaceHud.reset();renderSurfaceMonitor.reset();
     application.shutdown();
     openedScene=nullptr;openedSceneId={};openedOrbit.reset();openedDocument={};
@@ -2318,7 +2349,7 @@ EM_JS(int,fog_doorway_requested,(),{return new URLSearchParams(location.search).
 EM_JS(int,lighting_zone_requested,(),{return new URLSearchParams(location.search).get('scene')==='lighting-zone';});
 EM_JS(int,dynamic_gi_requested,(),{return new URLSearchParams(location.search).get('scene')==='dynamic-gi';});
 EM_JS(int,lighting_detail_requested,(),{return new URLSearchParams(location.search).get('scene')==='lighting-detail';});
-extern "C" EMSCRIPTEN_KEEPALIVE int engine_lighting_detail(int mode,int occlusion,int orthographic,int compactPbr) {
+extern "C" EMSCRIPTEN_KEEPALIVE int engine_lighting_detail(int mode,int occlusion,int orthographic,int compactPbr,int extraLights) {
     if(!lighting_detail_requested()||mode<0||mode>4||openedScene||browserEditorPlaying()||browserEditorFxActive())return 0;
     try {
         if(!scene.findSavedNode("lighting.detail.fixture")) {
@@ -2337,6 +2368,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int engine_lighting_detail(int mode,int occlusio
         quality.post.enabled=true;
         quality.post.bloomStrength=0;
         quality.screenSpaceAmbientOcclusion.enabled=occlusion!=0;
+        quality.extendedLocalLights=extraLights!=0;
         applyManualQuality(quality);
         return 1;
     }catch(const std::exception& error){archive_message(error.what(),1);return 0;}

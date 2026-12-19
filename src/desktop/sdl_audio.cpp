@@ -69,12 +69,18 @@ struct DesktopAudioBackend::Impl {
             l=value(0);r=format.channels==1?l:value(1);cursor=std::min(double(accepted),cursor+step);return true;
         }
     };
-    struct Voice {std::shared_ptr<const Pcm> pcm;AudioPlayOptions options;double cursor=0;float gain=1;bool done=false;std::shared_ptr<desktop_audio::Stream> encoded;desktop_audio::LowPass filter;float send=0;std::shared_ptr<Queue> queue;};
+    struct Voice {
+        std::shared_ptr<const Pcm> pcm;AudioPlayOptions options;double cursor=0;float gain=1;bool done=false;
+        std::shared_ptr<desktop_audio::Stream> encoded;desktop_audio::LowPass filter;float send=0;std::shared_ptr<Queue> queue;
+        std::uint64_t startFrame=0;
+    };
+    static constexpr std::uint32_t mixRate=48000,minimumLeadFrames=256;
     mutable std::mutex mutex;
     std::map<std::uint32_t,Voice> voices;
     std::map<std::uint32_t,std::weak_ptr<const Pcm>> cache;
     AudioListenerPose listener;
     std::unique_ptr<desktop_audio::Room> room;
+    AudioReverbSettings roomSettings;
     SDL_AudioStream* stream=nullptr;bool initialized=false,muted=false;
     std::atomic<bool> running=false,suspended=false;
     std::shared_ptr<ClipAudioTap> clipTap=std::make_shared<ClipAudioTap>();
@@ -86,6 +92,13 @@ struct DesktopAudioBackend::Impl {
         std::array<float,2048> wet{},decoded{};
         for(auto& [id,voice]:voices) {
             (void)id;if(voice.done)continue;
+            // The SDL block may straddle a scheduled start. Leave the source cursor untouched before it.
+            std::size_t firstSample=0;
+            if(voice.startFrame>frames) {
+                const auto framesToStart=voice.startFrame-frames;
+                if(framesToStart>=output.size()/2)continue;
+                firstSample=std::size_t(framesToStart)*2;
+            }
             const auto* pcm=voice.pcm.get();const auto count=pcm?pcm->samples.size()/pcm->channels:0;
             if(voice.encoded&&!voice.encoded->render(std::span(decoded).first(output.size()),voice.options.playbackRate))voice.done=true;
             float left=voice.gain,right=voice.gain;
@@ -97,8 +110,8 @@ struct DesktopAudioBackend::Impl {
                 const float pan=distance>.0001?float(std::clamp((x*rightAxis.x+y*rightAxis.y+z*rightAxis.z)/distance,-1.,1.)):0;
                 left*=attenuation*std::sqrt((1-pan)*.5f);right*=attenuation*std::sqrt((1+pan)*.5f);
             }
-            const double step=(pcm?double(pcm->rate):voice.queue?double(voice.queue->format.sampleRate):0)/48000*voice.options.playbackRate;
-            for(std::size_t i=0;i<output.size();i+=2) {
+            const double step=(pcm?double(pcm->rate):voice.queue?double(voice.queue->format.sampleRate):0)/mixRate*voice.options.playbackRate;
+            for(std::size_t i=firstSample;i<output.size();i+=2) {
                 float l=0,r=0;
                 if(pcm){
                     if(voice.cursor>=count) {if(voice.options.loop)voice.cursor=std::fmod(voice.cursor,double(count));else{voice.done=true;break;}}
@@ -149,13 +162,33 @@ DesktopAudioBackend::DesktopAudioBackend():impl_(std::make_unique<Impl>()){}
 DesktopAudioBackend::~DesktopAudioBackend()=default;
 std::shared_ptr<ClipAudioTap> DesktopAudioBackend::clipAudioTap() const noexcept {return impl_->clipTap;}
 bool DesktopAudioBackend::start(std::uint32_t id,const SoundAsset& sound,const AudioPlayOptions& options,float gain) {
+    return startPcm(id,sound,options,gain,{});
+}
+std::optional<AudioDeviceClock> DesktopAudioBackend::deviceClock() const noexcept {
+    std::lock_guard lock(impl_->mutex);
+    if(!active())return {};
+    return AudioDeviceClock{impl_->frames,Impl::mixRate,Impl::minimumLeadFrames};
+}
+bool DesktopAudioBackend::startAtFrame(std::uint32_t id,const SoundAsset& sound,const AudioPlayOptions& options,
+                                       float gain,std::uint64_t frame) {
+    return startPcm(id,sound,options,gain,frame);
+}
+bool DesktopAudioBackend::startPcm(std::uint32_t id,const SoundAsset& sound,const AudioPlayOptions& options,
+                                   float gain,std::optional<std::uint64_t> frame) {
     if(!id||!validRate(options.playbackRate)||!std::isfinite(gain)||gain<0||gain>1||!std::isfinite(options.offsetSeconds)||options.offsetSeconds<0)return false;
     std::lock_guard lock(impl_->mutex);auto& p=*impl_;if(p.voices.contains(id)||p.voices.size()>=256)return false;
+    if(frame&&(!active()||*frame<p.frames||*frame-p.frames<Impl::minimumLeadFrames))return false;
     auto cached=p.cache[sound.identity()].lock();
     if(!cached) {auto pcm=std::make_shared<Impl::Pcm>();pcm->rate=sound.sampleRate();pcm->channels=sound.channels();pcm->samples.assign(sound.samples().begin(),sound.samples().end());cached=std::move(pcm);p.cache[sound.identity()]=cached;}
     const double count=double(cached->samples.size()/cached->channels);double cursor=options.offsetSeconds*cached->rate;
     if(options.loop)cursor=std::fmod(cursor,count);else if(cursor>=count)return false;
-    p.voices.emplace(id,Impl::Voice{std::move(cached),options,cursor,gain});
+    Impl::Voice voice;
+    voice.pcm=std::move(cached);voice.options=options;voice.cursor=cursor;voice.gain=gain;
+    if(frame) {
+        voice.startFrame=*frame;
+        if(std::isfinite(options.reverbSend))voice.send=std::clamp(options.reverbSend,0.f,1.f);
+    }
+    p.voices.emplace(id,std::move(voice));
     std::erase_if(p.cache,[](const auto& entry){return entry.second.expired();});return true;
 }
 bool DesktopAudioBackend::startPcmQueue(std::uint32_t id,const AudioPcmQueueOptions& format,const AudioPlayOptions& options,float gain) {
@@ -184,7 +217,7 @@ AudioPlaybackSnapshot DesktopAudioBackend::playbackSnapshot(std::uint32_t id) co
     else if(v.encoded){result.sourceSeconds=v.encoded->position();result.bufferedSeconds=double(v.encoded->buffered())/48000;}
     if(v.done||(v.encoded&&!v.encoded->playing()))result.state=AudioPlaybackState::Finished;
     else if(impl_->suspended)result.state=AudioPlaybackState::Suspended;
-    else if(!impl_->running)result.state=AudioPlaybackState::Pending;
+    else if(!impl_->running||(v.startFrame&&v.startFrame>=impl_->frames))result.state=AudioPlaybackState::Pending;
     else if((v.queue||v.encoded)&&result.bufferedSeconds==0)result.state=AudioPlaybackState::Buffering;
     else result.state=AudioPlaybackState::Playing;
     return result;
@@ -204,7 +237,7 @@ bool DesktopAudioBackend::active() const noexcept{return impl_->running&&!impl_-
 void DesktopAudioBackend::activate() noexcept {
     auto& p=*impl_;try {
         if(!p.initialized){if(!SDL_InitSubSystem(SDL_INIT_AUDIO))throw std::runtime_error(SDL_GetError());p.initialized=true;}
-        if(!p.stream){const SDL_AudioSpec format{SDL_AUDIO_F32,2,48000};p.stream=SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&format,Impl::callback,&p);if(!p.stream)throw std::runtime_error(SDL_GetError());}
+        if(!p.stream){const SDL_AudioSpec format{SDL_AUDIO_F32,2,Impl::mixRate};p.stream=SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&format,Impl::callback,&p);if(!p.stream)throw std::runtime_error(SDL_GetError());}
         if(!p.suspended){p.running=true;if(!SDL_ResumeAudioStreamDevice(p.stream)){p.running=false;throw std::runtime_error(SDL_GetError());}}
         std::lock_guard lock(p.mutex);p.error.clear();
     }catch(const std::exception& e){p.running=false;std::lock_guard lock(p.mutex);p.error=e.what();}
@@ -231,8 +264,18 @@ std::shared_ptr<desktop_audio::Stream> streamFor(auto& p,std::uint32_t id) {std:
 bool DesktopAudioBackend::seekStream(std::uint32_t id,double time) noexcept {const auto stream=streamFor(*impl_,id);return stream&&stream->seek(time);}
 double DesktopAudioBackend::streamPosition(std::uint32_t id) const noexcept {const auto stream=streamFor(*impl_,id);return stream?stream->position():-1;}
 bool DesktopAudioBackend::reverb(const AudioReverbSettings& settings) {
+    settings.validate();
+    {
+        std::lock_guard lock(impl_->mutex);
+        if(impl_->room&&impl_->roomSettings.decaySeconds==settings.decaySeconds&&
+           impl_->roomSettings.preDelaySeconds==settings.preDelaySeconds) {
+            impl_->room->setWet(settings.wet);
+            impl_->roomSettings=settings;
+            return true;
+        }
+    }
     auto next=std::make_unique<desktop_audio::Room>(settings);
-    {std::lock_guard lock(impl_->mutex);impl_->room.swap(next);}return true;
+    {std::lock_guard lock(impl_->mutex);impl_->room.swap(next);impl_->roomSettings=settings;}return true;
 }
 void DesktopAudioBackend::environment(std::uint32_t id,float hz,float send) noexcept {
     if(!std::isfinite(hz)||!std::isfinite(send))return;

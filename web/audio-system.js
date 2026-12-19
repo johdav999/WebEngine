@@ -5,6 +5,16 @@ class EngineAudioDevice {
   suspended=false; activated=false; activationRevision=0; pose={position:[0,0,0],forward:[0,0,-1],up:[0,1,0]};
   room={wet:0,decaySeconds:1.5,preDelaySeconds:.02};roomInput=null;roomGraph=null;outputMuted=false;
   get active() { return !this.disposed && !this.suspended && this.activated && this.context?.state==='running'; }
+  deviceClock() {
+    if(!this.active)return undefined;
+    const {sampleRate,currentTime}=this.context;
+    const frame=Math.round(currentTime*sampleRate);
+    return {frame,sampleRate,minimumLeadFrames:2048};
+  }
+  canSchedule(frame) {
+    const clock=this.deviceClock();
+    return clock&&Number.isSafeInteger(frame)&&frame-clock.frame>=clock.minimumLeadFrames;
+  }
   getContext() {
     if(this.disposed) throw new Error('Audio device has been disposed.');
     if(!this.context) {
@@ -65,8 +75,9 @@ class EngineAudioDevice {
         for(let i=0;i<3;++i) l[prefix+'XYZ'[i]].setValueAtTime(values[i],t);
     } else { l.setPosition(...pose.position);l.setOrientation(...pose.forward,...pose.up); }
   }
-  start(id,soundId,rate,channels,pcm,options,gain) {
+  start(id,soundId,rate,channels,pcm,options,gain,targetFrame) {
     if(this.disposed||this.voices.has(id)||this.voices.size>=256) return false;
+    if(targetFrame!==undefined&&!this.canSchedule(targetFrame))return false;
     const playbackRate=options.playbackRate??1;options={...options,playbackRate};
     if(!Number.isFinite(playbackRate)||playbackRate<0.125||playbackRate>8) return false;
     let source,gainNode,panner,asset,voice;
@@ -92,8 +103,15 @@ class EngineAudioDevice {
       voice={source,gainNode,panner,soundId,options,started:false,clock:context.currentTime,sourceTime:options.offset,duration:asset.buffer.duration};
       this.prepareEnvironment(voice);
       source.onended=()=>{ if(this.voices.get(id)===voice) this.complete(id); };
-      // Suspended contexts keep voices pending; only activation advances device time.
-      if(this.active) { source.start(0,options.offset);voice.clock=context.currentTime;voice.started=true; }
+      if(targetFrame!==undefined) {
+        // Check the deadline again after preparing a potentially uncached buffer and graph.
+        if(!this.canSchedule(targetFrame))throw new Error('Scheduled audio missed its device lead time.');
+        voice.startTime=voice.clock=targetFrame/context.sampleRate;
+        source.start(voice.startTime,options.offset);
+        voice.started=true;
+      } else if(this.active) {
+        source.start(0,options.offset);voice.clock=context.currentTime;voice.started=true;
+      }
       this.sounds.set(soundId,asset);++asset.refs;this.voices.set(id,voice);
       if(panner) this.position(id,options.position);
       this.error='';return true;
@@ -146,15 +164,16 @@ class EngineAudioDevice {
     const q=this.voices.get(id)?.queue;if(!q||q.finished)return false;q.finished=true;
     if(q.cursor===q.accepted&&q.endTime===undefined){q.endTime=Math.max(this.context.currentTime,q.lastOutputEnd||0);if(this.context.currentTime>=q.endTime)this.complete(id);}return true;
   }
-  playbackSnapshot(id) {
+  playbackSnapshot(id,now=this.context?.currentTime) {
     const v=this.voices.get(id);if(!v)return this.completed.get(id)||{state:0,sourceSeconds:0,bufferedSeconds:0};
     let sourceSeconds=0,bufferedSeconds=0,buffering=false,finished=false;
-    if(v.queue){sourceSeconds=v.queue.cursor/v.queue.sampleRate;bufferedSeconds=(v.queue.accepted-v.queue.cursor)/v.queue.sampleRate;buffering=bufferedSeconds===0;finished=buffering&&v.queue.finished&&v.queue.endTime!==undefined&&this.context.currentTime>=v.queue.endTime;}
+    if(v.queue){sourceSeconds=v.queue.cursor/v.queue.sampleRate;bufferedSeconds=(v.queue.accepted-v.queue.cursor)/v.queue.sampleRate;buffering=bufferedSeconds===0;finished=buffering&&v.queue.finished&&v.queue.endTime!==undefined&&now>=v.queue.endTime;}
     else if(v.media){sourceSeconds=v.media.readyState?v.media.currentTime:v.options.offset;buffering=v.media.readyState<3;finished=v.media.ended;
       for(let i=0;i<v.media.buffered.length;++i)if(v.media.buffered.start(i)<=sourceSeconds&&v.media.buffered.end(i)>=sourceSeconds){bufferedSeconds=v.media.buffered.end(i)-sourceSeconds;break;}}
-    else {sourceSeconds=v.sourceTime+(v.started?Math.max(0,this.context.currentTime-v.clock)*v.options.playbackRate:0);
+    else {sourceSeconds=v.sourceTime+(v.started?Math.max(0,now-v.clock)*v.options.playbackRate:0);
       if(v.options.loop)sourceSeconds%=v.duration;else {sourceSeconds=Math.min(sourceSeconds,v.duration);finished=sourceSeconds>=v.duration;}bufferedSeconds=Math.max(0,v.duration-sourceSeconds);}
-    return {state:finished?5:this.suspended?3:!this.active||!v.started?1:buffering?4:2,sourceSeconds,bufferedSeconds};
+    const pending=!this.active||!v.started||now<=v.startTime;
+    return {state:finished?5:this.suspended?3:pending?1:buffering?4:2,sourceSeconds,bufferedSeconds};
   }
   complete(id) {
     const v=this.voices.get(id);if(!v)return;
@@ -197,7 +216,13 @@ class EngineAudioDevice {
   }
   reverb(settings) {
     if(this.disposed||!Number.isFinite(settings.wet)||settings.wet<0||settings.wet>1||!Number.isFinite(settings.decaySeconds)||settings.decaySeconds<.1||settings.decaySeconds>8||!Number.isFinite(settings.preDelaySeconds)||settings.preDelaySeconds<0||settings.preDelaySeconds>.2)return false;
-    try{this.replaceRoom(settings);this.room={...settings};return true;}catch(error){this.error=error.message;return false;}
+    try {
+      if(this.roomGraph&&settings.wet>0&&this.room.decaySeconds===settings.decaySeconds&&this.room.preDelaySeconds===settings.preDelaySeconds)
+        this.roomGraph.wet.gain.setValueAtTime(settings.wet,this.context.currentTime);
+      else this.replaceRoom(settings);
+      this.room={...settings};
+      return true;
+    }catch(error){this.error=error.message;return false;}
   }
   environment(id,cutoff,send) {
     const voice=this.voices.get(id);if(!voice)return;
@@ -258,7 +283,12 @@ class EngineAudioDevice {
     if(!v||!Number.isFinite(value)||value<0.125||value>8) return false;
     try {
       if(v.media)v.media.playbackRate=value;
-      else if(!v.queue){const at=this.playbackSnapshot(id).sourceSeconds;v.source.playbackRate.setValueAtTime(value,this.context.currentTime);v.sourceTime=at;v.clock=this.context.currentTime;}
+      else if(!v.queue){
+        const now=this.context.currentTime;
+        const at=this.playbackSnapshot(id,now).sourceSeconds;
+        v.source.playbackRate.setValueAtTime(value,now);
+        if(v.started&&now>=v.clock){v.sourceTime=at;v.clock=now;}
+      }
       v.options.playbackRate=value;return true;
     }
     catch(error) { this.error=error.message;return false; }

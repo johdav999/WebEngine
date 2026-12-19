@@ -83,9 +83,54 @@ GUI surfaces share the same producer and pixel limits, refresh policy, UV
 orientation, fallback behavior, and scene/recovery lifetime. GUI producers and
 their live bindings are runtime data and are omitted from scene archives.
 
-The host sends ordinary input to the window GUI. To make a panel interactive,
-the application can convert a hit on the display mesh to panel-local coordinates
-and route it through the panel's GUI input methods.
+## Interactive panels
+
+Use the optional `GuiSurfaceInput` in `engine_gui` to route a window pointer to
+one or more panels. Each binding names a mesh component, its material slot,
+the surface sampled by that slot, and the same GUI system supplied to the
+producer. Use separate GUI systems and surfaces for distinct bindings.
+
+```cpp
+#include "engine/gui_surface_input.hpp"
+
+engine::GuiSurfaceInput panelInput(scene);
+const engine::GuiSurfaceBinding panelBinding{monitorMesh.id(), display, panel};
+panelInput.setBindings({&panelBinding, 1});
+
+// From the host pointer handler, after the window GUI has had first refusal.
+const bool consumed = panelInput.pointer(action, pointerId, windowPixel,
+    mainCamera, mainCamera.pixelViewport(windowWidth, windowHeight));
+```
+
+Coordinates and viewport must use the same pixel space. Browser input packets
+provide canvas backing pixels. On Windows, use the logical pointer and
+logical window extent together, or scale both into the backbuffer coordinate
+space. Return the consumption result before handling a scene click. Pass the
+primary button and the original pointer ID. Forward pointer cancellation,
+call `cancel()` when losing host focus or switching scenes, and keep the
+borrowed scene alive until the router has been removed. Wheel routing is
+available through `wheel()`. Applications choose which GUI owns keyboard
+focus and text entry.
+
+The router uses the selection system's exact mesh triangle test and camera
+near/far and visibility masks. It checks geometric occlusion even for sibling
+meshes on the same actor. The constructor accepts an optional occluder mask
+for effects or transparent geometry which should allow pointer input to pass.
+Use one opaque unlit World-layer display slot per mesh. Hit UVs include the
+resolved material's scale and offset and must land within the surface domain.
+The test uses original mesh geometry rather than render LOD, and geometric
+occlusion rather than per-pixel alpha. A captured press remains with its GUI
+across other panels. Outside the panel, movement clears hover and release
+ends capture without activating the covered or unrelated widget.
+
+Set bindings on the owner thread at idle boundaries as you update the view
+plan. Omit held or unregistered producers when they should receive no input.
+An invalid replacement leaves the current bindings and capture intact. A
+successful replacement cancels old capture and hover. Destroyed, disabled,
+or rebound mesh handles are rejected on dispatch or `synchronize()`. If the
+application retains a panel GUI beyond router teardown, call `cancel()`
+before teardown so it does not retain capture. Input handlers may schedule
+changes for the next idle boundary.
 
 ## Diagnostics and demo
 
@@ -103,6 +148,11 @@ and G/H/J/K for GUI live/hold/refresh/remove. In the browser playground, open
 and altitude boards. Run `gui`, `render_view`, `scripts/render-surface-smoke.cjs`, and
 `scripts/render-surface-windows-smoke.py <path-to-webengine_render_surface_windows.exe>`
 with fresh builds.
+
+Click either live GUI board to toggle its readout. The input fixture checks
+the occluded crossbar and release outside the captured display. Run
+`gui_surface_input` for coordinate mapping, same-actor occlusion, pointer ID
+isolation, registration replacement, and mesh removal.
 
 ## Validation
 

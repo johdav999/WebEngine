@@ -51,6 +51,22 @@ ComPtr<ID3D12Resource> uploadImage(Frame& frame,const D3D12_RESOURCE_DESC& desc,
     copyImageRange(frame,*image.Get(),pixels,first,first==0);
     return image;
 }
+ComPtr<ID3D12Resource> allocateMaterialImage(Frame& frame,const Texture& source,GpuTexture& gpu,TextureSemantic semantic) {
+    const auto base=gpu.mips.allocationFirst;
+    const auto mips=textureUploadLevels(source,semantic,gpu.variant,gpu.generated);
+    std::vector<std::span<const std::uint8_t>> pixels;
+    pixels.reserve(mips.size()-gpu.mips.first);
+    for(auto i=gpu.mips.first;i<gpu.mips.count;++i)pixels.push_back(mips[i].pixels);
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width=std::max(1u,source.width>>base);
+    desc.Height=std::max(1u,source.height>>base);
+    desc.DepthOrArraySize=1;
+    desc.MipLevels=UINT16(gpu.mips.count-base);
+    desc.Format=gpu.compressed?DXGI_FORMAT_BC7_TYPELESS:DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    desc.SampleDesc.Count=1;
+    return uploadImage(frame,desc,pixels,gpu.mips.first-base);
+}
 GpuTexture& prepareTexture(Frame& frame,const std::shared_ptr<const Texture>& source,
                            TextureSemantic semantic,bool rgbaOnly,bool streamed) {
     const TextureKey key{source.get(),semantic,rgbaOnly,streamed};
@@ -61,42 +77,65 @@ GpuTexture& prepareTexture(Frame& frame,const std::shared_ptr<const Texture>& so
         if(!rgbaOnly)for(const auto& variant:source->compressed){variant.validate(source->width,source->height);if(!compressed&&quality_.compressedTextures&&capabilities_.compressionBC&&variant.format==TextureCompression::BC7&&variant.semantic==semantic)compressed=&variant;}
         GpuTexture next;next.source=source;next.compressed=compressed!=nullptr;next.variant=compressed;
         next.mips.initialize(*source,streamed,next.compressed,quality_.textureMipResidency);
-        const auto mips=textureUploadLevels(*source,semantic,compressed,next.generated);
-        std::vector<std::span<const std::uint8_t>> pixels;
-        pixels.reserve(mips.size());
-        for(auto i=next.mips.first;i<next.mips.count;++i) pixels.push_back(mips[i].pixels);
-        D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;desc.Width=source->width;desc.Height=source->height;
-        desc.DepthOrArraySize=1;desc.MipLevels=UINT16(mips.size());desc.Format=compressed?DXGI_FORMAT_BC7_TYPELESS:DXGI_FORMAT_R8G8B8A8_TYPELESS;desc.SampleDesc.Count=1;
+        const auto ceiling=streamed?quality_.textureMipResidency.maxResidentBytes:0;
+        if(ceiling)materialTextureBudget_.admit(next.mips,*source,next.compressed,ceiling);
         next.format=compressed?(semantic==TextureSemantic::Color?DXGI_FORMAT_BC7_UNORM_SRGB:DXGI_FORMAT_BC7_UNORM):(semantic==TextureSemantic::Color?DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:DXGI_FORMAT_R8G8B8A8_UNORM);
-        for(const auto& mip:mips)next.bytes+=mip.pixels.size();
-        next.image=uploadImage(frame,desc,pixels,next.mips.first);
+        next.bytes=next.mips.fullBytes;
+        next.image=allocateMaterialImage(frame,*source,next,semantic);
         if(!next.mips.first) next.generated.clear();
         textureUploadBytes_+=next.mips.uploadedBytes;
         found=textures_.emplace(key,std::move(next)).first;
+        if(ceiling)materialTextureBudget_.replace(0,found->second.mips.allocationBytes);
     }
     return found->second;
 }
 void writeTextureSrv(Frame& frame,UINT slot,const GpuTexture& gpu) {
     D3D12_SHADER_RESOURCE_VIEW_DESC view{};view.Format=gpu.format;
     view.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    view.Texture2D.MostDetailedMip=gpu.mips.first;
+    view.Texture2D.MostDetailedMip=gpu.mips.first-gpu.mips.allocationFirst;
     view.Texture2D.MipLevels=gpu.mips.count-gpu.mips.first;
     device_->CreateShaderResourceView(gpu.image.Get(),&view,srvCpu(frame,slot));
 }
 void promoteTextureMips(Frame& frame) {
     textureMipPromotions_={};
     if(!quality_.textureMipResidency.enabled) return;
+    const auto ceiling=quality_.textureMipResidency.maxResidentBytes;
+    if(ceiling&&materialTextureBudget_.pressure&&(!renderPreparation_||renderPreparation_->terminal())) {
+        materialTextureBudget_.pressure=false;
+        std::erase_if(textures_,[&](const auto& entry) {
+            if(!std::get<3>(entry.first)||textureMipRequests_.contains(std::get<0>(entry.first)))return false;
+            frame.retained.push_back(entry.second.image);
+            materialTextureBudget_.replace(entry.second.mips.allocationBytes,0);
+            return true;
+        });
+    }
     for(auto& [key,gpu]:textures_) {
         if(!gpu.mips.first) continue;
         const auto source=gpu.source.lock();
         if(!source||!textureMipRequests_.requestsFiner(*source,gpu.mips.first)) continue;
         const auto level=gpu.mips.first-1;
-        const auto bytes=textureMipBytes(*source,level,gpu.compressed);
+        auto next=gpu.mips;
+        next.sizeTail(*source,gpu.compressed,level,ceiling!=0);
+        const bool relocate=next.allocationFirst!=gpu.mips.allocationFirst;
+        const auto bytes=relocate?next.uploadedBytes:textureMipBytes(*source,level,gpu.compressed);
         if(!textureMipPromotions_.allows(bytes,quality_.textureMipResidency)) continue;
-        const auto levels=textureUploadLevels(*source,std::get<1>(key),gpu.variant,gpu.generated);
-        const std::array pixels{levels[level].pixels};
-        copyImageRange(frame,*gpu.image.Get(),pixels,level,false);
-        gpu.mips.promote(bytes);
+        if(ceiling&&!materialTextureBudget_.fits(materialTextureBudget_.bytes-gpu.mips.allocationBytes+next.allocationBytes,ceiling))continue;
+        if(relocate) {
+            GpuTexture replacement;
+            replacement.compressed=gpu.compressed;
+            replacement.variant=gpu.variant;
+            replacement.mips=next;
+            auto image=allocateMaterialImage(frame,*source,replacement,std::get<1>(key));
+            frame.retained.push_back(gpu.image);
+            gpu.image=std::move(image);
+            gpu.generated=std::move(replacement.generated);
+        }else {
+            const auto levels=textureUploadLevels(*source,std::get<1>(key),gpu.variant,gpu.generated);
+            const std::array pixels{levels[level].pixels};
+            copyImageRange(frame,*gpu.image.Get(),pixels,level-next.allocationFirst,false);
+        }
+        if(ceiling)materialTextureBudget_.replace(gpu.mips.allocationBytes,next.allocationBytes);
+        gpu.mips=next;
         if(!gpu.mips.first) gpu.generated.clear();
         textureMipPromotions_.admit(bytes);
         textureUploadBytes_+=bytes;

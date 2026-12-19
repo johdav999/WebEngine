@@ -76,3 +76,8 @@ reverb and existing volume/Stop sound controls. Preview PCM also has a room send
 Music uses the same activation/suspension and cleanup policy as existing sounds.
 See [validation](windows-parity-validation.md), [environmental APIs](environmental-audio.md)
 and [native audio platform](windows-platform-services.md#audio-playback).
+
+Schedule immutable PCM with [the device render clock](audio.md#schedule-pcm-starts-on-the-device-clock).
+SDL starts a pending voice at the requested frame of its 48 kHz mix, including
+starts inside a callback block. The Windows audio integration test compares the
+voice's source cursor with the actual frame count from the running mixer.

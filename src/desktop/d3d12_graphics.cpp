@@ -1,8 +1,11 @@
 #include "desktop_graphics.hpp"
+#include "../render_preparation_work.hpp"
+#include <chrono>
 #include "../texture_upload.hpp"
 #include "../texture_mip_residency.hpp"
 #include "engine/render_frame.hpp"
 #include "engine/cluster_stream.hpp"
+#include "../gpu_hierarchy_plan.hpp"
 #include "engine/mesh_instances.hpp"
 #include "engine/fx_frame.hpp"
 #include "engine/performance.hpp"
@@ -164,6 +167,7 @@ class D3D12Graphics final:public DesktopGraphics {
     std::map<TextureKey,GpuTexture> textures_;
     TextureMipRequests textureMipRequests_;
     TextureMipPromotionBudget textureMipPromotions_;
+    MaterialTextureBudget materialTextureBudget_;
     GpuEnvironment environment_;
     ComPtr<ID3D12Resource> diffuseGiBuffer_;
     std::shared_ptr<const DiffuseGiSnapshot> diffuseGiSource_;
@@ -194,6 +198,10 @@ class D3D12Graphics final:public DesktopGraphics {
     bool aaMotionEncoded_=false;
     std::uint32_t aaMotionRigidDraws_=0,aaMotionSkinDraws_=0;
     std::uint64_t nextFence_=0,presented_=0,generation_=0,draws_=0,triangles_=0,guiDraws_=0;
+    std::shared_ptr<RenderPreparationWork> renderPreparation_;
+    std::weak_ptr<RenderPreparationWork> preparationFenceOwner_;
+    std::shared_ptr<const int> preparationDevice_;
+    std::uint64_t preparationFence_=0,preparationEpoch_=0;
     std::string error_,adapter_,captureError_;
     bool initialized_=false,debug_=false;
     bool shadowsEnabled_=true;
@@ -261,8 +269,9 @@ class D3D12Graphics final:public DesktopGraphics {
         frame.retained.push_back(diffuseGiBuffer_);
         list_->SetGraphicsRootConstantBufferView(18,diffuseGiBuffer_->GetGPUVirtualAddress());
     }
+    static constexpr std::size_t frameUploadLimit=64*1024*1024;
     void prepareUpload(Frame& frame,std::size_t bytes) {
-        if(bytes>64*1024*1024)throw std::runtime_error("Direct D3D12 per-frame upload budget exceeded");
+        if(bytes>frameUploadLimit)throw std::runtime_error("Direct D3D12 per-frame upload budget exceeded");
         if(frame.capacity>=bytes)return;
         if(frame.upload)frame.upload->Unmap(0,nullptr);
         frame.capacity=std::max(bytes,std::size_t(8*1024*1024));frame.upload=buffer(frame.capacity,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -323,11 +332,43 @@ class D3D12Graphics final:public DesktopGraphics {
         frame.retained.push_back(std::move(staging));return target;
     }
     GpuMesh& mesh(Frame& frame,const std::shared_ptr<const Mesh>& source) {
-        if(auto found=meshes_.find(source.get());found!=meshes_.end())return found->second;
+        if(auto found=meshes_.find(source.get());found!=meshes_.end()&&found->second.source.lock()==source)return found->second;
         if(meshes_.size()>=4096)throw std::runtime_error("Direct D3D12 mesh cache budget exceeded");
         GpuMesh next;next.source=source;
-        next.vertices=uploadStatic(frame,source->vertices.data(),source->vertices.size()*sizeof(Vertex),D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
-        next.indices=uploadStatic(frame,source->indices.data(),source->indices.size()*sizeof(std::uint32_t),D3D12_RESOURCE_STATE_INDEX_BUFFER);
+        const auto* revision=source->runtimeRevision();
+        const auto previous=revision?revision->previous.lock():nullptr;
+        const auto parent=meshes_.find(previous.get());
+        const bool patch=previous&&parent!=meshes_.end()&&parent->second.source.lock()==previous;
+        const auto uploadRange=[&](const void* input,std::size_t bytes,std::size_t stride,MeshEditRange edit,
+                                   D3D12_RESOURCE_STATES state,const ComPtr<ID3D12Resource>& base) {
+            if(!patch)return uploadStatic(frame,input,bytes,state);
+            if(!edit.count)return base;
+            const auto offset=edit.offset*stride;
+            const auto length=edit.count*stride;
+            const auto end=offset+length;
+            auto target=buffer(bytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
+            auto staging=buffer(length,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+            void* mapped=nullptr;D3D12_RANGE empty{};
+            checked(staging->Map(0,&empty,&mapped),"Map runtime mesh update");
+            std::memcpy(mapped,static_cast<const std::byte*>(input)+offset,length);
+            staging->Unmap(0,nullptr);
+            frame.retained.push_back(staging);
+            if(length<bytes) {
+                transition(*list_.Get(),base.Get(),state,D3D12_RESOURCE_STATE_COPY_SOURCE);
+                if(offset)list_->CopyBufferRegion(target.Get(),0,base.Get(),0,offset);
+                if(end<bytes)list_->CopyBufferRegion(target.Get(),end,base.Get(),end,bytes-end);
+                transition(*list_.Get(),base.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,state);
+            }
+            list_->CopyBufferRegion(target.Get(),offset,staging.Get(),0,length);
+            transition(*list_.Get(),target.Get(),D3D12_RESOURCE_STATE_COPY_DEST,state);
+            return target;
+        };
+        next.vertices=uploadRange(source->vertices.data(),source->vertices.size()*sizeof(Vertex),sizeof(Vertex),
+            patch?revision->vertices:MeshEditRange{},D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+            patch?parent->second.vertices:ComPtr<ID3D12Resource>{});
+        next.indices=uploadRange(source->indices.data(),source->indices.size()*sizeof(std::uint32_t),sizeof(std::uint32_t),
+            patch?revision->indices:MeshEditRange{},D3D12_RESOURCE_STATE_INDEX_BUFFER,
+            patch?parent->second.indices:ComPtr<ID3D12Resource>{});
         next.vb={next.vertices->GetGPUVirtualAddress(),UINT(source->vertices.size()*sizeof(Vertex)),sizeof(Vertex)};
         next.ib={next.indices->GetGPUVirtualAddress(),UINT(source->indices.size()*sizeof(std::uint32_t)),DXGI_FORMAT_R32_UINT};
         if(!source->skin.empty()){
@@ -335,14 +376,26 @@ class D3D12Graphics final:public DesktopGraphics {
             next.skinVb={next.skin->GetGPUVirtualAddress(),UINT(source->skin.size()*sizeof(SkinVertex)),sizeof(SkinVertex)};
             for(const auto& skin:source->skin)for(auto joint:skin.joints)next.maxJoint=std::max(next.maxJoint,joint);
         }
-        return meshes_.emplace(source.get(),std::move(next)).first->second;
+        if(auto stale=meshes_.find(source.get());stale!=meshes_.end()) {
+            frame.retained.push_back(stale->second.vertices);
+            frame.retained.push_back(stale->second.indices);
+            frame.retained.push_back(stale->second.skin);
+        }
+        return meshes_.insert_or_assign(source.get(),std::move(next)).first->second;
     }
 #include "d3d12_profiling.inc"
 #include "d3d12_images.inc"
 #include "d3d12_deformation.inc"
     void prune(Frame& frame){
         for(auto it=meshes_.begin();it!=meshes_.end();)if(it->second.source.expired()){frame.retained.push_back(it->second.vertices);frame.retained.push_back(it->second.indices);frame.retained.push_back(it->second.skin);it=meshes_.erase(it);}else ++it;
-        for(auto it=textures_.begin();it!=textures_.end();)if(it->second.source.expired()){frame.retained.push_back(it->second.image);it=textures_.erase(it);}else ++it;
+        for(auto it=textures_.begin();it!=textures_.end();) {
+            if(it->second.source.expired()) {
+                if(quality_.textureMipResidency.maxResidentBytes&&std::get<3>(it->first))
+                    materialTextureBudget_.replace(it->second.mips.allocationBytes,0);
+                frame.retained.push_back(it->second.image);
+                it=textures_.erase(it);
+            }else ++it;
+        }
         prunePoses(frame,skins_);prunePoses(frame,morphs_);prunePoses(frame,bends_);prunePoses(frame,winds_);
     }
 #include "d3d12_pipelines.inc"
@@ -352,6 +405,7 @@ class D3D12Graphics final:public DesktopGraphics {
 #include "d3d12_neural_taau.inc"
 #endif
 #include "d3d12_instancing.inc"
+#include "d3d12_cluster_culling.inc"
 #include "d3d12_water.inc"
 #include "d3d12_screen_space_ao.inc"
 #include "d3d12_fx.inc"
@@ -480,7 +534,8 @@ class D3D12Graphics final:public DesktopGraphics {
         instanceUploadBudget_=std::size_t(objectBytes);
         validateDeformation();
     }
-    void draw(Frame& frame,const MeshDraw& draw,bool shadow=false,UINT instances=1,D3D12_GPU_VIRTUAL_ADDRESS objects=0) {
+    void draw(Frame& frame,const MeshDraw& draw,bool shadow=false,UINT instances=1,D3D12_GPU_VIRTUAL_ADDRESS objects=0,
+              ID3D12Resource* indirect=nullptr,UINT64 indirectOffset=0) {
         if(draws_>=40960)throw std::runtime_error("Direct D3D12 total draw budget exceeded");
         auto& gpu=mesh(frame,draw.mesh);const auto& m=draw.material;
         UINT wraps=0;const auto textures=drawTextures(draw);for(UINT i=0;i<9;++i)if(textures[i]){
@@ -506,7 +561,9 @@ class D3D12Graphics final:public DesktopGraphics {
         if(objects)list_->SetGraphicsRootShaderResourceView(16,objects);
         if(draw.bend){list_->SetGraphicsRootShaderResourceView(21,bendBuffer(frame,draw.bend).GetGPUVirtualAddress());list_->SetGraphicsRootConstantBufferView(22,windBuffer(frame,draw.wind).GetGPUVirtualAddress());++windDraws_;}
         list_->SetPipelineState(materialPipeline(draw,shadow,objects!=0));list_->IASetVertexBuffers(0,1,&vertices);list_->IASetIndexBuffer(&gpu.ib);
-        list_->DrawIndexedInstanced(draw.indexCount,instances,draw.firstIndex,0,0);++draws_;const auto triangles=std::uint64_t(draw.indexCount/3)*instances;triangles_+=triangles;
+        if(indirect)list_->ExecuteIndirect(clusterDrawSignature_.Get(),1,indirect,indirectOffset,nullptr,0);
+        else list_->DrawIndexedInstanced(draw.indexCount,instances,draw.firstIndex,0,0);
+        ++draws_;const auto triangles=std::uint64_t(draw.indexCount/3)*instances;triangles_+=triangles;
         submittedInstances_+=instances;instancedDraws_+=instances>1;maxInstances_=std::max(maxInstances_,std::uint64_t(instances));
         if(shadow){++shadowDraws_;shadowTriangles_+=triangles;}else if(reflectionPass_){++reflectionDraws_;reflectionTriangles_+=triangles;}
     }
@@ -642,10 +699,11 @@ public:
             // Teardown must release scene borrows even after a removed device or
             // timed-out fence. Never throw through DesktopHost's destructor.
             try{idle();}catch(const std::exception& e){error_=e.what();}
-            lightSelection_={};reportedLighting_={};
+            lightSelection_={};reportedLighting_={};invalidateClusterHierarchy();
             meterValid_=false;cancelCapture();cancelClipFrames();views_.set({});viewCameraIds_.clear();scene_=nullptr;waterInteractions_={};surfaceTargets_.clear();clearCollectedFrames();resetGpuTiming();return;
         }
         RenderViews candidate;candidate.set(views);validateScene(*scene,views);
+        invalidateClusterHierarchy();
         if(scene_!=scene){meterValid_=false;aaFrame_.reset();lightSelection_={};reportedLighting_={};}
         views_=std::move(candidate);viewCameraIds_.clear();for(const auto& view:views)viewCameraIds_.push_back(view.camera?view.camera->id():ComponentId{});scene_=scene;waterInteractions_={};surfaceTargets_.clear();clearCollectedFrames();resetGpuTiming();
     }
@@ -669,7 +727,7 @@ public:
         std::erase_if(surfaceTargets_,[this](const auto& entry){
             return entry.second->source.expired()||!views_.hasSurface(entry.first);
         });
-        viewCameraIds_=std::move(ids);clearCollectedFrames();resetGpuTiming();
+        viewCameraIds_=std::move(ids);invalidateClusterHierarchy();clearCollectedFrames();resetGpuTiming();
     }
     void checkValidation() {
         if(debugQueue_){const auto end=debugQueue_->GetNumStoredMessages();
@@ -684,12 +742,45 @@ public:
         checkValidation();
         finishClipFrames();
     }
+    void setRenderPreparation(std::shared_ptr<RenderPreparationWork> work) override {renderPreparation_=std::move(work);}
+    bool serviceRenderPreparation(Frame& frame) {
+        if(!renderPreparation_||renderPreparation_->terminal())return false;
+        if(!preparationDevice_)preparationDevice_=std::make_shared<const int>(0);
+        auto& work=*renderPreparation_;
+        work.attach(preparationDevice_);
+        try {
+            return work.advance([] {
+                return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            },[this,&frame](const MeshDraw& draw) {
+                const auto before=textureUploadBytes_;
+                const bool newMesh=!meshes_.contains(draw.mesh.get());
+                mesh(frame,draw.mesh);
+                const auto sources=drawTextures(draw);
+                const auto semantics=materialTextureSemantics(draw.material);
+                for(std::size_t i=0;i<sources.size();++i)
+                    prepareTexture(frame,sources[i],semantics[i],false,streamsMaterialTexture(*sources[i],quality_.textureMipResidency));
+                materialPipeline(draw,false);
+                if(draw.blend==BlendMode::Opaque)materialPipeline(draw,false,true);
+                if(draw.castsShadow) {
+                    materialPipeline(draw,true);
+                    materialPipeline(draw,true,true);
+                }
+                return textureUploadBytes_-before+(newMesh?draw.mesh->vertices.size()*sizeof(Vertex)+
+                    draw.mesh->indices.size()*sizeof(std::uint32_t)+draw.mesh->skin.size()*sizeof(SkinVertex):0);
+            });
+        }catch(const DesktopDeviceLost&){throw;}
+        catch(const std::exception& e){work.fail(e.what());return false;}
+    }
     void render(double seconds,double intervalMs) override {
         ProfileScope cpuProfile(ProfileCategory::Render,"Direct D3D12 render");
         if(!scene_||!initialized_||(SDL_GetWindowFlags(&window_)&SDL_WINDOW_MINIMIZED))return;
         const auto logical=desktopLogicalSize(window_);if(logical.width<=0||logical.height<=0)return;
         validateScene(*scene_,views_.views());
         try {
+            if(preparationFence_&&fence_->GetCompletedValue()>=preparationFence_) {
+                if(const auto owner=preparationFenceOwner_.lock())owner->gpuComplete(preparationEpoch_);
+                preparationFence_=0;
+            }
             const auto extent=resolveResolution(logical.width,logical.height,logical.pixelRatio,quality_.resolution,capabilities_);
             resize(extent.width,extent.height);prepareShadowTargets();
             views_.resolve(width_,height_,resolved_);
@@ -703,6 +794,7 @@ public:
             const bool lensDepth=hdr_&&std::any_of(resolved_.begin(),resolved_.end(),[&](const auto& v){return views_.views()[v.index].camera->lens().focusBlur>0;});
             prepareWaterTargets(lensDepth||(hdr_&&quality_.screenSpaceReflections)||submerged||waterSceneInputsRequired(*scene_,waterMask)||softParticlesRequired(*scene_,waterMask),planarReflectionRequired(*scene_,waterMask));
             const UINT index=swapchain_->GetCurrentBackBufferIndex();auto& frame=frames_[index];wait(frame.fence);
+            auto& clusterCull=clusterCullFrames_[index];pollClusterCull(clusterCull);pollClusterHierarchy(clusterCull);
             frame.retained.clear();frame.retainedSurfaces.clear();frame.textureSlots.clear();frame.materialSlots.clear();frame.used=frame.descriptorUsed=0;
             recordedSurfaces_.clear();
             surfacePass_=false;
@@ -730,9 +822,13 @@ public:
             }
             if(sharedWindowGui)gui_.layout({logical.width,logical.height});
             const auto& guiData=gui_.draw(seconds);
-            prepareUpload(frame,40960*768+32*12288+deformationUploadBytes_+fxUploadBudget_+
+            const auto uploadBytes=40960*768+32*12288+deformationUploadBytes_+fxUploadBudget_+
                 instanceUploadBudget_+motionBytes+guiUploadBytes(guiData)+surfaceGuiUploadBytes+4096+
-                (quality_.d3d12ClusteredLighting?views.size()*clusteredLightUploadBudget:0));
+                (quality_.d3d12ClusteredLighting?views.size()*clusteredLightUploadBudget:0)+
+                (quality_.gpuClusterCulling?views.size()*maxCullCandidates*sizeof(ClusterCandidate):0);
+            const auto hierarchyUploadLimit=quality_.lod&&quality_.gpuClusterCulling&&quality_.gpuClusterHierarchy&&uploadBytes<frameUploadLimit?
+                std::min(clusterHierarchyUploadBudget,frameUploadLimit-uploadBytes):0;
+            prepareUpload(frame,uploadBytes+hierarchyUploadLimit);
             checked(frame.allocator->Reset(),"Reset frame allocator");checked(list_->Reset(frame.allocator.Get(),nullptr),"Reset command list");prune(frame);
             list_->SetGraphicsRootSignature(root_.Get());ID3D12DescriptorHeap* heaps[]{frame.descriptors.Get()};list_->SetDescriptorHeaps(1,heaps);list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             bindDiffuseGi(frame);
@@ -798,11 +894,32 @@ public:
                 const float detailWidth=surface?resolved.viewport.width:float(resolved.width);
                 const float detailHeight=surface?resolved.viewport.height:float(resolved.height);
                 const DetailView detail{camera.viewProjection(aspect),detailWidth*quality_.detailScale,detailHeight*quality_.detailScale};
-                collected.collect(*scene_,true,camera.visibilityMask(),&camera.frustum(aspect),quality_.lod?&detail:nullptr,uploadCluster);
+                const auto* detailView=quality_.lod?&detail:nullptr;
+                const auto& frustum=camera.frustum(aspect);
+                const bool clusterCamera=quality_.gpuClusterCulling&&sampleCount_==1&&!surface;
+                const bool hierarchyCamera=clusterCamera&&hierarchyUploadLimit&&detailView;
+                collected.collect(*scene_,true,camera.visibilityMask(),&frustum,detailView,uploadCluster,hierarchyCamera);
+                const auto& scene=collected.sceneFrame();
+                const bool splitWater=!surface&&waterCapture_&&std::any_of(scene.meshes.begin(),scene.meshes.end(),[](const MeshDraw& d){return d.cameraVisible&&d.layer==RenderLayer::World&&(d.material.shader==MaterialShader::Water&&d.material.water.usesSceneInputs()||d.material.advanced.usesSceneInputs());});
+                const bool screenReflection=!surface&&hdr_&&quality_.screenSpaceReflections&&camera.projectionMode()==ProjectionMode::Perspective&&hasScreenReflectionReceivers(scene);
+                const auto viewProjection=aaFrame_.projection(camera.viewProjection(aspect),detailWidth,detailHeight,bool(surface));
+                GpuHierarchyExpansion hierarchyExpansion;
+                ClusterHierarchyDispatch hierarchyDispatch;
+                ClusterCullPlan hierarchyCull;
+                const auto worldBatches=collected.cameraBatches(RenderLayer::World);
+                if(hierarchyCamera&&std::any_of(worldBatches.begin(),worldBatches.end(),[](const auto& batch){return batch.hierarchyRoot;})) {
+                    const auto indices=[&](const std::shared_ptr<const Mesh>& resource) {return bool(mesh(frame,resource).indices);};
+                    if(!splitWater&&!screenReflection&&expandGpuHierarchies(worldBatches,collected,detail,true,uploadCluster,indices,hierarchyExpansion)) {
+                        hierarchyCull=planClusterCull(collected,hierarchyExpansion.batches,viewProjection,true);
+                        prepareClusterHierarchy(clusterCull,hierarchyExpansion,hierarchyCull,hierarchyUploadLimit,hierarchyDispatch);
+                    }
+                    if(hierarchyDispatch.parameters.empty())
+                        collected.collect(*scene_,true,camera.visibilityMask(),&frustum,detailView,uploadCluster);
+                }
                 textureMipRequests_.observe(collected.sceneFrame(),detail.viewProjection,detailWidth,detailHeight,quality_.textureMipResidency);
                 cameraLodParts_+=collected.cameraLodParts();
                 D3D12_GPU_VIRTUAL_ADDRESS objects=0;{GpuSpan timing(*this,"Object uploads",int(resolved.index));objects=instanceObjects(frame,collected,resolved.index);}
-                const auto& scene=collected.sceneFrame();FrameConstants constants{};constants.viewProjection=aaFrame_.projection(camera.viewProjection(aspect),detailWidth,detailHeight,bool(surface));
+                FrameConstants constants{};constants.viewProjection=viewProjection;
                 constants.fog=prepareRenderFog(scene_->fog(),camera,view.fogEnabled,quality_,bool(surface));
                 constants.cloud=prepareRenderClouds(scene_->sky(),camera,quality_,view.skyEnabled,shadowResolution_,shadowsEnabled_&&!surface);
                 if(!capabilities_.hdrPostProcessing)constants.cloud.layer[3]=0;
@@ -812,8 +929,6 @@ public:
                 constants.viewport={resolved.viewport.x,resolved.viewport.y,resolved.viewport.width,resolved.viewport.height};
                 constants.extent={float(surface?view.target->width():width_),float(surface?view.target->height():height_),0,0};
                 constants.interactions=waterInteractionParameters(waterInteractions_,waterTime_,camera.visibilityMask(),scene.waterRipples);
-                const bool splitWater=!surface&&waterCapture_&&std::any_of(scene.meshes.begin(),scene.meshes.end(),[](const MeshDraw& d){return d.cameraVisible&&d.layer==RenderLayer::World&&(d.material.shader==MaterialShader::Water&&d.material.water.usesSceneInputs()||d.material.advanced.usesSceneInputs());});
-                const bool screenReflection=!surface&&hdr_&&quality_.screenSpaceReflections&&camera.projectionMode()==ProjectionMode::Perspective&&hasScreenReflectionReceivers(scene);
                 constants.extent[2]=splitWater?1.f:0.f;
                 const auto reflection=surface?std::nullopt:planarReflection(scene.meshes,camera.worldPosition());if(reflection){constants.reflectionViewProjection=constants.viewProjection*reflection->mirror;constants.reflectionPlane=reflection->plane;constants.reflectionOptions[0]=1;}
                 const auto lighting=lightSelection_[resolved.index].prepare(scene.lights,camera,aspect,quality_,shadowResolution_,!surface&&shadowsEnabled_);
@@ -891,14 +1006,30 @@ public:
                 for(UINT layer=0;layer<UINT(RenderLayer::Count);++layer){
                     GpuSpan gpuLayer(*this,"Layer",int(resolved.index),int(layer));
                     const bool splitReflection=screenReflection&&layer==UINT(RenderLayer::World);
-                    const auto batches=collected.cameraBatches(RenderLayer(layer));
+                    const bool gpuHierarchy=layer==UINT(RenderLayer::World)&&!hierarchyDispatch.parameters.empty();
+                    const auto batches=gpuHierarchy?std::span<const InstanceBatch>(hierarchyExpansion.batches):collected.cameraBatches(RenderLayer(layer));
                     {GpuSpan timing(*this,"Opaque",int(resolved.index),int(layer));
                     list_->ClearDepthStencilView(depthView,D3D12_CLEAR_FLAG_DEPTH,1,0,1,&rect);
                     const bool split=splitWater&&layer==UINT(RenderLayer::World);
-                    for(const auto& batch:batches){
+                    const auto clusterPlan=gpuHierarchy?std::move(hierarchyCull):
+                        clusterCamera&&layer==UINT(RenderLayer::World)&&!split&&!splitReflection?
+                        planClusterCull(collected,batches,constants.viewProjection):ClusterCullPlan{};
+                    ID3D12Resource* indirect=nullptr;
+                    UINT candidateIndex=0;
+                    for(UINT batchIndex=0;batchIndex<batches.size();++batchIndex){
+                        const auto& batch=batches[batchIndex];
                         const auto& draw=collected.instanceDraw(batch.firstInstance);
                         if(((split&&(draw.material.shader==MaterialShader::Water||draw.material.advanced.usesSceneInputs()))||(surface&&draw.material.shader==MaterialShader::Water))||(splitReflection&&screenReflectionReceiver(draw)))continue;
-                        drawBatch(frame,collected,batch,objects);
+                        if(candidateIndex<clusterPlan.batches.size()&&clusterPlan.batches[candidateIndex]==batchIndex) {
+                            if(!indirect) {
+                                GpuSpan clusterTiming(*this,gpuHierarchy?"Cluster hierarchy and occlusion":"Cluster occlusion",int(resolved.index));
+                                indirect=dispatchClusterCull(frame,clusterCull,clusterPlan,resolved,hierarchyDispatch,
+                                    std::move(hierarchyExpansion.sources),camera.id());
+                                list_->OMSetRenderTargets(1,&targetView,FALSE,&depthView);
+                            }
+                            drawBatch(frame,collected,batch,objects,false,nullptr,indirect,UINT64(candidateIndex)*sizeof(ClusterDrawArgs));
+                            ++candidateIndex;
+                        }else drawBatch(frame,collected,batch,objects);
                     }
                     }
                     if(surface)continue;
@@ -961,6 +1092,7 @@ public:
             else meterValid_=false;
             if(aaInput_)drawScreenAa(frame,index);
             {GpuSpan timing(*this,"GUI");gui(frame,guiData,{logical.width,logical.height},aaOutput_.width,aaOutput_.height,rtv(index));}
+            const auto preparationSubmitted=serviceRenderPreparation(frame);
             const bool copying=!capturePath_.empty()&&!captureBuffer_;
             auto* clip=prepareClipReadback(target);
             if(copying||clip) {
@@ -974,19 +1106,33 @@ public:
             checked(list_->Close(),"Close draw list");checkValidation();ID3D12CommandList* commands[]{list_.Get()};
             queue_->ExecuteCommandLists(1,commands);
             frame.fence=++nextFence_;checked(queue_->Signal(fence_.Get(),frame.fence),"Submit frame fence");if(copying)captureFence_=frame.fence;
+            if(preparationSubmitted) {
+                preparationFence_=frame.fence;
+                preparationFenceOwner_=renderPreparation_;
+                preparationEpoch_=renderPreparation_->epoch();
+            }
             if(clip)clip->fence=frame.fence;
             for(auto* surface:recordedSurfaces_)surface->captured=true;
             surfacePasses_=recordedSurfaces_.size();
             recordedSurfaces_.clear();
             submitGpuTiming(frame.fence);
             checked(swapchain_->Present(1,0),"Present swapchain");++presented_;
+            clusterCullCandidates_=clusterCull.candidateCount;
+            clusterCullCandidateTriangles_=clusterCull.triangles;
+            clusterHierarchyPlans_=clusterCull.hierarchyPlans;
+            if(renderPreparation_&&!resolved_.empty())renderPreparation_->presented(*scene_);
         }catch(const DesktopDeviceLost&){throw;}catch(const std::exception& e){checked(device_->GetDeviceRemovedReason(),"D3D12 render device");error_=e.what();throw;}
     }
     void setQuality(const RenderQuality& quality) override {
         quality.validate();
+        if(quality.gpuClusterCulling!=quality_.gpuClusterCulling||quality.gpuClusterHierarchy!=quality_.gpuClusterHierarchy||
+           quality.lod!=quality_.lod||quality.detailScale!=quality_.detailScale||quality.msaaSamples!=quality_.msaaSamples)
+            invalidateClusterHierarchy();
         if(quality.compressedTextures!=quality_.compressedTextures||
            textureMipAllocationChanged(quality_.textureMipResidency,quality.textureMipResidency)) {
-            idle();finishCapture();textures_.clear();textureMipRequests_.clear();
+            idle();finishCapture();textures_.clear();textureMipRequests_.clear();materialTextureBudget_={};
+            preparationDevice_.reset();
+            if(renderPreparation_)renderPreparation_->restart();
         }
         quality_=quality;resetGpuTiming();
     }
@@ -999,7 +1145,7 @@ public:
         std::uint64_t gpuTextureBytes=(fogGrid_?fogGrid_->GetDesc().Width*fogGrid_->GetDesc().Height*8:0)+(fogLightCache_?fog_light_cache::bytes:0),compressedCount=0;
         std::uint64_t partialMipTextures=0,textureMipResidentBytes=0,textureMipFullBytes=0;
         for(const auto& [key,gpu]:textures_) {
-            gpuTextureBytes+=gpu.bytes;
+            gpuTextureBytes+=gpu.mips.allocationBytes;
             compressedCount+=gpu.compressed;
             if(std::get<3>(key)) {
                 partialMipTextures+=gpu.mips.first!=0;
@@ -1042,11 +1188,19 @@ public:
                    <<",\"screenReflectionSnapshots\":"<<screenReflectionSnapshots_
                    <<",\"screenSpaceAmbientOcclusionPasses\":"<<screenSpaceAmbientOcclusionPasses_
                    <<",\"clusteredLightingViews\":"<<clusteredLightingViews_<<",\"clusteredAdditionalLights\":"<<clusteredAdditionalLights_
+                   <<",\"gpuClusterBins\":"<<clusterCullCandidates_<<",\"gpuClusterCandidates\":"<<clusterCullCandidates_
+                   <<",\"gpuClusterCandidateTriangles\":"<<clusterCullCandidateTriangles_<<",\"gpuClusterSampleSerial\":"<<clusterCullSampleSerial_
+                   <<",\"gpuClusterSampleTriangles\":"<<clusterCullSampleTriangles_<<",\"gpuClusterVisibleTriangles\":"<<clusterCullVisibleTriangles_
+                   <<",\"gpuHierarchyPlans\":"<<clusterHierarchyPlans_<<",\"gpuHierarchyVisited\":"<<(clusterHierarchyPlans_?clusterHierarchyVisited_:0)
+                   <<",\"gpuHierarchySelected\":"<<(clusterHierarchyPlans_?clusterHierarchySelected_:0)<<",\"gpuHierarchyRequests\":"<<(clusterHierarchyPlans_?clusterHierarchyRequests_:0)
+                   <<",\"gpuHierarchyFallback\":"<<(clusterHierarchyPlans_?clusterHierarchyFallback_:0)<<",\"gpuHierarchySampleSerial\":"<<(clusterHierarchyPlans_?clusterHierarchySampleSerial_:0)
                    <<",\"fogLightCacheBuilds\":"<<fogLightCacheBuilds_<<",\"fogLightCacheBytes\":"<<(fogLightCache_?fog_light_cache::bytes:0)
                    <<",\"cloudGridPasses\":"<<cloudGridPasses_<<",\"cloudShadowPasses\":"<<cloudShadowPasses_
                    <<",\"fogLightCacheSlots\":"<<fogLightCacheSlots_
                    <<",\"partialMipTextures\":"<<partialMipTextures
                    <<",\"textureMipResidentBytes\":"<<textureMipResidentBytes
+                   <<",\"materialTextureBudgetBytes\":"<<(quality_.textureMipResidency.enabled?quality_.textureMipResidency.maxResidentBytes:0)
+                   <<",\"managedMaterialTextureBytes\":"<<materialTextureBudget_.bytes
                    <<",\"textureMipFullBytes\":"<<textureMipFullBytes
                    <<",\"textureMipPromotions\":"<<textureMipPromotions_.count
                    <<",\"textureMipPromotionBytes\":"<<textureMipPromotions_.bytes

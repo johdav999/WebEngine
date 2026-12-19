@@ -14,6 +14,15 @@ struct Vertex { Vec3 position; Vec3 normal; Vec2 uv; std::array<float,4> tangent
 struct MeshPart { std::uint32_t firstIndex=0,indexCount=0,materialIndex=0; };
 struct MeshBounds { Vec3 minimum{},maximum{}; bool valid=false; };
 struct Mesh;
+class RuntimeMeshComponent;
+struct MeshEditRange {
+    std::size_t offset=0,count=0;
+};
+struct MeshRevision {
+    std::weak_ptr<const Mesh> current,previous;
+    std::uint64_t number=0;
+    MeshEditRange vertices,indices;
+};
 class ClusterLod;
 class ClusterPageStream;
 struct MeshLod { std::shared_ptr<const Mesh> mesh; float maxPixels=0; };
@@ -64,9 +73,15 @@ struct Mesh {
     void generateTangents(); // Call after final UV/geometry conversion, before publishing.
     void validateMorphTargets() const;
     const MeshBounds& localBounds() const;
+    // Revision metadata belongs to the exact runtime snapshot, including after copies.
+    const MeshRevision* runtimeRevision() const {
+        return revision_.number&&revision_.current.lock().get()==this?&revision_:nullptr;
+    }
     // Call after editing positions in place; published mesh resources are immutable.
     void invalidateBounds() { boundsData_=nullptr;clusterLod.reset();clusterStream.reset(); }
 private:
+    friend class RuntimeMeshComponent;
+    MeshRevision revision_;
     mutable MeshBounds bounds_;
     mutable const Vertex* boundsData_=nullptr;
     mutable std::size_t boundsSize_=0;

@@ -81,6 +81,15 @@ struct TerrainEdit {
     bool heightsChanged=false,paintChanged=false,surfacesChanged=false,holesChanged=false;
     bool changed() const { return before!=after; }
 };
+// An ordered runtime material stamp in terrain source-local X/Z metres.
+// Later stamps blend onto the result of earlier stamps.
+struct TerrainSurfaceStamp {
+    Vec2 center{},halfExtent{1,1};
+    float yaw=0,feather=.15f,strength=1;
+    std::uint32_t layer=0;
+    void validate() const;
+    bool operator==(const TerrainSurfaceStamp&) const;
+};
 // One ordinary mesh draw per chunk; all chunks in an instance share one TerrainAsset.
 // Published mesh replacement goes through applyTerrainEdit, retaining component IDs.
 class TerrainComponent : public MeshComponent {
@@ -89,6 +98,15 @@ public:
     std::string_view typeName() const noexcept override { return "TerrainComponent"; }
     const auto& asset() const { return asset_; }
     std::uint32_t chunk() const { return chunk_; }
+    // Fraction of each screen-size threshold spent blending into the next
+    // coarser surface. Zero uses the ordinary discrete LOD policy.
+    void setLodMorphBand(float fraction);
+    float lodMorphBand() const { return lodMorphBand_; }
+    // Rebuilds only if this chunk's intersecting stamps or base weights changed.
+    // Call at idle boundaries and after admitting a chunk or painting its base.
+    bool refreshSurfacePage(std::span<const TerrainSurfaceStamp>,std::uint32_t texelsPerCell=2);
+    // Render-only layer transform. Mesh, terrain archive, and collision stay authoritative.
+    void applySurfacePage(Material&) const;
     void validate() const override;
 private:
     friend void applyTerrainEdit(Actor&,const TerrainEdit&);
@@ -98,6 +116,11 @@ private:
     std::shared_ptr<const TerrainAsset> asset_;
     std::shared_ptr<const Mesh> sourceMesh_;
     std::uint32_t chunk_;
+    float lodMorphBand_=0;
+    std::vector<TerrainSurfaceStamp> surfaceStamps_;
+    std::shared_ptr<const Texture> surfacePage_,surfaceBase_;
+    Vec2 surfaceScale_{},surfaceOffset_{},surfaceBaseScale_{},surfaceBaseOffset_{},surfaceUvScale_{},surfaceUvOffset_{};
+    std::uint32_t surfaceTexelsPerCell_=0;
 };
 // Builds a detached actor before publication. Collision is opt-in and uses full-resolution
 // source triangles, independently of rendering. Empty collision-enabled terrain retains
@@ -118,6 +141,7 @@ struct TerrainStreamSettings {
     std::uint32_t radiusChunks=1,maxResident=9,buildsPerUpdate=2;
     bool collision=false;
     Vec3 origin{}; // Translation only; each physical chunk is a scene-root actor.
+    float lodMorphBand=0;
     void validate() const;
 };
 struct TerrainStreamStats {

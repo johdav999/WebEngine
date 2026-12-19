@@ -92,6 +92,15 @@ Settings are runtime presentation policy, not scene archive data or saved prefer
 
 ### Screen anti-aliasing and temporal upscaling
 
+`RenderQuality::temporalReactiveMeshes` is an opt-in history rejection
+policy for opaque morphs and spectral water meshes. In the eligible
+single-view motion pass, it uses the visible vertex streams and shared depth
+attachment to mark their pixels reactive. The temporal resolve uses the
+current sample there. Ordinary rigid and skinned vectors retain the existing
+history logic. Masked edges, wind-deformed geometry, regular displacement
+water and translucent effects retain image correspondence. The same opt-in
+works on WebGPU, WebGL2, Dawn, and direct D3D12.
+
 `RenderQuality::screenAntiAliasing` selects `ScreenAntiAliasing::Off` (default),
 `Fxaa`, `Taa` or `Taau`. Set quality on the browser renderer or Windows desktop
 host. The browser playground exposes these modes under **Screen anti-aliasing**.

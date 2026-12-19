@@ -59,6 +59,7 @@ public:
         next();
     }
     void render(double seconds,double interval)override{if(active_)active_->render(seconds,interval);}
+    void setRenderPreparation(std::shared_ptr<RenderPreparationWork> work) override {if(active_)active_->setRenderPreparation(std::move(work));}
     void setWaterTime(double seconds)override{if(active_)active_->setWaterTime(seconds);}
     void setQuality(const RenderQuality& q)override{q.validate();if(active_)active_->setQuality(q);quality_=q;}
     const RenderCapabilities& capabilities()const override{return active_?active_->capabilities():empty_;}

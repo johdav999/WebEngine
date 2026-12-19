@@ -49,7 +49,7 @@ if(WEBENGINE_WINDOWS_D3D12)
       COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
       COMMAND "${WEBENGINE_DXC_DIR}/bin/x64/dxc.exe" -T ${_profile} -E ${_entry} -O3 -WX -Fo "${_binary}" "${_desktop_engine_root}/shaders/desktop_d3d12.hlsl"
       DEPENDS "${_desktop_engine_root}/shaders/desktop_screen_aa.hlsli" "${_desktop_engine_root}/shaders/screen_aa.inc"
-              "${_desktop_engine_root}/shaders/camera_lens.inc"
+              "${_desktop_engine_root}/shaders/camera_lens.inc" "${_desktop_engine_root}/shaders/local_exposure.inc"
               "${_desktop_engine_root}/shaders/desktop_diffuse_gi.hlsli"
               "${_desktop_engine_root}/shaders/desktop_screen_reflections.hlsli"
               "${_desktop_engine_root}/shaders/desktop_clustered_lights.hlsli"
@@ -67,6 +67,14 @@ if(WEBENGINE_WINDOWS_D3D12)
       COMMAND "${WEBENGINE_DXC_DIR}/bin/x64/dxc.exe" -T ps_6_0 -E ${_entry} -O3 -WX ${_definitions} -Fo "${_binary}" "${_desktop_engine_root}/shaders/desktop_screen_space_ao.hlsl"
       DEPENDS "${_desktop_engine_root}/shaders/desktop_screen_space_ao.hlsl"
               "${_desktop_engine_root}/shaders/screen_space_ao.inc" VERBATIM)
+    list(APPEND _d3d_binary "${_binary}")
+  endforeach()
+  foreach(_entry clusterDepthCS clusterCullCS clusterHierarchyCS)
+    set(_binary "${CMAKE_CURRENT_BINARY_DIR}/generated/d3d12_${_entry}.cso")
+    add_custom_command(OUTPUT "${_binary}"
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+      COMMAND "${WEBENGINE_DXC_DIR}/bin/x64/dxc.exe" -T cs_6_0 -E ${_entry} -O3 -WX -Fo "${_binary}" "${_desktop_engine_root}/shaders/desktop_cluster_culling.hlsl"
+      DEPENDS "${_desktop_engine_root}/shaders/desktop_cluster_culling.hlsl" VERBATIM)
     list(APPEND _d3d_binary "${_binary}")
   endforeach()
   add_custom_command(OUTPUT "${_d3d_shaders}"
@@ -93,7 +101,8 @@ if(WEBENGINE_WINDOWS_D3D12)
           -Fh "${_header}" -Vn "temporal_${_variant}" "${_desktop_engine_root}/shaders/desktop_temporal_neural.hlsl"
         DEPENDS "${_desktop_engine_root}/shaders/desktop_temporal_neural.hlsl"
           "${_desktop_engine_root}/shaders/desktop_d3d12.hlsl" ${_neural_includes}
-          "${_desktop_engine_root}/shaders/screen_aa.inc" "${_desktop_engine_root}/shaders/camera_lens.inc" VERBATIM)
+          "${_desktop_engine_root}/shaders/screen_aa.inc" "${_desktop_engine_root}/shaders/camera_lens.inc"
+          "${_desktop_engine_root}/shaders/local_exposure.inc" VERBATIM)
       target_sources(engine_renderer_d3d12 PRIVATE "${_header}")
     endforeach()
     target_compile_definitions(engine_renderer_d3d12 PRIVATE WEBENGINE_NEURAL_TAAU=1)

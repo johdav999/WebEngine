@@ -49,7 +49,27 @@ async function compare(browser, backend, compactPbr) {
     await frames();
   };
   const shot = async name => PNG.sync.read(await page.locator('#viewport').screenshot({path: path.join(directory, `${tag}-${name}.png`)}));
+  const manyLights = async () => {
+    await open('many-lights');
+    const waitLightCount = count => page.waitForFunction(count =>
+      Number(document.querySelector('#light-count')?.textContent) === count, count, {timeout: 120000});
+    await waitLightCount(8);
+    const baseline = await shot('many-lights-legacy');
+    await page.locator('#lighting-detail-extra-lights').check();
+    await waitLightCount(32);
+    await frames();
+    const coverage = brightnessChanges(baseline, await shot('many-lights-extended'));
+    assert(coverage.brighter > 5000 && coverage.darker < 30, {tag, coverage});
+    await page.locator('#lighting-detail-extra-lights').uncheck();
+    await waitLightCount(8);
+    await frames();
+    const restored = brightnessChanges(baseline, await shot('many-lights-restored'));
+    assert(restored.darker + restored.brighter < 30, {tag, restored});
+    assert.deepEqual(errors, []);
+    return {baselineLights: 8, extendedLights: 32, coverage, restored};
+  };
   try {
+    if (process.env.EXTENDED_LIGHTS_ONLY === '1') return {extendedLighting: await manyLights()};
     const contact = {};
     for (const orthographic of [false, true]) {
       const projection = orthographic ? 'orthographic' : 'perspective';
@@ -79,7 +99,7 @@ async function compare(browser, backend, compactPbr) {
     const profile = emitterProfile(rectangle);
     assert(profile.center >= .95 * profile.peak, {tag, profile});
     assert.deepEqual(errors, []);
-    return {contact, spread, sidedness, profile};
+    return {contact, spread, sidedness, profile, extendedLighting: await manyLights()};
   } catch (error) {
     const status = await page.locator('#status').textContent({timeout: 3000}).catch(() => null);
     console.error(tag, JSON.stringify({status, errors}));

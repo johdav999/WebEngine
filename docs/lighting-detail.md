@@ -1,10 +1,10 @@
-# Contact occlusion, rectangular emitters and D3D12 light clusters
+# Contact occlusion, rectangular emitters and local-light budgets
 
 | Feature | Browser WebGPU | Browser WebGL2 | Windows Dawn | Windows D3D12 |
 | --- | --- | --- | --- | --- |
 | Screen-space ambient occlusion | Yes | Yes | Yes | Yes |
 | Rectangular area lights | PBR | Basic and compact PBR | PBR | PBR |
-| Clustered local lighting | Eight-light selection | Eight-light selection | Eight-light selection | Optional 64-light tier |
+| Extended direct local lighting | Optional 32-light tier | Optional 32-light tier | Optional 32-light tier | Optional 64-light clustered tier |
 | [Screen-space reflections](dynamic-lighting.md#screen-space-reflections) | HDR | HDR and compact PBR | HDR | HDR |
 | [Baked diffuse lightmaps](baked-lightmaps.md) | Imported GLB | Imported GLB | Imported GLB | Imported GLB |
 
@@ -58,6 +58,24 @@ and width axis through `LightComponent` or `PrefabLightSettings`. Scene archive
 v47 persists rectangular fixtures and supplies defaults when loading earlier records.
 Publish matching browser host and archive worker artifacts.
 
+## Extended local lighting on WebGPU, WebGL2 and Dawn
+
+Set `RenderQuality::extendedLocalLights = true` and check
+`RenderCapabilities::maxExtendedLocalLights` after renderer initialization.
+The eight primary slots retain the normal light selection and shadow planning.
+Each camera view adds up to 24 positive-intensity point, spot and rectangular
+lights in scene order. The collector applies the camera visibility mask. The
+extended selection intersects the influence radius with the view frustum, so
+an emitter just outside the image can still illuminate a visible surface.
+Rectangle bounds include the furthest possible emitter sample.
+
+The mesh shaders evaluate the additional lights for direct material, hair and
+water shading. Additional lights are unshadowed and the existing primary list
+feeds volumetric lighting, planar reflections and offscreen render surfaces.
+Each covered fragment can evaluate all of the view's active lights. The option
+defaults off, so applications can enable it for scenes that need the extra budget.
+The frame performance `lights` counter includes submitted extra lights.
+
 ## Clustered local lighting on direct D3D12
 
 Set `RenderQuality::d3d12ClusteredLighting = true` on the desktop host and
@@ -66,7 +84,7 @@ eight-light selection supplies the first slots and still owns the shadow and
 volumetric budgets. The grid admits up to 56 additional visible point, spot and
 rectangular lights in scene order, retaining the camera's visibility mask.
 Additional spot contributions use unshadowed direct lighting. Directional lights
-use the primary selection. Dawn and browser renderers keep their eight-light limits.
+use the primary selection.
 
 The CPU builds a conservative 12×8×16 view grid with logarithmic depth for
 perspective cameras and linear depth for orthographic cameras. The pixel shader
@@ -79,10 +97,12 @@ Mirrored planar captures and volumetric fog keep the primary light list.
 
 Open `?scene=lighting-detail` on the browser demo. The scene selector compares
 the contact fixture, rectangle, point and back face. Toggle contact occlusion
-while the camera is fixed. On Windows use the lighting gallery.
+while the camera is fixed. Open `?scene=lighting-detail&view=many-lights&extendedLights=1`
+to inspect the larger light budget. On Windows use the lighting gallery.
 
 ```powershell
 build/windows-desktop/Release/webengine_lighting_windows.exe --backend dawn --lighting-detail contact --ambient-occlusion
+build/windows-desktop/Release/webengine_lighting_windows.exe --backend dawn --lighting-detail many-lights --extended-local-lights
 build/windows-desktop/Release/webengine_lighting_windows.exe --backend d3d12 --lighting-detail rectangle
 build/windows-desktop/Release/webengine_lighting_windows.exe --backend d3d12 --lighting-detail many-lights --clustered-lighting
 ```
@@ -91,6 +111,23 @@ Run `node scripts/lighting-detail-smoke.cjs` against the local demo and
 `python scripts/lighting-detail-windows-smoke.py <lighting-executable>` for
 framebuffer comparisons. The `spotlight` and `dynamic_gi` tests cover rectangle
 settings, archives and proxy transport.
+
+Set `EXTENDED_LIGHTS_ONLY=1` for the focused browser comparison, or pass
+`--extended-only` for the focused Windows Dawn comparison.
+
+## Extended local-light validation
+
+The many-lights fixture puts eight zero-intensity lights in the primary slots.
+Desktop Chrome submitted 32 lights with the extended tier on, and returned to
+eight with it off. The rendered wall gained 289,053 brighter pixels on WebGPU,
+263,028 on WebGL2 compact PBR and 302,298 on WebGL2 basic. Turning the tier off
+restored the baseline within the smoke's pixel threshold. The contact and
+rectangular emitter comparisons passed on all three browser paths.
+
+Windows Release on Dawn over hardware D3D12 submitted 32 lights and produced
+188,171 brighter pixels than the eight-light baseline. The Windows and Wasm
+spotlight tests also checked the cap, scene order, mask and influence bounds,
+and preserved the primary shadow slot.
 
 ## Validation on 2026-12-13
 

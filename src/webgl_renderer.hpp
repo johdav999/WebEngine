@@ -14,6 +14,7 @@
 
 namespace engine {
 // Browser-only backend. All scene, camera and GUI references are borrowed.
+class RenderPreparationWork;
 class WebGlRenderer {
 public:
     explicit WebGlRenderer(Scene& scene):scene_(&scene) {}
@@ -35,6 +36,7 @@ public:
     void resizeCanvas();
     void refreshQualityReport();
     void render(double updateMs,double intervalMs);
+    void setRenderPreparation(std::shared_ptr<RenderPreparationWork> work) {renderPreparation_=std::move(work);}
     void setAssetUploadBudget(UploadBudget budget) { budget.validate();uploadBudget_=budget; }
     const UploadBudget& assetUploadBudget() const { return uploadBudget_; }
     void resetMeasurements() { measurements_.reset();lastReport_=-1000; }
@@ -94,7 +96,9 @@ private:
     std::unordered_map<const Mesh*,GpuMesh> meshes_;
     std::unordered_map<const Texture*,GpuTexture> textures_,anisotropicTextures_,residentMaterialTextures_;
     TextureMipRequests textureMipRequests_;
+    MaterialTextureBudget materialTextureBudget_;
     GLuint streamedTexture(const std::shared_ptr<const Texture>& texture);
+    GLuint allocateStreamedTexture(const Texture&,GpuTexture&);
     void promoteTextureMips();
     float maxMaterialAnisotropy_=1;
     std::unordered_map<const RenderSurface*,GpuSurface> surfaces_;
@@ -114,7 +118,8 @@ private:
     void uploadDiffuseGi();
     struct GpuBend {std::weak_ptr<const MeshBend> source;GLuint buffer=0;};
     std::unordered_map<const MeshBend*,GpuBend> bends_;
-    GLuint objects_=0;
+    GLuint objects_=0,extendedLightBuffer_=0;
+    std::uint32_t uploadedExtraLights_=0;
     std::size_t objectCapacity_=0;
     bool instancing_=true;
     std::array<float,8> windValues_{};
@@ -192,6 +197,12 @@ private:
     double lastReport_=-1000;
     PerformanceMonitor measurements_;
     FrameCounters counters_;
+    std::shared_ptr<RenderPreparationWork> renderPreparation_;
+    std::weak_ptr<RenderPreparationWork> preparationFenceOwner_;
+    std::shared_ptr<const int> preparationDevice_;
+    GLsync preparationFence_=nullptr;
+    std::uint64_t preparationEpoch_=0;
+    void serviceRenderPreparation();
     void createResources();
     void releaseResources(bool lost=false);
     void fail(const std::string& message);
@@ -204,6 +215,7 @@ private:
     void drawSurfaces(const ClusterPageUpload& uploadCluster,FrameTiming& timing,double started);
     void drawMesh(const MeshDraw& draw,const Mat4& vp,bool capturingSurface=false);
     void bindFogLights(GLuint program);
+    void bindExtendedLights(const struct ExtendedLightUniform& lights);
     void releaseFogGrid(bool lost=false);
     bool prepareFogGrid(bool required,bool cacheRequired,bool cloudRequired=false);
     bool drawFogLightCache(FogUniform& fog);

@@ -56,10 +56,12 @@ Zero transition is immediate on the next update. The browser clamps the cutoff
 below its Nyquist frequency. Gain multiplies the existing bus/voice volume without
 changing authored volume or fades. Suspension freezes smoothing and spends no rays.
 
-This is a single-ray obstruction approximation: no diffraction, wall-thickness or
-material transmission, portals, multiray partial occlusion, Doppler or propagation
-delay. Applications choose acoustic collision layers; visual-only walls cannot
-occlude. Query cost is bounded per update, not per second.
+Set `AudioSystem::setSurfaceTransmission` with up to 256 definitions to use the
+nearest hit's `PhysicalSurface::id` for its blocked gain and cutoff. Undefined
+surfaces use the ordinary wall settings. Ramped gain and cutoff remain
+independent of authored voice volume. The single-ray model measures occlusion
+through configured acoustic collision layers, with a fixed query budget per
+update.
 
 ## Room reverb
 
@@ -77,18 +79,34 @@ volume. A bounded deterministic synthetic impulse response uses
 the device sample rate and requested decay, with a short optional pre-delay.
 No provider asset or download is required. Setting a room before playback retains
 configuration without opening an audio device. Active room changes stage a
-replacement graph and publish it only after successful construction. Repeated
-room edits are synchronous and should be issued on settings changes, not every
-frame. A room holds at most eight seconds of stereo IR; replacement may temporarily
-hold both old and new resources. Room changes replace, rather than crossfade, tails.
+replacement graph and publish it only after successful construction. Decay and
+pre-delay edits replace the room's tail. Wet-only changes within a room preserve
+the processor on Windows and the browser. A room holds at most eight seconds of
+stereo IR, with temporary overlap during replacement.
 
 Stopping/completing an individual voice leaves its natural room tail. Master mute
 or zero master volume silences dry and wet output; existing tails still decay on
 the device clock. Individual voice/bus mutes stop new input to the room, allowing
 earlier tails to decay. Stop-all clears tails, and disposal disconnects the graph.
-Host suspension freezes the AudioContext. There are no automatic room volumes or
-geometry-derived acoustic simulation; applications select rooms from listener state.
-This room model does not accept custom measured impulse-response assets yet.
+Host suspension freezes the AudioContext.
+
+### Automatic room zones
+
+Pass `AudioSystem::setRoomZones(scene, zones)` up to 256 copied world-space
+boxes with nonzero unique IDs, a priority, reverb settings and an inward wet
+fade distance. The regular scene-aware audio update selects the highest
+priority zone containing the listener, with the lowest ID breaking ties.
+The wet return ramps from silence at its boundary to the preset level deeper
+inside. A zero fade distance selects the full room immediately.
+
+Call `setReverb` to configure the base room used outside those zones.
+The next audio update restores it after clearing the zone list, leaving the
+scene, or losing a bound listener. The service retains scene identity and
+box settings without borrowing scene nodes. It reports the accepted zone
+through `activeRoomZone()`. Each device processes one shared room at a time,
+so priority selects one room preset while the fade affects that room's wet gain.
+Hit-based wall filtering continues to use the existing bounded rays and
+the current doorway collider state.
 
 ## Streamed tracks
 

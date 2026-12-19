@@ -95,9 +95,10 @@ connectivity and actual motor movement on flat ground, not general stair walking
 Meshes are immutable snapshots. Moving/removing baked static geometry requires
 invalidation and an explicit rebake/replacement as described below. Optional
 [crowd/dynamic navigation](crowd-navigation.md) coordinates motor commands and
-carves tracked solid footprints through bounded full-resource rebakes. Tiled
-incremental/worker building, off-mesh action/jump links, editor authoring and an
-archive codec remain extensions.
+carves tracked solid footprints. It supports whole-resource rebakes and an opt-in
+[incremental tile layout](crowd-navigation.md#opt-in-incremental-tiles).
+Worker building, off-mesh action/jump links, editor authoring and an archive
+codec remain extensions.
 Runtime sweeps do not prove support or detect a removed floor in stale topology.
 
 ## Navigation revisions and replacement
@@ -156,9 +157,9 @@ resume on publication. Use explicit `retry()` for failures or issue a new reques
 `cancel(motor)` releases both source and surface interests. Switching to direct
 `navigate(mesh, goal)` also releases the source binding.
 
-Applications explicitly invalidate all affected sources for doors, moved static
-props, terrain edits or collision removal. There is no automatic collision-change
-subscription, affected-region detection or tile carving in this increment.
+Applications explicitly invalidate affected sources for moved static props,
+terrain edits or collision removal. The optional tiled service polls tracked
+obstacle bounds and accepts explicit change bounds for static edits.
 
 ## Browser demonstration
 
