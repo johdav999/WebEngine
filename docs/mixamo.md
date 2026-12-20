@@ -27,6 +27,45 @@ Defaults: 32 MiB source file, 128 MiB per parser allocator, 32 MiB sampled poses
 30 Hz including endpoints; allowed rates 1–120 Hz, at most 256 hierarchy joints
 and 64 clips. `FbxImportOptions` controls these budgets. No implicit network IO.
 
+## Direct Mixamo libraries
+
+Include `engine/mixamo.hpp` in a native or browser consumer. Choose one original
+donor as the reference for a family of characters. Fit the mesh to its rest
+skeleton offline. Keep the donor hierarchy, parent space, axes, lengths, scale
+and root, including helper nodes. Bind inverse matrices belong to the mesh.
+A version 1 profile stores the reference joint definitions only. The project
+owns the reference FBX and should pin its checksum, since Mixamo exports vary.
+
+```cpp
+auto idle = engine::FbxImporter::loadAnimationsMemory(idleBytes);
+engine::MixamoRigProfile profile(*idle);
+profile.validate(*character.mesh->skeleton);
+auto library = engine::AnimationLibrary::fromSkeleton(idle);
+auto walk = engine::FbxImporter::loadAnimationsMemory(walkBytes);
+library = profile.import(*library, *walk);
+library->apply(character); // Idle scene-owner boundary
+auto motion = engine::inspectMixamoMotion(*library->data().skeleton, 1);
+```
+
+Profile creation requires the main torso and paired limb chains by name.
+Direct attachment uses exact unique names, parents and local bind matrices
+within 1e-4. The full reference defines any fingers, neck segments and helpers.
+Import reorders tracks by name if needed, keeps samples intact and throws on a
+mismatch. No retarget operation runs implicitly. The browser editor's existing
+**Import clips** action uses this same strict matching with joint-level errors.
+A shared library reuses its immutable skeleton when order, rest matrices and
+bindings are identical. Otherwise each actor retains its own bindings and
+receives the samples in its own joint order.
+
+The motion report measures hip displacement, greatest endpoint position
+gap after subtracting horizontal hip travel, largest local rotation step,
+lowest toe and maximum horizontal speed across consecutive low-toe samples.
+Positions are in metres, rotation in radians and contact speed in m/s.
+Use measured actor velocity for in-place clips. Check contact interval count
+before interpreting speed. Toe pivots are only proxies for boot soles. Inspect
+deformed vertices for floor penetration. An endpoint gap matters for loops
+and can be intentional for one-shot clips.
+
 ## Match and bake
 
 ```cpp

@@ -504,6 +504,12 @@ float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
         const float3 reflected=reflect(-v,n),sky=lerp(waterHorizon.rgb,waterZenith.rgb,saturate(reflected.y));
         const float3 reflectedColor=cameraEnvironment.w>0?reflection*cameraEnvironment.w:sky;
         const float fresnel=.02+.98*pow(1-nv,5);float3 waterLight=base*(ambientCount.rgb+.12);
+        // Above neutral specular, concentrate smooth-water glints and
+        // normalize the cosine lobe so small lamps keep their reflected energy.
+        const float broad=lerp(256.,8.,rough), gloss=1-rough;
+        const float focus=saturate(2*surfaceAdvanced[5].x-1)*gloss*gloss;
+        const float power=broad*(1+16*focus*gloss*gloss);
+        const float gain=(power+2)/(broad+2);
         for(uint j=nextDirectLight(directLights);j<64;j=nextDirectLight(directLights)){
             const Light light=directLight(j);
             const bool rectangle=light.positionType.w>2.5;
@@ -512,7 +518,7 @@ float4 meshPS(MeshOutput input,bool front:SV_IsFrontFace):SV_Target {
                 const float4 incident=directLightSample(light,input.world,n,s,grid);
                 if(incident.w<=0)continue;
                 const float3 l=incident.xyz,h=safeNormal(v+l,n);
-                const float highlight=pow(max(dot(n,h),0),lerp(256.,8.,rough))*fresnel*waterHorizon.w;
+                const float highlight=pow(saturate(dot(n,h)),power)*gain*fresnel*waterHorizon.w;
                 const float visibility=rectangle?1:surfaceLightVisibility(j,input,n,l,light,incident.w);
                 waterLight+=(base*max(dot(n,l),0)*.25+highlight)*light.colorIntensity.rgb*light.colorIntensity.w*incident.w*visibility;
             }

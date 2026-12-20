@@ -1647,7 +1647,11 @@ generation, and publication checks the current scene, view and component before
 applying it. Clearing a stream invalidates outstanding demand reports.
 Residency and in-flight requests stay outside scene persistence.
 
-Mixamo preparation remains offline Blender authoring via `tools/mixamo-rigging`.
+Mixamo mesh fitting remains offline. In engine_core, a versioned MixamoRigProfile
+captures a supplied rest skeleton and preflights direct imports through the
+animation library's strict mapping. Motion inspection reads sampled clips
+without mutating them. Identically bound actors can share the immutable library
+skeleton while retaining independent playback state.
 The portable FBX importer also decodes skeleton/clips without triangle geometry or
 texture IO; native file loading is a thin bounded byte-read wrapper. An explicit
 Mixamo correspondence preset feeds the existing retarget bake and immutable
@@ -3820,9 +3824,14 @@ and [validation](docs/rpg-l8-validation.md). Game adoption remains G12.
 
 ## Authored waterfalls and repeating ripples
 
-`makeWaterfallPrefab` in engine_core builds an ordinary immutable `PrefabAsset`.
-Instances own scene components and emitter pools. The level owns placement and
-the receiving water surface. `WaterRippleSourceComponent` is a portable,
+`makeWaterfallPrefab` in engine_core builds an immutable `PrefabAsset`.
+`WaterfallProfile` selects the curtain or clear spillway at definition time.
+The spillway composes transmissive mesh materials, optional morph targets, impact
+foam, particle emitters and ripple sources using existing renderer and archive
+contracts. The host drives optional shape motion with `spillwayMorphWeights`.
+Instances own
+scene components and emitter pools. The level owns placement, the receiving
+water surface and gameplay state. `WaterRippleSourceComponent` is a portable,
 stateless presentation source. Scene collection publishes its world-space
 profile. Browser WebGPU/WebGL 2 and Windows Dawn/D3D12 evaluate that profile on
 the existing water clock, after staging active host-supplied contacts within the

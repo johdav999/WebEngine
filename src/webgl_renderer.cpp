@@ -682,6 +682,14 @@ void main() {
         lighting+=gi.rgb*gi.a;
     }
     vec3 waterLighting=body*(ambient+vec3(0.12));
+    float waterPower=1.0,waterGain=1.0;
+    if(water) {
+        // Match the normalized direct water lobe on D3D12 and WebGPU.
+        float r=clamp(roughness,.045,1.0),broad=mix(256.0,8.0,r),gloss=1.0-r;
+        float focus=clamp(2.0*surfaceAdvanced[5].x-1.0,0.0,1.0)*gloss*gloss;
+        waterPower=broad*(1.0+16.0*focus*gloss*gloss);
+        waterGain=(waterPower+2.0)/(broad+2.0);
+    }
     int totalLights=lightCount+(reflectionPass ? 0 : int(extraLightOptions.x));
     for(int i=0;i<totalLights;++i) {
         bool extra=i>=lightCount;
@@ -763,7 +771,7 @@ void main() {
             lighting+=colorIntensity.rgb*colorIntensity.a*direct*attenuation;
             if(water) {
                 vec3 h=(viewDirection+direction)*inversesqrt(max(dot(viewDirection+direction,viewDirection+direction),0.0001));
-                float highlight=pow(max(dot(n,h),0.0),mix(256.0,8.0,clamp(roughness,0.045,1.0)))*fWater*reflectionHorizon.w;
+                float highlight=pow(clamp(dot(n,h),0.0,1.0),waterPower)*waterGain*fWater*reflectionHorizon.w;
                 waterLighting+=(body*max(dot(n,direction),0.0)*0.25+vec3(highlight))*colorIntensity.rgb*colorIntensity.a*attenuation;
             }
         }

@@ -69,7 +69,7 @@ async function check(browser, backend) {
     const metrics = await page.evaluate(() => EnginePerformance.snapshot().latest.current);
     assert(metrics.particleDrawCalls > 0, 'The spray and mist emitters were not drawn');
     const views = [];
-    for (const [drop,id] of [['short','35'],['tall','36']]) {
+    for (const [drop,id] of [['short','35'],['tall','36'],['spillway','37']]) {
       await preset.selectOption(id);
       for (const [view,camera] of [['front','0'],['side','8']]) {
         await page.locator('#water-view').selectOption(camera);

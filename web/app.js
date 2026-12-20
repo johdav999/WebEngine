@@ -402,7 +402,7 @@ async function loadDefaultModel() {
   const waterScene=waterParams.get('scene');
   if (waterScene==='water' || waterScene==='waterfall') {
     const drop=waterParams.get('drop');
-    const waterfallPreset=drop==='short' ? 35 : drop==='tall' ? 36 : 34;
+    const waterfallPreset=waterParams.get('profile')==='clear' ? 37 : drop==='short' ? 35 : drop==='tall' ? 36 : 34;
     let ok=Module._engine_water_demo(1) && selectWaterPreset(waterScene==='waterfall' ? waterfallPreset : 0);
     if(ok && waterScene==='waterfall' && waterParams.get('view')==='side') {
       ok=Module._engine_water_view(8);

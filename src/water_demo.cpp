@@ -136,7 +136,7 @@ float WaterDemo::waterfallHeight(int preset) {
 }
 
 void WaterDemo::appearance(Scene& scene,int preset) {
-    if(preset<0||preset>tallWaterfallPreset) throw std::invalid_argument("Unknown water preset");
+    if(preset<0||preset>spillwayPreset) throw std::invalid_argument("Unknown water preset");
     still_=preset==1;
     auto* mesh=dynamic_cast<MeshComponent*>(scene.findComponent(water_));
     if(!active_||!mesh) throw std::invalid_argument("Water demo is inactive");
@@ -145,7 +145,8 @@ void WaterDemo::appearance(Scene& scene,int preset) {
     if(preset>=waterfallPreset) {
         auto* previous=scene.findActor(waterfallGallery_);
         if(!previous||preset!=preset_) {
-            auto gallery=waterfall_example::makeGallery(waterfallHeight(preset));
+            const auto profile=preset==spillwayPreset ? WaterfallProfile::ClearSpillway : WaterfallProfile::Curtain;
+            auto gallery=waterfall_example::makeGallery(waterfallHeight(preset),profile);
             waterfallGallery_=static_cast<Actor&>(scene.adoptChild(std::move(gallery))).id();
             if(previous) previous->destroy();
         }

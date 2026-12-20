@@ -7,12 +7,13 @@
 #include <iostream>
 using namespace engine;
 
-static int runWaterfall(DesktopHost& host,const std::filesystem::path& capture,float height,bool side) {
+static int runWaterfall(DesktopHost& host,const std::filesystem::path& capture,float height,bool side,
+                        WaterfallProfile profile) {
     auto scene=std::make_unique<Scene>("Waterfall");
     scene->ambient={.16f,.19f,.22f};
     scene->environmentIntensity=0;
     scene->setSky(SkyBackground{});
-    scene->adoptChild(waterfall_example::makeGallery(height));
+    scene->adoptChild(waterfall_example::makeGallery(height,profile));
     auto& camera=scene->addChild<CameraComponent>("Camera");
     camera.setPerspective(pi/3,.1f,100);
     OrbitController orbit(camera);
@@ -106,6 +107,7 @@ static int captureVolumetricWater(DesktopHost& host,const std::filesystem::path&
 int main(int argc,char** argv){try{
     DesktopSettings settings;settings.title="WebEngine | Water";settings.quality.post.enabled=true;std::filesystem::path capture,volumetricSmoke,oceanSmoke;bool ocean=false,waterfall=false,joinedWater=false;
     float dropHeight=waterfall_example::standardDrop;
+    WaterfallProfile profile=WaterfallProfile::Curtain;
     bool side=false;
     for(int i=1;i<argc;i++){const std::string key=argv[i];if(key=="--backend"&&i+1<argc){const std::string value=argv[++i];if(value=="d3d12")settings.backend=DesktopBackend::Direct3D12;else if(value=="dawn")settings.backend=DesktopBackend::Dawn;else throw std::invalid_argument("Backend must be dawn or d3d12");}
         else if(key=="--capture"&&i+1<argc){capture=argv[++i];settings.hidden=true;}
@@ -113,6 +115,7 @@ int main(int argc,char** argv){try{
         else if(key=="--ocean"){ocean=true;settings.title="WebEngine | Spectral ocean";}
         else if(key=="--joined-water"){joinedWater=true;settings.title="WebEngine | Joined water bodies";}
         else if(key=="--waterfall"){waterfall=true;settings.title="WebEngine | Waterfall | Arrow keys orbit, Space pauses";}
+        else if(key=="--spillway"){waterfall=true;profile=WaterfallProfile::ClearSpillway;}
         else if(key=="--drop"&&i+1<argc){
             const std::string value=argv[++i];
             if(value=="short") dropHeight=waterfall_example::shortDrop;
@@ -126,8 +129,8 @@ int main(int argc,char** argv){try{
             side=value=="side";
         }
         else if(key=="--ocean-smoke"&&i+1<argc){ocean=true;oceanSmoke=argv[++i];settings.hidden=true;}
-        else{std::cout<<"webengine_water_windows [--backend dawn|d3d12] [--capture image.ppm] [--joined-water] [--waterfall [--drop short|standard|tall] [--view front|side]] [--volumetric-smoke output-directory] [--ocean] [--ocean-smoke output-directory]\n";return key=="--help"?0:1;}}
-    if(waterfall){DesktopHost host(settings);return runWaterfall(host,capture,dropHeight,side);}
+        else{std::cout<<"webengine_water_windows [--backend dawn|d3d12] [--capture image.ppm] [--joined-water] [--waterfall|--spillway [--drop short|standard|tall] [--view front|side]] [--volumetric-smoke output-directory] [--ocean] [--ocean-smoke output-directory]\n";return key=="--help"?0:1;}}
+    if(waterfall){DesktopHost host(settings);return runWaterfall(host,capture,dropHeight,side,profile);}
     if(ocean){if(!oceanSmoke.empty()){settings.quality.post.enabled=false;settings.width=640;settings.height=480;}DesktopHost host(settings);return ocean_example::runWindows(host,oceanSmoke);}
     if(!volumetricSmoke.empty()){
         settings.quality.post.enabled=false;

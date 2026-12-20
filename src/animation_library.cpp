@@ -1,4 +1,6 @@
 #include "engine/animation_library.hpp"
+#include "engine/mixamo.hpp"
+#include <limits>
 #include "engine/skeletal_mesh_component.hpp"
 #include "engine/scene_archive.hpp"
 #include <iomanip>
@@ -16,19 +18,116 @@ void budget(const Skeleton& s){
     s.validate();
 }
 std::vector<std::size_t> mapping(const Skeleton& target,const Skeleton& source){
-    require(target.joints.size()==source.joints.size(),"Skeleton joint counts differ");
+    if(target.joints.size()!=source.joints.size()) throw std::invalid_argument("Skeleton joint counts differ: expected "+std::to_string(target.joints.size())+", got "+std::to_string(source.joints.size()));
     std::unordered_set<std::string> names;
     for(const auto& j:source.joints)require((!j.name.empty()||j.parent<0)&&names.insert(j.name).second,"Source joint names must be unique");
     names.clear();std::vector<std::size_t> map;
-    for(const auto& j:target.joints){require((!j.name.empty()||j.parent<0)&&names.insert(j.name).second,"Target joint names must be unique");auto it=std::find_if(source.joints.begin(),source.joints.end(),[&](const auto& q){return q.name==j.name;});require(it!=source.joints.end(),"Skeleton joint names differ");map.push_back(std::size_t(it-source.joints.begin()));}
+    for(const auto& j:target.joints){require((!j.name.empty()||j.parent<0)&&names.insert(j.name).second,"Target joint names must be unique");auto it=std::find_if(source.joints.begin(),source.joints.end(),[&](const auto& q){return q.name==j.name;});if(it==source.joints.end())throw std::invalid_argument("Source is missing joint: "+j.name);map.push_back(std::size_t(it-source.joints.begin()));}
     for(std::size_t i=0;i<map.size();++i){const auto& a=target.joints[i];const auto& b=source.joints[map[i]];
-        require((a.parent<0&&b.parent<0)||(a.parent>=0&&b.parent>=0&&map[std::size_t(a.parent)]==std::size_t(b.parent)),"Skeleton hierarchy differs");
-        const auto am=a.bindPose.matrix(),bm=b.bindPose.matrix();for(std::size_t k=0;k<16;++k)require(std::abs(am.m[k]-bm.m[k])<=1e-4f,"Skeleton bind poses differ; retargeting is required");
+        if(!((a.parent<0&&b.parent<0)||(a.parent>=0&&b.parent>=0&&map[std::size_t(a.parent)]==std::size_t(b.parent))))
+            throw std::invalid_argument("Skeleton parent differs at "+a.name);
+        const auto am=a.bindPose.matrix(),bm=b.bindPose.matrix();
+        for(std::size_t k=0;k<16;++k) if(std::abs(am.m[k]-bm.m[k])>1e-4f)
+            throw std::invalid_argument("Skeleton bind "+std::string(k>=12?"translation":"axis or scale")+" differs at "+a.name+"; direct import rejected");
     }return map;
 }
 ArchiveLimits limits(){ArchiveLimits l;l.maxBytes=64*1024*1024;l.maxAllocatedBytes=128*1024*1024;l.maxNodes=4;l.maxResources=8;l.maxElements=1000000;return l;}
 constexpr char magic[]="WEANIM1\n";
 }
+namespace {
+std::size_t mixamoIndex(const Skeleton& rig, std::string_view name) {
+    std::size_t found = rig.joints.size();
+    for (std::size_t i = 0; i < rig.joints.size(); ++i) {
+        std::string_view key = rig.joints[i].name;
+        if (auto pos = key.rfind(':'); pos != key.npos) key.remove_prefix(pos + 1);
+        if (key.starts_with("mixamorig")) key.remove_prefix(9);
+        if (key != name) continue;
+        if (found != rig.joints.size()) throw std::invalid_argument("Ambiguous Mixamo joint: " + std::string(name));
+        found = i;
+    }
+    if (found == rig.joints.size()) throw std::invalid_argument("Missing Mixamo joint: " + std::string(name));
+    return found;
+}
+}
+
+MixamoRigProfile::MixamoRigProfile(const Skeleton& reference) {
+    budget(reference);
+    rest_.joints = reference.joints;
+    rest_.bindings.push_back({});
+    mapping(rest_, rest_);
+    for (auto name : {"Hips","Spine","Spine1","Spine2","Neck","Head","LeftShoulder","RightShoulder",
+                      "LeftArm","RightArm","LeftForeArm","RightForeArm","LeftHand","RightHand",
+                      "LeftUpLeg","RightUpLeg","LeftLeg","RightLeg","LeftFoot","RightFoot","LeftToeBase","RightToeBase"})
+        mixamoIndex(rest_, name);
+}
+void MixamoRigProfile::validate(const Skeleton& candidate) const {
+    budget(candidate);
+    mapping(rest_, candidate);
+}
+std::shared_ptr<const AnimationLibrary> MixamoRigProfile::import(
+        const AnimationLibrary& destination, const Skeleton& source) const {
+    validate(*destination.data().skeleton);
+    validate(source);
+    return destination.append(source);
+}
+
+MixamoMotionReport inspectMixamoMotion(const Skeleton& rig, std::size_t index, Vec3 velocity,
+                                       float floor, float contactHeight) {
+    budget(rig);
+    require(index < rig.clips.size(), "Invalid motion clip");
+    require(std::isfinite(floor) && std::isfinite(contactHeight) && contactHeight >= 0 &&
+            std::isfinite(velocity.x) && std::isfinite(velocity.z), "Invalid contact measurement");
+    const auto& clip = rig.clips[index];
+    const auto hips = mixamoIndex(rig, "Hips");
+    const std::array feet{mixamoIndex(rig, "LeftToeBase"), mixamoIndex(rig, "RightToeBase")};
+    const auto count = rig.joints.size();
+    const float rate = clip.duration > 0 ? float((clip.frameCount - 1) / clip.duration) : 0;
+    MixamoMotionReport report;
+    report.lowestToe = std::numeric_limits<float>::max();
+    std::vector<Mat4> world(count);
+    std::vector<Vec3> start(count);
+    std::array<Vec3,2> previous{};
+    for (std::size_t frame = 0; frame < clip.frameCount; ++frame) {
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto key = frame * count + i;
+            const auto& pose = clip.frames[key];
+            const auto parent = rig.joints[i].parent;
+            world[i] = parent < 0 ? pose.matrix() : world[parent] * pose.matrix();
+            if (!frame) start[i] = transformPoint(world[i], {});
+            else {
+                const auto a = clip.frames[key - count].rotation, b = pose.rotation;
+                const float dot = a.x*b.x + a.y*b.y + a.z*b.z + a.w*b.w;
+                const float norm = std::sqrt((a.x*a.x + a.y*a.y + a.z*a.z + a.w*a.w) *
+                                             (b.x*b.x + b.y*b.y + b.z*b.z + b.w*b.w));
+                const float angle = 2 * std::acos(std::clamp(std::abs(dot) / norm, 0.f, 1.f));
+                if (angle > report.maxJointStepRadians) {
+                    report.maxJointStepRadians = angle;
+                    report.fastestJoint = rig.joints[i].name;
+                }
+            }
+        }
+        for (std::size_t side = 0; side < feet.size(); ++side) {
+            const auto toe = transformPoint(world[feet[side]], {});
+            report.lowestToe = std::min(report.lowestToe, toe.y - floor);
+            if (frame && rate > 0 && std::max(toe.y, previous[side].y) <= floor + contactHeight) {
+                const auto v = (toe - previous[side]) * rate + velocity;
+                report.maxContactSpeed = std::max(report.maxContactSpeed, std::hypot(v.x, v.z));
+                ++report.contactIntervals;
+            }
+            previous[side] = toe;
+        }
+    }
+    report.hipTravel = transformPoint(world[hips], {}) - start[hips];
+    const Vec3 planar{report.hipTravel.x, 0, report.hipTravel.z};
+    for (std::size_t i = 0; i < count; ++i) {
+        auto parent = static_cast<std::int32_t>(i);
+        while (parent >= 0 && std::size_t(parent) != hips) parent = rig.joints[parent].parent;
+        const auto gap = transformPoint(world[i], {}) - start[i] - (parent >= 0 ? planar : Vec3{});
+        report.loopError = std::max(report.loopError, std::sqrt(dot(gap, gap)));
+    }
+    return report;
+}
+
 AnimationLibrary::AnimationLibrary(AnimationLibraryData d):data_(std::move(d)),controller_(std::make_shared<const AnimationControllerDefinition>(data_.controller)){}
 std::shared_ptr<const AnimationLibrary> AnimationLibrary::create(AnimationLibraryData d){
     text(d.name);require(bool(d.skeleton),"Animation library needs a skeleton");budget(*d.skeleton);
@@ -77,9 +176,24 @@ void AnimationLibrary::apply(SkeletalMeshComponent& mesh)const{
     mesh.requireIdle();
     require(bool(mesh.mesh)&&bool(mesh.mesh->skeleton),"Target has no skeleton");validateTarget(*mesh.mesh->skeleton);
     // Preserve target inverse binds and joint ordering; map library poses to them.
-    const auto map=mapping(*mesh.mesh->skeleton,*data_.skeleton);auto skeleton=std::make_shared<Skeleton>(*mesh.mesh->skeleton);skeleton->clips=data_.skeleton->clips;
-    for(std::size_t c=0;c<skeleton->clips.size();++c)for(std::size_t f=0;f<skeleton->clips[c].frameCount;++f)for(std::size_t j=0;j<map.size();++j)skeleton->clips[c].frames[f*map.size()+j]=data_.skeleton->clips[c].frames[f*map.size()+map[j]];
-    skeleton->validate();auto geometry=std::make_shared<Mesh>(*mesh.mesh);geometry->skeleton=std::move(skeleton);
+    const auto& target=*mesh.mesh->skeleton;
+    const auto map=mapping(target,*data_.skeleton);
+    auto geometry=std::make_shared<Mesh>(*mesh.mesh);
+    bool identical=target.bindings.size()==data_.skeleton->bindings.size();
+    for(std::size_t i=0;identical && i<map.size();++i)
+        identical=map[i]==i && target.joints[i].bindPose.matrix().m==data_.skeleton->joints[i].bindPose.matrix().m;
+    for(std::size_t i=0;identical && i<target.bindings.size();++i) {
+        const auto& a=target.bindings[i]; const auto& b=data_.skeleton->bindings[i];
+        identical=a.joint==b.joint && a.inverseBind.m==b.inverseBind.m;
+    }
+    if(identical) geometry->skeleton=data_.skeleton;
+    else {
+        auto skeleton=std::make_shared<Skeleton>(target);
+        skeleton->clips=data_.skeleton->clips;
+        for(std::size_t c=0;c<skeleton->clips.size();++c)for(std::size_t f=0;f<skeleton->clips[c].frameCount;++f)for(std::size_t j=0;j<map.size();++j)skeleton->clips[c].frames[f*map.size()+j]=data_.skeleton->clips[c].frames[f*map.size()+map[j]];
+        skeleton->validate();
+        geometry->skeleton=std::move(skeleton);
+    }
     // Validate/evaluate all player setup on a detached candidate before publication.
     auto remapped=std::make_shared<AnimationControllerDefinition>(*controller_);
     for(auto& layer:remapped->layers)if(!layer.mask.empty()){const auto mask=layer.mask;for(std::size_t j=0;j<map.size();++j)layer.mask[j]=mask[map[j]];}

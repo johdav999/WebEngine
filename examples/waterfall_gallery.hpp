@@ -98,14 +98,38 @@ inline std::shared_ptr<const Mesh> upperStream(const PrefabAsset& waterfall,floa
     return mesh;
 }
 
-inline std::unique_ptr<Actor> makeGallery(float dropHeight) {
+// The example owns the animation clock. Pausing the scene also pins the
+// optional deformation, while the prefab remains an ordinary archivable actor.
+class SpillwayMotion final : public Component {
+public:
+    explicit SpillwayMotion(WaterfallSettings settings) : Component("Spillway movement"), settings_(settings) {
+        setTickEnabled(true);
+    }
+private:
+    void tick(double elapsed) override {
+        time_ += elapsed;
+        if (auto* sheet = getComponent<MeshComponent>())
+            sheet->setMorphWeights(spillwayMorphWeights(settings_, time_));
+    }
+    WaterfallSettings settings_;
+    double time_=0;
+};
+
+inline std::unique_ptr<Actor> makeGallery(float dropHeight, WaterfallProfile profile=WaterfallProfile::Curtain) {
     auto gallery=std::make_unique<Actor>("Waterfall pool");
     WaterfallSettings settings;
     settings.dropHeight=dropHeight;
+    settings.profile=profile;
+    if (profile==WaterfallProfile::ClearSpillway) {
+        settings.width=1.12f;
+        settings.lipWidth=.46f;
+        settings.impactOffset=.63f;
+    }
     auto pool=std::make_shared<Material>();
     pool->shader=MaterialShader::Water;
     pool->baseColor={.014f,.085f,.087f};
     pool->roughness=.21f;
+    if (profile==WaterfallProfile::ClearSpillway) pool->advanced.specular=.92f;
     pool->normalTexture=water_example::ripples();
     pool->water.amplitude=.022f;
     pool->water.wavelength=1.6f;
@@ -135,12 +159,14 @@ inline std::unique_ptr<Actor> makeGallery(float dropHeight) {
         rock.setMaterial(0,MaterialInstance(cliff->materials[2]));
     }
     const auto waterfall=makeWaterfallPrefab(settings);
-    auto& stream=gallery->addComponent<MeshComponent>("Upper stream",upperStream(*waterfall,settings.width,settings.flowSpeed));
+    const float lip=settings.lipWidth>0 ? settings.lipWidth : settings.width;
+    auto& stream=gallery->addComponent<MeshComponent>("Upper stream",upperStream(*waterfall,lip,settings.flowSpeed));
     stream.transform.position.y=settings.dropHeight;
     stream.color={1,1,1};
     stream.castsShadow=false;
 
     auto falls=waterfall->instantiate();
+    if (profile==WaterfallProfile::ClearSpillway) falls->addComponent<SpillwayMotion>(settings);
     falls->transform.position={0,settings.dropHeight,0};
     gallery->adoptChild(std::move(falls));
     auto& sun=gallery->addComponent<LightComponent>("Afternoon sun",LightType::Directional);

@@ -40,6 +40,7 @@ struct MaterialAdvanced {
     Vec3 subsurfaceColor{1,1,1};
     float anisotropy=0;
     Vec3 sheenColor{1,1,1};
+    // On Water, specular above .5 concentrates direct glints on smooth surfaces.
     float anisotropyRotation=0,specular=.5f;
     Vec2 uvSpeed{};
     Vec3 windDirection{1,0,0};

@@ -728,9 +728,10 @@ snapshot and reuse its box, radius or frustum queries. See [scene spatial querie
 ## Reflective animated water
 
 Open `?scene=waterfall` or run `webengine_water_windows --waterfall` to see the
-reusable waterfall in the water gallery. Import the [default prefab](assets/prefabs/waterfall.weprefab)
-or generate a definition with a custom width, drop height, flow speed and spray
-intensity. See [waterfall placement and settings](docs/waterfall.md).
+default curtain in the water gallery. Open `?scene=waterfall&profile=clear` or
+run `webengine_water_windows --spillway` to preview a clear spillway. Import the
+[default prefab](assets/prefabs/waterfall.weprefab) or generate a definition in
+C++. See [waterfall placement and settings](docs/waterfall.md).
 
 Open `?scene=water&renderer=webgpu` or `?scene=water&renderer=webgl2`, or choose
 **Open water demo** in the inspector. Drag to orbit, scroll to zoom and use
@@ -1331,7 +1332,9 @@ Shader edits trigger CMake regeneration and rebuild the embedded shader. `build/
 ## Skeletal meshes and animation
 
 [Mixamo workflow](docs/mixamo.md): import rigged FBX/GLB characters and meshless
-FBX animations, use explicit Mixamo joint matching and the existing retarget bake.
+FBX animations. Use `MixamoRigProfile` for direct imports and
+`inspectMixamoMotion` for contact and loop checks. Different rigs can use the
+explicit Mixamo joint matching and retarget bake.
 The [headless Blender skill](tools/mixamo-rigging/SKILL.md) binds an unrigged mesh
 to a fitted Mixamo armature offline and exports an engine-ready skinned GLB.
 

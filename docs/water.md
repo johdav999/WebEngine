@@ -56,6 +56,14 @@ renderer.setWaterTime(simulationSeconds);
 renderer.render();
 ```
 
+For broken reflections from small, bright lamps on smooth water, set the
+receiving material's `advanced.specular` above its neutral 0.5. Try 0.8 with
+roughness 0.1 and a low-amplitude moving normal map. The direct highlight
+narrows as gloss rises, with a matching increase in peak intensity. This
+changes direct light glints on all three renderer paths. It preserves the
+existing lobe at or below 0.5 and leaves planar reflections, refraction,
+foam and the water time source unchanged.
+
 Use a subdivided, upward-facing mesh whose water plane is local XZ. Two triangles
 can show animated normals but cannot resolve geometric waves. Wave dimensions
 are in local mesh units; component transforms scale and rotate the whole surface.

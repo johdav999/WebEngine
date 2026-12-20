@@ -717,6 +717,12 @@ fn shade(input: VertexOutput,front: bool) -> vec4f {
         let sky=mix(material.horizon.rgb,material.zenith.rgb,clamp(reflected.y,0,1));
         let reflectedColor=select(sky,reflection*frame.cameraEnvironment.w,frame.cameraEnvironment.w>0);
         let fWater=0.02+0.98*pow(1-nv,5);
+        // Match the normalized direct water lobe on D3D12 and WebGL 2.
+        let broad=mix(256.0,8.0,rough);
+        let gloss=1-rough;
+        let focus=clamp(2*surfaceAdvanced[5].x-1,0,1)*gloss*gloss;
+        let power=broad*(1+16*focus*gloss*gloss);
+        let gain=(power+2)/(broad+2);
         // Surface reflection is composed with depth-aware transmission after tone mapping.
         var waterLight=base*(frame.ambientCount.xyz+vec3f(0.12));
         for(var i=0u;i<directLightCount();i++) {
@@ -728,7 +734,7 @@ fn shade(input: VertexOutput,front: bool) -> vec4f {
                 if(incident.w<=0) {continue;}
                 let l=incident.xyz;
                 let h=safeNormal(v+l,normal);
-                let highlight=pow(max(dot(normal,h),0),mix(256.0,8.0,rough))*fWater*material.horizon.w;
+                let highlight=pow(clamp(dot(normal,h),0,1),power)*gain*fWater*material.horizon.w;
                 var visibility=1.0;
                 if(!rectangle) {visibility=surfaceLightVisibility(i,input,normal,l,light,incident.w);}
                 waterLight+=(base*max(dot(normal,l),0)*0.25+vec3f(highlight))*light.colorIntensity.xyz*light.colorIntensity.w*incident.w*visibility;

@@ -1,4 +1,5 @@
 #include "engine/animation_retarget.hpp"
+#include "engine/mixamo.hpp"
 #include "engine/editor_animation.hpp"
 #include "engine/editor.hpp"
 #include "engine/skeletal_mesh_component.hpp"
@@ -17,6 +18,48 @@ std::shared_ptr<Skeleton> rig(float upper,float lower){
     auto s=std::make_shared<Skeleton>();s->joints={{"Root",-1,{}},{"Arm",0,{}},{"Hand",1,{}}};s->joints[1].bindPose.translation={upper,0,0};s->joints[2].bindPose.translation={lower,0,0};s->bindings={{},{0,Mat4::identity()},{1,Mat4::identity()},{2,Mat4::identity()}};
     AnimationClip c;c.name="Move";c.duration=1;c.frameCount=2;for(int f=0;f<2;++f)for(const auto& j:s->joints)c.frames.push_back(j.bindPose);
     c.frames[3].translation={1,0,0};c.frames[4].rotation={0,0,std::sqrt(.5f),std::sqrt(.5f)};c.markers={{.5,"Footstep","left"}};s->clips.push_back(c);s->validate();return s;
+}
+void directMixamo() {
+    auto s=std::make_shared<Skeleton>();
+    s->bindings.push_back({});
+    s->joints.push_back({"Hips",-1,{}});
+    for(auto name:{"Spine","Spine1","Spine2","Neck","Head","LeftShoulder","RightShoulder","LeftArm","RightArm",
+                   "LeftForeArm","RightForeArm","LeftHand","RightHand","LeftUpLeg","RightUpLeg","LeftLeg",
+                   "RightLeg","LeftFoot","RightFoot","LeftToeBase","RightToeBase"})
+        s->joints.push_back({name,0,{}});
+    AnimationClip clip{"Test",1,2,{}};
+    clip.frames.resize(2*s->joints.size());
+    clip.frames[s->joints.size()].translation.x=1;
+    s->clips.push_back(clip);
+    const MixamoRigProfile profile(*s);
+    const auto base=AnimationLibrary::fromSkeleton(s);
+    const auto next=profile.import(*base,*s);
+    check(next->data().clips.size()==2 && base->data().clips.size()==1,"Immutable direct append");
+    auto mesh=std::make_shared<Mesh>();
+    mesh->skeleton=s;
+    SkeletalMeshComponent actor("Shared",mesh);
+    next->apply(actor);
+    check(actor.mesh->skeleton==next->data().skeleton,"Identical rigs share the library");
+    auto different=std::make_shared<Skeleton>(*s);
+    different->bindings.push_back({1,Mat4::identity()});
+    auto other=std::make_shared<Mesh>();other->skeleton=different;
+    SkeletalMeshComponent second("Different weights",other);
+    next->apply(second);
+    check(second.mesh->skeleton->bindings.size()==2,"Keep destination bindings");
+    const auto motion=inspectMixamoMotion(*next->data().skeleton,1);
+    check(near(motion.maxContactSpeed,1)&&motion.contactIntervals==2&&near(motion.loopError,0),"Motion measurements");
+    check(near(inspectMixamoMotion(*s,0,{-1,0,0}).maxContactSpeed,0),"Actor travel");
+    for(int what=0;what<5;++what) {
+        auto bad=*s;
+        if(what==0)bad.joints[2].parent=1;
+        if(what==1)bad.joints[2].bindPose.scale.x=1.02f;
+        if(what==2)bad.joints[2].bindPose.translation.y=.03f;
+        if(what==3)bad.joints[2].bindPose.rotation.x=.1f;
+        if(what==4)bad.joints[2].name="Other";
+        rejects([&]{profile.import(*base,bad);});
+    }
+    rejects([&]{MixamoRigProfile missing(*rig(1,1));});
+    rejects([&]{inspectMixamoMotion(*s,1);});
 }
 void transfer(){
     auto source=rig(1,1),target=rig(2,3);target->joints[1].bindPose.rotation={0,0,std::sin(.2f),std::cos(.2f)};
@@ -93,4 +136,4 @@ void mixamoImport(){
     rejects([&]{FbxImporter::loadAnimationsMemory({});});
 }
 }
-int main(){try{transfer();mappingAndValidation();integration();mixamoImport();std::cout<<"Animation retargeting passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{directMixamo();transfer();mappingAndValidation();integration();mixamoImport();std::cout<<"Animation retargeting passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
